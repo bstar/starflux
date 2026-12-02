@@ -137,16 +137,6 @@ impl Workspace {
                 working,
                 project: None,
             });
-            if self.cells {
-                rows.push(CategoryRow {
-                    id: format!("category:{}", group.id),
-                    name: format!("  W{working} !{attention} ?{unknown}"),
-                    detail: String::new(),
-                    attention,
-                    working,
-                    project: None,
-                });
-            }
             if !collapsed {
                 for p in &self.projects {
                     if self.category_catalog.category(&p.workspace) == group.id {

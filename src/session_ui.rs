@@ -124,19 +124,12 @@ impl Workspace {
         ))
     }
     pub(super) fn choose_session_row(&mut self, delta: isize) {
-        let rows = crate::responsive::session_rows(
-            if self.cells {
-                self.viewport.columns
-            } else {
-                self.viewport.width as u16
-            },
-            if self.cells {
-                self.viewport.rows
-            } else {
-                self.viewport.height as u16
-            },
-            self.cells,
-        );
+        let (width, height) = if self.cells {
+            self.cell_session_area()
+        } else {
+            (self.viewport.width as u16, self.viewport.height as u16)
+        };
+        let rows = crate::responsive::session_rows(width, height, self.cells);
         if let Some(m) = self.modal.as_mut()
             && let Some(p) = m.sessions.as_mut()
         {

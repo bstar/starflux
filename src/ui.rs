@@ -3973,6 +3973,38 @@ impl Workspace {
         };
         self.release();
         let mut items = items;
+        if self.cells {
+            let project = target.and_then(|t| t.strip_prefix("project:"));
+            if let Some(id) = project {
+                items.push(item(
+                    "Move project to portfolio…",
+                    "",
+                    format!("categories:move:{id}"),
+                ));
+                if self.app_view_available {
+                    items.insert(
+                        2,
+                        item("Open App Space", "", format!("project-space:apps:{id}")),
+                    );
+                }
+            }
+            let (items, more) = cells::short_menu(items, &self.keyboard.help());
+            self.cell_ui.more = more.map(|more| ContextMenu {
+                position: point,
+                title: "More".into(),
+                subtitle: subtitle.clone(),
+                items: more,
+                selected: None,
+            });
+            self.context_menu = Some(ContextMenu {
+                position: point,
+                title,
+                subtitle,
+                items,
+                selected: None,
+            });
+            return;
+        }
         items.push(item(
             "Move project to portfolio…",
             "",
@@ -4423,6 +4455,15 @@ impl Workspace {
             if next.as_deref() == Some("menu:panel") {
                 return Ok(());
             }
+            if next.as_deref() == Some("menu:more") {
+                let position = self.context_menu.as_ref().map(|m| m.position);
+                self.context_menu = self.cell_ui.more.take().map(|mut more| {
+                    more.position = position.unwrap_or(more.position);
+                    more.selected = Some(0);
+                    more
+                });
+                return Ok(());
+            }
             // These actions validate the originating menu before replacing it.
             if let Some(next) = next.as_deref().filter(|a| {
                 a.starts_with("terminal-link:")
@@ -4639,16 +4680,17 @@ impl Workspace {
             "git:refresh" => self.refresh_git(true),
             "git:scroll:up" => self.git_scroll = self.git_scroll.saturating_sub(3),
             "git:scroll:down" => {
-                let compact = (self.cells && self.viewport.rows < 16)
+                let (git_columns, git_rows) = self.cell_git_area();
+                let compact = (self.cells && git_rows < 16)
                     || (!self.cells && (self.viewport.width < 600 || self.viewport.height < 400));
                 let (rows, count) = if compact {
                     let columns = if self.cells {
-                        self.viewport.columns.saturating_sub(2)
+                        git_columns.saturating_sub(2)
                     } else {
                         (self.viewport.width as u16).saturating_sub(36) / 7
                     };
                     let rows = if self.cells {
-                        usize::from(self.viewport.rows.saturating_sub(5))
+                        usize::from(git_rows.saturating_sub(4))
                     } else {
                         usize::from((self.viewport.height as u16).saturating_sub(88) / 22)
                     }
@@ -4660,7 +4702,7 @@ impl Workspace {
                 } else {
                     (
                         if self.cells {
-                            usize::from(self.viewport.rows.saturating_sub(12))
+                            usize::from(git_rows.saturating_sub(10))
                         } else {
                             crate::shelf::git_rows(self.viewport.height as u16)
                         },
@@ -4925,6 +4967,122 @@ impl Workspace {
         }
         Ok(())
     }
+    /// The focused terminal's agent and its state, worded for the frame title.
+    fn agent_summary(&self) -> (&str, &str) {
+        let health = self.health.get(&(
+            self.config.workspace.clone(),
+            self.config.canonical_pane(self.state.terminal),
+        ));
+        let agent_name = health.and_then(|v| v["agent"].as_str()).unwrap_or("");
+        let raw_agent_state = health
+            .and_then(|v| v["state"].as_str())
+            .unwrap_or("connecting");
+        let agent_state = if matches!(
+            raw_agent_state,
+            "unknown" | "blocked" | "waiting" | "waiting_for_input"
+        ) {
+            if health.is_some_and(|v| v["alive"] == true) {
+                "running"
+            } else {
+                "stopped"
+            }
+        } else if matches!(
+            raw_agent_state,
+            "needs_input" | "question_pending" | "waiting_for_answer"
+        ) {
+            "question pending"
+        } else if matches!(
+            raw_agent_state,
+            "waiting_for_approval" | "needs_approval" | "needs_permission"
+        ) {
+            "approval requested"
+        } else {
+            raw_agent_state
+        };
+        (agent_name, agent_state)
+    }
+    /// Sidebar rows as both presentations draw them.
+    fn project_tabs<'a>(
+        &self,
+        category_rows: &'a [category_ui::CategoryRow],
+    ) -> Vec<crate::shelf::ProjectTab<'a>> {
+        category_rows
+            .iter()
+            .map(|r| {
+                let mut a = r
+                    .project
+                    .as_ref()
+                    .map(|c| self.project_activity(c))
+                    .unwrap_or_default();
+                if r.project.is_none() {
+                    a.failed = r.attention;
+                    a.working = r.working;
+                }
+                crate::shelf::ProjectTab {
+                    failed: a.failed,
+                    id: &r.id,
+                    name: &r.name,
+                    host: &r.detail,
+                    working: a.working,
+                    waiting: a.waiting,
+                    running: a.running,
+                    questions: a.questions,
+                }
+            })
+            .collect()
+    }
+    /// Each tab's label and the agent status that marks it.
+    fn tab_entries(
+        &self,
+    ) -> (
+        Vec<(usize, String)>,
+        std::collections::BTreeMap<usize, String>,
+    ) {
+        let terminals = self
+            .state
+            .terminal_ids()
+            .iter()
+            .map(|id| {
+                let label = self.terminal_label(*id);
+                let profile = self
+                    .health
+                    .get(&(
+                        self.config.workspace.clone(),
+                        self.config.canonical_pane(*id),
+                    ))
+                    .and_then(|v| v["agent"].as_str());
+                (
+                    *id,
+                    profile.map_or(label.clone(), |p| format!("{label} · {p}")),
+                )
+            })
+            .collect();
+        let terminal_status = self
+            .state
+            .terminal_ids()
+            .into_iter()
+            .filter_map(|id| {
+                self.health
+                    .get(&(
+                        self.config.workspace.clone(),
+                        self.config.canonical_pane(id),
+                    ))
+                    .filter(|v| v["agent"].as_str().is_some() || v["alive"] == false)
+                    .map(|v| {
+                        (
+                            id,
+                            if v["alive"] == false {
+                                "stopped"
+                            } else {
+                                v["state"].as_str().unwrap_or("idle")
+                            }
+                            .to_owned(),
+                        )
+                    })
+            })
+            .collect();
+        (terminals, terminal_status)
+    }
     fn draw(&mut self, v: Viewport) -> Scene {
         if self.cells {
             return self.draw_cells(v);
@@ -5000,36 +5158,6 @@ impl Workspace {
                 .display()
                 .to_string()
         });
-        let health = self.health.get(&(
-            self.config.workspace.clone(),
-            self.config.canonical_pane(self.state.terminal),
-        ));
-        let agent_name = health.and_then(|v| v["agent"].as_str()).unwrap_or("");
-        let raw_agent_state = health
-            .and_then(|v| v["state"].as_str())
-            .unwrap_or("connecting");
-        let agent_state = if matches!(
-            raw_agent_state,
-            "unknown" | "blocked" | "waiting" | "waiting_for_input"
-        ) {
-            if health.is_some_and(|v| v["alive"] == true) {
-                "running"
-            } else {
-                "stopped"
-            }
-        } else if matches!(
-            raw_agent_state,
-            "needs_input" | "question_pending" | "waiting_for_answer"
-        ) {
-            "question pending"
-        } else if matches!(
-            raw_agent_state,
-            "waiting_for_approval" | "needs_approval" | "needs_permission"
-        ) {
-            "approval requested"
-        } else {
-            raw_agent_state
-        };
         let page_size = crate::categories::sidebar_capacity(
             v.height as u16,
             self.project_offset,
@@ -5057,30 +5185,9 @@ impl Workspace {
             }
         }
         let category_rows = self.category_rows();
-        let projects = category_rows
-            .iter()
-            .map(|r| {
-                let mut a = r
-                    .project
-                    .as_ref()
-                    .map(|c| self.project_activity(c))
-                    .unwrap_or_default();
-                if r.project.is_none() {
-                    a.failed = r.attention;
-                    a.working = r.working;
-                }
-                crate::shelf::ProjectTab {
-                    failed: a.failed,
-                    id: &r.id,
-                    name: &r.name,
-                    host: &r.detail,
-                    working: a.working,
-                    waiting: a.waiting,
-                    running: a.running,
-                    questions: a.questions,
-                }
-            })
-            .collect();
+        let projects = self.project_tabs(&category_rows);
+        let (agent_name, agent_state) = self.agent_summary();
+        let (terminals, terminal_status) = self.tab_entries();
         let active_app = &self.active_app;
         let apps = self
             .app_hosts
@@ -5241,49 +5348,8 @@ impl Workspace {
             },
             space: self.state.space,
             projects,
-            terminals: self
-                .state
-                .terminal_ids()
-                .iter()
-                .map(|id| {
-                    let label = self.terminal_label(*id);
-                    let profile = self
-                        .health
-                        .get(&(
-                            self.config.workspace.clone(),
-                            self.config.canonical_pane(*id),
-                        ))
-                        .and_then(|v| v["agent"].as_str());
-                    (
-                        *id,
-                        profile.map_or(label.clone(), |p| format!("{label} · {p}")),
-                    )
-                })
-                .collect(),
-            terminal_status: self
-                .state
-                .terminal_ids()
-                .into_iter()
-                .filter_map(|id| {
-                    self.health
-                        .get(&(
-                            self.config.workspace.clone(),
-                            self.config.canonical_pane(id),
-                        ))
-                        .filter(|v| v["agent"].as_str().is_some() || v["alive"] == false)
-                        .map(|v| {
-                            (
-                                id,
-                                if v["alive"] == false {
-                                    "stopped"
-                                } else {
-                                    v["state"].as_str().unwrap_or("idle")
-                                }
-                                .to_owned(),
-                            )
-                        })
-                })
-                .collect(),
+            terminals,
+            terminal_status,
             terminal: self.state.terminal,
             terminal_font_size: self.font_label(),
             split: self.state.split,
@@ -7070,7 +7136,11 @@ impl Controller for Workspace {
                     snapshot["terminal_renderer"] = json!("parent-terminal");
                     snapshot["terminal_presentation"]["canvas"] =
                         json!([canvas.width, canvas.height]);
-                    snapshot["project_navigation"]["sidebar_width"] = json!(canvas.x);
+                    snapshot["project_navigation"]["sidebar_width"] =
+                        json!(self.cell_sidebar_width());
+                    snapshot["cells_screen"] = json!(self.cell_ui.screen);
+                    snapshot["cells_dialog"] = json!(self.cell_ui.dialog);
+                    snapshot["cells_more"] = json!(self.cell_ui.more.is_some());
                     if let Some(bounds) = self.cell_menu_bounds() {
                         snapshot["context_menu"]["bounds"] = json!(bounds);
                     }

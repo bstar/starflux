@@ -73,14 +73,28 @@ impl Workspace {
                 ("Terminal tabs", items)
             }
             "project-menu" => {
-                self.open_context_menu(Some(&format!("project:{}", self.config.workspace)), [8, 8]);
+                let at = if self.cells {
+                    self.cell_menu_anchor()
+                } else {
+                    [8, 8]
+                };
+                self.open_context_menu(Some(&format!("project:{}", self.config.workspace)), at);
                 return Ok(true);
             }
             "terminal-menu" => {
-                self.open_context_menu(
-                    Some(&format!("terminal:{}", self.state.selected())),
-                    [8, 8],
-                );
+                let selected = self.state.selected();
+                // In cells the menu opens at the focused pane's corner.
+                let at = self
+                    .cells
+                    .then(|| {
+                        self.cell_panes()
+                            .into_iter()
+                            .find(|(id, _)| *id == self.config.canonical_pane(selected))
+                            .map(|(_, r)| [r.x, r.y])
+                    })
+                    .flatten()
+                    .unwrap_or([8, 8]);
+                self.open_context_menu(Some(&format!("terminal:{selected}")), at);
                 return Ok(true);
             }
             "menu" => {
@@ -138,8 +152,15 @@ impl Workspace {
             }
             _ => anyhow::bail!("Unknown workspace menu"),
         };
+        let mut items = items;
+        let position = if self.cells {
+            super::cells::fill_hints(&mut items, &self.keyboard.help());
+            self.cell_menu_anchor()
+        } else {
+            [8, 8]
+        };
         self.context_menu = Some(crate::shelf::ContextMenu {
-            position: [8, 8],
+            position,
             title: title.into(),
             subtitle: "↑ ↓ / PgUp PgDn · Enter · Esc".into(),
             items,

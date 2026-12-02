@@ -199,7 +199,7 @@ pub struct MenuItem {
     pub hint: String,
     pub action: String,
 }
-#[derive(serde::Serialize)]
+#[derive(Clone, serde::Serialize)]
 pub struct ContextMenu {
     pub position: [u16; 2],
     pub title: String,
@@ -547,6 +547,105 @@ fn desktop_map(p: &mut Pen, area: R, map: Option<DesktopMap<'_>>, t: &Appearance
         }
     }
 }
+/// How a sidebar detail line is tinted, shared by both presentations.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tone {
+    Muted,
+    Accent,
+    Warning,
+}
+/// The second line of a project row: host plus what its agents are doing.
+pub fn project_detail(project: &ProjectTab<'_>) -> (String, Tone) {
+    let working = project.working > 0;
+    let text = if project.failed > 0 {
+        format!(
+            "{} · {} agent error{}",
+            project.host,
+            project.failed,
+            if project.failed == 1 { "" } else { "s" }
+        )
+    } else if working && project.waiting > 0 {
+        format!("{} working · {} waiting", project.working, project.waiting)
+    } else if working {
+        format!("{} · {} working", project.host, project.working)
+    } else if project.questions > 0 {
+        format!("{} · question pending", project.host)
+    } else if project.waiting > 0 {
+        format!("{} · approval requested", project.host)
+    } else if project.running > 0 {
+        format!(
+            "{} · {} agent{}",
+            project.host,
+            project.running,
+            if project.running == 1 { "" } else { "s" }
+        )
+    } else {
+        project.host.into()
+    };
+    let tone = if project.waiting > 0 {
+        Tone::Warning
+    } else if working {
+        Tone::Accent
+    } else {
+        Tone::Muted
+    };
+    (text, tone)
+}
+/// The warning mark a project row shows, if any: `!` for errors and
+/// approvals, `?` for a pending question.
+pub fn project_mark(project: &ProjectTab<'_>) -> Option<&'static str> {
+    if project.failed > 0 {
+        Some("!")
+    } else if project.waiting > 0 {
+        Some(if project.questions > 0 { "?" } else { "!" })
+    } else {
+        None
+    }
+}
+/// Strength of the activity wave over letter `index` of a working project's
+/// name, so names in both presentations shimmer the same way.
+pub fn name_wave(index: usize, length: usize, phase: u16, row: usize, reduced: bool) -> f64 {
+    if reduced {
+        return 0.65;
+    }
+    let phase = f64::from((phase / 2 + row as u16 * 7) % 48) / 48.;
+    let center =
+        (1. - (phase * std::f64::consts::TAU).cos()) * 0.5 * length.saturating_sub(1) as f64;
+    let distance = ((index as f64 - center).abs() / 6.).min(1.);
+    0.12 + 0.88 * ((distance * std::f64::consts::PI).cos() + 1.) * 0.5
+}
+/// How the header tints the Git summary: warnings for conflicts or an
+/// operation in progress, the accent for a clean repository.
+pub fn git_tone(git: Option<&crate::git::Status>) -> Tone {
+    if git.is_some_and(|g| g.conflicts > 0 || !g.operation.is_empty()) {
+        Tone::Warning
+    } else if git.is_some_and(|g| g.kind == "repo") {
+        Tone::Accent
+    } else {
+        Tone::Muted
+    }
+}
+/// A tab's label with its agent status mark.
+pub fn tab_label(name: &str, status: Option<&str>) -> String {
+    match status {
+        Some("needs_input" | "waiting_for_approval" | "needs_approval" | "needs_permission") => {
+            format!("{name} ?")
+        }
+        Some("stopped" | "disconnected") => format!("{name} ×"),
+        Some(_) => format!("{name} ▪"),
+        None => name.to_owned(),
+    }
+}
+/// The terminal frame's title line.
+pub fn frame_title(agent_name: &str, agent_state: &str, host: &str) -> String {
+    if agent_state == "stopped" {
+        "Terminal exited · right-click its tab to reopen a shell".into()
+    } else if agent_name.is_empty() {
+        format!("Project terminals / {host}")
+    } else {
+        format!("{agent_name} · {agent_state} / {host}")
+    }
+}
 pub fn project_rows(height: u16) -> usize {
     usize::from(height.saturating_sub(198) / 34).max(1)
 }
@@ -817,17 +916,11 @@ pub fn surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surface) 
             content_right.saturating_sub(if working { 76 } else { 64 }),
             19,
         );
-        if project.failed > 0 || project.waiting > 0 {
+        if let Some(mark) = project_mark(project) {
             let r = R::new(w.saturating_sub(33), y + 5, 14, 14);
             p.text(
                 R::new(r.x + 3, r.y.saturating_sub(2), 10, 19),
-                if project.failed > 0 {
-                    "!"
-                } else if project.questions > 0 {
-                    "?"
-                } else {
-                    "!"
-                },
+                mark,
                 &t.warning,
                 16,
                 true,
@@ -857,22 +950,13 @@ pub fn surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surface) 
             // Fixed mono positions keep names still as the activity wave passes.
             // A broad crest travels back and forth across the actual name;
             // short names no longer spend most of a cycle outside the wave.
-            let phase = f64::from((m.wave_phase / 2 + n as u16 * 7) % 48) / 48.;
-            let center = (1. - (phase * std::f64::consts::TAU).cos())
-                * 0.5
-                * project.name.len().saturating_sub(1) as f64;
             for (i, c) in project.name.chars().enumerate() {
                 let offset = (i as f64 * 7.2).round() as u16;
                 if offset >= label.width {
                     break;
                 }
                 let strength = if project.working > 0 {
-                    if m.reduced_motion {
-                        0.65
-                    } else {
-                        let distance = ((i as f64 - center).abs() / 6.).min(1.);
-                        0.12 + 0.88 * ((distance * std::f64::consts::PI).cos() + 1.) * 0.5
-                    }
+                    name_wave(i, project.name.len(), m.wave_phase, n, m.reduced_motion)
                 } else {
                     0.
                 };
@@ -908,42 +992,14 @@ pub fn surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surface) 
                 selected || working,
             );
         }
-        let detail = if project.failed > 0 {
-            format!(
-                "{} · {} agent error{}",
-                project.host,
-                project.failed,
-                if project.failed == 1 { "" } else { "s" }
-            )
-        } else if working && project.waiting > 0 {
-            format!("{} working · {} waiting", project.working, project.waiting)
-        } else if project.working > 0 {
-            format!("{} · {} working", project.host, project.working)
-        } else if project.questions > 0 {
-            format!("{} · question pending", project.host)
-        } else if project.waiting > 0 {
-            format!("{} · approval requested", project.host)
-        } else {
-            if project.running > 0 {
-                format!(
-                    "{} · {} agent{}",
-                    project.host,
-                    project.running,
-                    if project.running == 1 { "" } else { "s" }
-                )
-            } else {
-                project.host.into()
-            }
-        };
+        let (detail, tone) = project_detail(project);
         p.text(
             R::new(44, y + 20, content_right.saturating_sub(44), 12),
             detail,
-            if project.waiting > 0 {
-                &t.warning
-            } else if working {
-                &t.accent
-            } else {
-                &t.muted
+            match tone {
+                Tone::Warning => &t.warning,
+                Tone::Accent => &t.accent,
+                Tone::Muted => &t.muted,
             },
             9,
             false,
@@ -1102,14 +1158,10 @@ fn body_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surface)
     p.text(
         R::new(20, 59, l.width.saturating_sub(40), 20),
         git_summary,
-        if m.git
-            .is_some_and(|g| g.conflicts > 0 || !g.operation.is_empty())
-        {
-            &t.warning
-        } else if m.git.is_some_and(|g| g.kind == "repo") {
-            &t.accent
-        } else {
-            &t.muted
+        match git_tone(m.git) {
+            Tone::Warning => &t.warning,
+            Tone::Accent => &t.accent,
+            Tone::Muted => &t.muted,
         },
         11,
         false,
@@ -1121,15 +1173,7 @@ fn body_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surface)
     p.fill(l.frame, &t.bg);
     p.fill(R::new(l.frame.x, l.frame.y, l.frame.width, 37), &t.panel);
     let title = match space {
-        Space::Agent | Space::Terminals => {
-            if m.agent_state == "stopped" {
-                "Terminal exited · right-click its tab to reopen a shell".into()
-            } else if m.agent_name.is_empty() {
-                format!("Project terminals / {}", m.host)
-            } else {
-                format!("{} · {} / {}", m.agent_name, m.agent_state, m.host)
-            }
-        }
+        Space::Agent | Space::Terminals => frame_title(m.agent_name, m.agent_state, m.host),
         Space::Apps => format!("Virtual app desktop / {}", m.desktop_host),
     };
     if space != Space::Apps {
@@ -1240,19 +1284,7 @@ fn body_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surface)
         let labels = m
             .terminals
             .iter()
-            .map(
-                |(id, name)| match m.terminal_status.get(id).map(String::as_str) {
-                    Some(
-                        "needs_input"
-                        | "waiting_for_approval"
-                        | "needs_approval"
-                        | "needs_permission",
-                    ) => format!("{name} ?"),
-                    Some("stopped" | "disconnected") => format!("{name} ×"),
-                    Some(_) => format!("{name} ▪"),
-                    None => name.clone(),
-                },
-            )
+            .map(|(id, name)| tab_label(name, m.terminal_status.get(id).map(String::as_str)))
             .collect::<Vec<_>>();
         let widths: Vec<_> = labels
             .iter()
@@ -2593,6 +2625,79 @@ pub fn minimum_surface(width: u16, height: u16, t: &Appearance) -> Surface {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn tab(
+        failed: usize,
+        working: usize,
+        waiting: usize,
+        running: usize,
+        questions: usize,
+    ) -> ProjectTab<'static> {
+        ProjectTab {
+            failed,
+            id: "p",
+            name: "starflux",
+            host: "vm",
+            working,
+            waiting,
+            running,
+            questions,
+        }
+    }
+    #[test]
+    fn project_rows_say_what_their_agents_are_doing() {
+        for (project, text, tone, mark) in [
+            (tab(0, 0, 0, 0, 0), "vm", Tone::Muted, None),
+            (
+                tab(2, 0, 0, 0, 0),
+                "vm · 2 agent errors",
+                Tone::Muted,
+                Some("!"),
+            ),
+            (tab(0, 2, 0, 2, 0), "vm · 2 working", Tone::Accent, None),
+            (
+                tab(0, 1, 1, 2, 0),
+                "1 working · 1 waiting",
+                Tone::Warning,
+                Some("!"),
+            ),
+            (
+                tab(0, 0, 1, 1, 1),
+                "vm · question pending",
+                Tone::Warning,
+                Some("?"),
+            ),
+            (
+                tab(0, 0, 1, 1, 0),
+                "vm · approval requested",
+                Tone::Warning,
+                Some("!"),
+            ),
+            (tab(0, 0, 0, 1, 0), "vm · 1 agent", Tone::Muted, None),
+        ] {
+            assert_eq!(project_detail(&project), (text.to_owned(), tone));
+            assert_eq!(project_mark(&project), mark);
+        }
+    }
+    #[test]
+    fn tabs_and_frames_share_their_wording() {
+        assert_eq!(tab_label("shell", None), "shell");
+        assert_eq!(tab_label("a", Some("needs_approval")), "a ?");
+        assert_eq!(tab_label("a", Some("stopped")), "a ×");
+        assert_eq!(tab_label("a", Some("working")), "a ▪");
+        assert_eq!(frame_title("", "running", "vm"), "Project terminals / vm");
+        assert_eq!(
+            frame_title("codex", "working", "vm"),
+            "codex · working / vm"
+        );
+        assert!(frame_title("codex", "stopped", "vm").starts_with("Terminal exited"));
+        // The wave peaks where it is centred and never goes dark.
+        let peak = (0..12)
+            .map(|i| name_wave(i, 12, 0, 0, false))
+            .fold(0., f64::max);
+        assert!(peak > 0.99);
+        assert!((0..12).all(|i| name_wave(i, 12, 40, 3, false) >= 0.12));
+        assert_eq!(name_wave(3, 12, 40, 3, true), 0.65);
+    }
     #[test]
     fn short_forms_keep_each_selected_field_and_accept_button_visible() {
         let theme = Appearance::load("kanagawa").unwrap();

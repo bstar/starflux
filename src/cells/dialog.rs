@@ -1,0 +1,589 @@
+//! Dialogs over the workspace: Sessions, prompts and the Git view, each a
+//! centred panel in a square accent frame with its title on the top edge.
+use super::*;
+
+/// A dialog's frame: `width` by `height` at most, centred, leaving the
+/// screen edge visible around it.
+pub(super) fn dialog_rect(v: Viewport, width: u16, height: u16) -> Rect {
+    let width = width.min(v.columns.saturating_sub(4)).max(1);
+    let height = height.min(v.rows.saturating_sub(2)).max(1);
+    Rect {
+        x: (v.columns - width) / 2,
+        y: (v.rows - height) / 2,
+        width,
+        height,
+    }
+}
+fn inner(r: Rect) -> Rect {
+    Rect {
+        x: r.x + 1,
+        y: r.y + 1,
+        width: r.width.saturating_sub(2),
+        height: r.height.saturating_sub(2),
+    }
+}
+fn prompt_title(kind: &Prompt) -> &'static str {
+    match kind {
+        Prompt::CategoryAgentSetup(_, _, _) => "Portfolio Coordinator / executable and charter",
+        Prompt::CategoryAgentMessage(_) => "Portfolio conversation",
+        Prompt::PortfolioContextPath(_, _) => "Portfolio context location",
+        Prompt::CategoryAgentSetting(_, _, _, _) => "Portfolio provider setting",
+        Prompt::CategoryAgentApprove(_, _, _, _) => "Approve portfolio task",
+        Prompt::Category(_, _, _) => "Portfolio",
+        Prompt::PluginLink => "Open link with plugin",
+        Prompt::LinkPlugin(_) => "Link plugin / initially disabled",
+        Prompt::InstallPlugin(_) => "Install plugin / initially disabled",
+        Prompt::UpdatePlugin(_, _, _) => "Update plugin / review required",
+        Prompt::UninstallPlugin(_, _) => "Uninstall managed plugin",
+        Prompt::AttentionSearch => "Search attention inbox",
+        Prompt::NotificationRetention(_) => "Notification retention",
+        Prompt::Machine(_) => "Saved SSH machine",
+        Prompt::MachineProject(_) => "Add project on SSH machine",
+        Prompt::CreateWorktree(_) => "Create & open Git worktree",
+        Prompt::RemoveWorktree(_, _) => "Remove Git worktree / retain branch",
+        Prompt::Sessions(_) => "Sessions",
+        Prompt::NewSession => "Create session",
+        Prompt::RenameSession(_, _) => "Rename session",
+        Prompt::DeleteSession(_) => {
+            "Delete session (external tmux/agent-multiplexer sessions are preserved)"
+        }
+        Prompt::Deliver => "Deliver a file (path on workspace host)",
+        Prompt::Project => "Add / reopen project",
+        Prompt::RenameProject(_) => "Rename project",
+        Prompt::RenameTab(_) => "Rename terminal tab",
+        Prompt::RecoverTerminal(_, _, _) => "Recover terminal to a shell",
+        Prompt::TerminateTerminal(_, _, _, _) => "Terminate terminal",
+        Prompt::RenameAgent(_) => "Rename agent",
+        Prompt::Launch | Prompt::RunCommand => "App view unavailable",
+    }
+}
+impl Workspace {
+    /// The Sessions dialog's frame.
+    fn cell_sessions_rect(&self) -> Rect {
+        dialog_rect(self.viewport, 100, 30)
+    }
+    /// The rows and columns inside the Sessions dialog, which size its list.
+    pub(in crate::ui) fn cell_session_area(&self) -> (u16, u16) {
+        let r = inner(self.cell_sessions_rect());
+        (r.width, r.height)
+    }
+    /// The rows inside the Git dialog, which size its scrolling.
+    pub(in crate::ui) fn cell_git_area(&self) -> (u16, u16) {
+        let r = inner(dialog_rect(self.viewport, 100, 40));
+        (r.width, r.height)
+    }
+    pub(super) fn draw_cell_overlay(&mut self, b: &mut Buffer, base: Style) {
+        self.cell_ui.controls.clear();
+        let sessions = self.session_model();
+        if sessions.is_none() && self.modal.is_none() && self.context_menu.is_some() {
+            self.draw_menu(b);
+            return;
+        }
+        let (rect, title) = if let Some(model) = &sessions {
+            (
+                self.cell_sessions_rect(),
+                if model.external {
+                    "Import a session"
+                } else {
+                    "Sessions"
+                },
+            )
+        } else if let Some(modal) = &self.modal {
+            (
+                dialog_rect(
+                    self.viewport,
+                    80,
+                    (modal.fields.len() as u16).saturating_mul(3) + 9,
+                ),
+                prompt_title(&modal.kind),
+            )
+        } else if self.git_open {
+            (dialog_rect(self.viewport, 100, 40), "Working tree")
+        } else {
+            return;
+        };
+        // Dim what is behind the dialog.
+        let muted = color(&self.appearance.muted);
+        for cell in &mut b.content {
+            cell.set_fg(muted);
+        }
+        let area = inner(rect);
+        let panel = base.bg(color(&self.appearance.panel));
+        let mut sub = Buffer::empty(CellRect::new(0, 0, area.width, area.height));
+        sub.set_style(sub.area, panel);
+        let hover = self.cell_ui.hover;
+        self.cell_ui.hover = hover
+            .filter(|[x, y]| contains(area, *x, *y))
+            .map(|[x, y]| [x - area.x, y - area.y]);
+        let accent = panel
+            .fg(color(&self.appearance.accent))
+            .add_modifier(Modifier::BOLD);
+        if let Some(model) = &sessions {
+            if area.width < 60 || area.height < 16 {
+                self.draw_compact_cell_sessions(&mut sub, panel, accent, model);
+            } else {
+                self.draw_cell_sessions(&mut sub, panel, accent, model);
+            }
+        } else if self.modal.is_some() {
+            self.draw_cell_modal(&mut sub, panel, accent);
+        } else {
+            self.draw_cell_git(&mut sub, panel, accent);
+        }
+        self.cell_ui.hover = hover;
+        for control in &mut self.cell_ui.controls {
+            control.rect.x += area.x;
+            control.rect.y += area.y;
+        }
+        for y in 0..area.height {
+            for x in 0..area.width {
+                if let (Some(to), Some(from)) =
+                    (b.cell_mut((area.x + x, area.y + y)), sub.cell((x, y)))
+                {
+                    *to = from.clone();
+                }
+            }
+        }
+        menu::frame(b, rect, panel.fg(color(&self.appearance.accent)), title);
+        self.cell_ui.dialog = Some(rect);
+        // A menu opened from a dialog sits over it.
+        if self.context_menu.is_some() {
+            self.draw_menu(b);
+        }
+    }
+    fn draw_cell_sessions(
+        &mut self,
+        b: &mut Buffer,
+        base: Style,
+        accent: Style,
+        model: &crate::shelf::SessionPicker,
+    ) {
+        let area = b.area;
+        let mut right = area.width.saturating_sub(1);
+        right -= width("Close") + 2;
+        self.chip(b, right, 0, "Close", "modal:cancel", false);
+        if !model.external {
+            let label = if model.selected_default {
+                "Clear default"
+            } else {
+                "Make default"
+            };
+            right -= width(label) + 3;
+            self.chip(b, right, 0, label, "sessions:default", false);
+        }
+        put(
+            b,
+            1,
+            2,
+            area.width.saturating_sub(2),
+            &format!(
+                "Search: {}",
+                crate::responsive::edit_window(
+                    &model.query,
+                    model.cursor,
+                    usize::from(area.width.saturating_sub(12))
+                )
+            ),
+            accent,
+        );
+        let rows = usize::from(area.height.saturating_sub(9) / 2);
+        for (position, (index, name, detail)) in
+            model.rows.iter().enumerate().skip(model.offset).take(rows)
+        {
+            let y = 4 + (position - model.offset) as u16 * 2;
+            self.cell_button(
+                b,
+                Rect {
+                    x: 1,
+                    y,
+                    width: area.width.saturating_sub(2),
+                    height: 1,
+                },
+                name,
+                format!("sessions:row:{index}"),
+                position == model.selected,
+            );
+            put(
+                b,
+                3,
+                y + 1,
+                area.width.saturating_sub(4),
+                detail,
+                base.fg(color(&self.appearance.muted)),
+            );
+        }
+        let y = area.height.saturating_sub(4);
+        let mut x = 1;
+        let mut buttons = vec![(
+            if model.external { "Saved" } else { "Import…" },
+            if model.external {
+                "sessions:open"
+            } else {
+                "sessions:import"
+            },
+        )];
+        buttons.insert(0, ("New session", "sessions:new"));
+        if !model.external {
+            buttons.push(("Delete…", "sessions:delete"));
+            buttons.push(("Rename…", "sessions:rename"));
+        }
+        let open = if model.external { "Import" } else { "Open" };
+        let open_x = area.width.saturating_sub(width(open) + 3);
+        for (label, action) in buttons {
+            if x + width(label) + 2 >= open_x {
+                break;
+            }
+            x += self.chip(b, x, y, label, action, false) + 1;
+        }
+        self.chip(b, open_x, y, open, "sessions:choose", true);
+        put(
+            b,
+            1,
+            area.height.saturating_sub(2),
+            area.width.saturating_sub(2),
+            &model.status,
+            accent,
+        );
+        put(
+            b,
+            1,
+            area.height.saturating_sub(1),
+            area.width.saturating_sub(2),
+            "↑/↓ select · Enter open · F2 rename · Del delete · Esc close",
+            base.fg(color(&self.appearance.muted)),
+        );
+    }
+    fn draw_cell_modal(&mut self, b: &mut Buffer, base: Style, accent: Style) {
+        let Some(modal) = &self.modal else {
+            return;
+        };
+        let area = b.area;
+        let capacity = usize::from(area.height.saturating_sub(7) / 3).max(1);
+        let range = crate::responsive::field_range(modal.fields.len(), modal.selected, capacity);
+        let fields = modal
+            .fields
+            .iter()
+            .enumerate()
+            .skip(range.start)
+            .take(range.len())
+            .map(|(i, (label, field))| (i, label.clone(), field.text().to_owned(), field.cursor()))
+            .collect::<Vec<_>>();
+        let selected = modal.selected;
+        let error = modal.error.clone();
+        if range.len() < modal.fields.len() {
+            put(
+                b,
+                1,
+                1,
+                area.width.saturating_sub(2),
+                &format!("Field {} / {} · Tab next", selected + 1, modal.fields.len()),
+                accent,
+            );
+        }
+        let field_style = base.bg(color(&self.appearance.bg));
+        for (row, (i, label, text, cursor)) in fields.into_iter().enumerate() {
+            let y = 3 + row as u16 * 3;
+            put(b, 1, y - 1, area.width.saturating_sub(2), &label, base);
+            let value = if i == selected {
+                crate::responsive::edit_window(
+                    &text,
+                    cursor,
+                    usize::from(area.width.saturating_sub(4)),
+                )
+            } else {
+                text
+            };
+            let r = Rect {
+                x: 1,
+                y,
+                width: area.width.saturating_sub(2),
+                height: 1,
+            };
+            let hot = self.control(r, format!("modal:field:{i}"));
+            let style = if i == selected {
+                field_style.fg(color(&self.appearance.fg))
+            } else if hot {
+                field_style.bg(color(&self.appearance.selection))
+            } else {
+                field_style.fg(color(&self.appearance.muted))
+            };
+            fill(b, r, style);
+            put(b, 2, y, r.width.saturating_sub(2), &value, style);
+            if i == selected {
+                put(b, 0, y, 1, "▌", base.fg(color(&self.appearance.accent)));
+            }
+        }
+        put(
+            b,
+            1,
+            area.height.saturating_sub(4),
+            area.width.saturating_sub(2),
+            &error,
+            base.fg(color(&self.appearance.error)),
+        );
+        let y = area.height.saturating_sub(2);
+        let mut x = area.width.saturating_sub(1);
+        x -= width("Accept") + 2;
+        self.chip(b, x, y, "Accept", "modal:accept", true);
+        x -= width("Cancel") + 3;
+        self.chip(b, x, y, "Cancel", "modal:cancel", false);
+        put(
+            b,
+            1,
+            y,
+            x.saturating_sub(2),
+            "Tab next · Ctrl+Enter accept · Esc",
+            base.fg(color(&self.appearance.muted)),
+        );
+    }
+    fn draw_cell_git(&mut self, b: &mut Buffer, base: Style, accent: Style) {
+        let area = b.area;
+        let muted = base.fg(color(&self.appearance.muted));
+        let y = area.height.saturating_sub(2);
+        let mut x = area.width.saturating_sub(1);
+        x -= width("Close") + 2;
+        self.chip(b, x, y, "Close", "git:close", false);
+        x -= width("Refresh") + 3;
+        self.chip(b, x, y, "Refresh", "git:refresh", false);
+        put(
+            b,
+            1,
+            y,
+            x.saturating_sub(2),
+            "↑↓ PgUp PgDn scroll · r refresh · Esc",
+            muted,
+        );
+        if area.height < 16 {
+            let lines = crate::responsive::git_lines(
+                self.git_status(),
+                usize::from(area.width.saturating_sub(2)),
+            );
+            let rows = usize::from(area.height.saturating_sub(4)).max(1);
+            for (i, line) in lines
+                .iter()
+                .skip(self.git_scroll.min(lines.len().saturating_sub(rows)))
+                .take(rows)
+                .enumerate()
+            {
+                put(b, 1, 1 + i as u16, area.width.saturating_sub(2), line, base);
+            }
+            return;
+        }
+        if let Some(git) = self.git_status() {
+            let tone = match crate::shelf::git_tone(Some(git)) {
+                crate::shelf::Tone::Warning => &self.appearance.warning,
+                crate::shelf::Tone::Accent => &self.appearance.accent,
+                crate::shelf::Tone::Muted => &self.appearance.muted,
+            };
+            put(
+                b,
+                1,
+                1,
+                area.width.saturating_sub(2),
+                &git.summary(),
+                accent.fg(color(tone)),
+            );
+            let lines = [
+                format!("Root      {}", git.root),
+                format!("Upstream  {}   Stashes {}", git.upstream, git.stash),
+                format!("Last      {}", git.last_commit),
+            ];
+            for (i, line) in lines.iter().enumerate() {
+                put(
+                    b,
+                    1,
+                    2 + i as u16,
+                    area.width.saturating_sub(2),
+                    line,
+                    muted,
+                );
+            }
+            put(
+                b,
+                1,
+                5,
+                area.width.saturating_sub(2),
+                &git.error,
+                base.fg(color(&self.appearance.error)),
+            );
+            put(
+                b,
+                1,
+                6,
+                area.width.saturating_sub(2),
+                &"─".repeat(usize::from(area.width.saturating_sub(2))),
+                base.fg(color(&self.appearance.border)),
+            );
+            for (i, file) in git
+                .files
+                .iter()
+                .skip(self.git_scroll)
+                .take(usize::from(area.height.saturating_sub(10)))
+                .enumerate()
+            {
+                let tone = if file.conflict {
+                    &self.appearance.error
+                } else if !matches!(file.index.as_str(), " " | "?" | "." | "") {
+                    &self.appearance.success
+                } else {
+                    &self.appearance.warning
+                };
+                put(
+                    b,
+                    1,
+                    7 + i as u16,
+                    2,
+                    &format!("{}{}", file.index, file.worktree),
+                    base.fg(color(tone)),
+                );
+                put(
+                    b,
+                    4,
+                    7 + i as u16,
+                    area.width.saturating_sub(5),
+                    &format!(
+                        "{}{}",
+                        if file.conflict { "CONFLICT " } else { "" },
+                        file.path
+                    ),
+                    base,
+                );
+            }
+        }
+    }
+    fn draw_compact_cell_sessions(
+        &mut self,
+        b: &mut Buffer,
+        base: Style,
+        accent: Style,
+        m: &crate::shelf::SessionPicker,
+    ) {
+        let a = b.area;
+        self.chip(
+            b,
+            a.width.saturating_sub(8),
+            0,
+            "Close",
+            "modal:cancel",
+            false,
+        );
+        put(
+            b,
+            1,
+            1,
+            a.width.saturating_sub(2),
+            &format!(
+                "Search: {}",
+                crate::responsive::edit_window(
+                    &m.query,
+                    m.cursor,
+                    usize::from(a.width.saturating_sub(10))
+                )
+            ),
+            accent,
+        );
+        for (position, (index, name, _)) in m
+            .rows
+            .iter()
+            .enumerate()
+            .skip(m.offset)
+            .take(crate::responsive::session_rows(a.width, a.height, true))
+        {
+            self.cell_button(
+                b,
+                Rect {
+                    x: 1,
+                    y: 3 + (position - m.offset) as u16,
+                    width: a.width.saturating_sub(2),
+                    height: 1,
+                },
+                name,
+                format!("sessions:row:{index}"),
+                position == m.selected,
+            );
+        }
+        let actions = [
+            ("+", "sessions:new"),
+            (
+                if m.external { "Sav" } else { "Imp" },
+                if m.external {
+                    "sessions:open"
+                } else {
+                    "sessions:import"
+                },
+            ),
+            ("Del", "sessions:delete"),
+            ("Def", "sessions:default"),
+            ("Ren", "sessions:rename"),
+        ];
+        let open = if m.external { "Imp" } else { "Open" };
+        let open_x = a.width.saturating_sub(width(open) + 3);
+        let y = a.height.saturating_sub(3);
+        let mut x = 1;
+        for (label, action) in actions {
+            if m.external
+                && matches!(
+                    action,
+                    "sessions:delete" | "sessions:default" | "sessions:rename"
+                )
+            {
+                continue;
+            }
+            if x + width(label) + 2 >= open_x {
+                break;
+            }
+            x += self.chip(
+                b,
+                x,
+                y,
+                label,
+                action,
+                action == "sessions:default" && m.selected_default,
+            ) + 1;
+        }
+        self.chip(b, open_x, y, open, "sessions:choose", true);
+        put(
+            b,
+            1,
+            a.height.saturating_sub(2),
+            a.width.saturating_sub(2),
+            &m.status,
+            base,
+        );
+        put(
+            b,
+            1,
+            a.height.saturating_sub(1),
+            a.width.saturating_sub(2),
+            "↑↓ Enter · Ctrl+N/I/D · Del · Esc",
+            base.fg(color(&self.appearance.muted)),
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn dialogs_are_centred_with_the_edge_showing() {
+        let v = Viewport {
+            columns: 120,
+            rows: 40,
+            ..Viewport::default()
+        };
+        let r = dialog_rect(v, 100, 30);
+        assert_eq!((r.x, r.y, r.width, r.height), (10, 5, 100, 30));
+        let small = dialog_rect(
+            Viewport {
+                columns: 50,
+                rows: 20,
+                ..Viewport::default()
+            },
+            100,
+            30,
+        );
+        assert_eq!(
+            (small.x, small.y, small.width, small.height),
+            (2, 1, 46, 18)
+        );
+    }
+}

@@ -138,6 +138,18 @@ with open(Path(sys.argv[1])/('input-'+str(os.getpid())), 'ab', buffering=0) as o
     def write(data):
         os.write(master, data)
 
+    def locate(text, columns=None):
+        # 1-based cell of `text` on the drawn cell screen, or None.
+        for y, row in enumerate(snapshot().get('cells_screen') or []):
+            x = row[:columns].find(text)
+            if x >= 0:
+                return x + 1, y + 1
+        return None
+
+    def click(at, button=0):
+        x, y = at
+        write(f'\x1b[<{button};{x};{y}M\x1b[<{button};{x};{y}m'.encode())
+
     def resize(cols, rows):
         fcntl.ioctl(master, termios.TIOCSWINSZ, struct.pack('HHHH', rows, cols, 0, 0))
         os.kill(frontend.pid, signal.SIGWINCH)
@@ -242,6 +254,12 @@ with open(Path(sys.argv[1])/('input-'+str(os.getpid())), 'ab', buffering=0) as o
         before = inputs()
         write(b'p')
         wait(lambda: snapshot().get('modal_open'), 'keyboard project dialog did not open')
+        # Dialogs are framed panels centred over the panes, not full screen.
+        dialog = wait(lambda: snapshot().get('cells_dialog'), 'project dialog was not drawn as a panel')
+        view = snapshot()['viewport']
+        assert dialog['width'] < view['columns'] and dialog['height'] < view['rows'], dialog
+        assert abs(dialog['x'] - (view['columns'] - dialog['width']) // 2) <= 1, dialog
+        assert abs(dialog['y'] - (view['rows'] - dialog['height']) // 2) <= 1, dialog
         write(b'UNSUBMITTED_DIALOG_TEXT')
         time.sleep(.2)
         assert inputs() == before, 'dialog input leaked into the terminal'
@@ -249,10 +267,15 @@ with open(Path(sys.argv[1])/('input-'+str(os.getpid())), 'ab', buffering=0) as o
         wait(lambda: not snapshot().get('modal_open'), 'Escape did not dismiss dialog')
         # Pointer feedback is emitted locally for cell controls, then reset over text.
         pointer_offset = len(tty_bytes)
-        write(b'\x1b[<35;2;2M')
+        screen = '\n'.join(snapshot().get('cells_screen') or [])
+        for gone in ('[Order]', '[Tab menu]', '[Project menu]', '[File]'):
+            assert gone not in screen, gone + ' toolbar button is still drawn'
+        menu_x, menu_y = wait(lambda: locate('☰'), 'header sidebar button missing')
+        write(f'\x1b[<35;{menu_x};{menu_y}M'.encode())
         wait(lambda: b'\x1b]22;pointer\x1b\\' in tty_bytes[pointer_offset:], 'hand pointer was not emitted over a control')
         pointer_offset = len(tty_bytes)
-        write(b'\x1b[<35;40;6M')
+        text = snapshot()['pane_layout']['panes'][0]['rect']
+        write(f"\x1b[<35;{text['x'] + 30};{text['y'] + 4}M".encode())
         wait(lambda: b'\x1b]22;\x1b\\' in tty_bytes[pointer_offset:], 'hand pointer did not reset over terminal text')
         # Visible terminal links publish regions to the actual host. Hover
         # feedback is local even over SSH, and right-click/copy stays in the UI.
@@ -311,14 +334,17 @@ with open(Path(sys.argv[1])/('input-'+str(os.getpid())), 'ab', buffering=0) as o
         wait(lambda:not snapshot().get('context_menu'),'OSC 8 copy did not close menu')
         assert inputs()==before,'OSC 8 controls leaked into program input'
         # Visible project controls, close without killing, and reopen saved sessions.
-        assert b'Close' in tty_bytes, 'project close control was not rendered'
-        write(b'\x1b[<0;2;2M\x1b[<0;2;2m')
+        click(locate('☰'))
         wait(lambda: snapshot().get('project_navigation', {}).get('sidebar_width', 0) > 0, 'project sidebar did not open')
+        wait(lambda: locate('STAR/FLUX') and locate('+ Add project'), 'sidebar brand and footer were not drawn')
+        row = wait(lambda: locate(name[:12], snapshot()['project_navigation']['sidebar_width']), 'project row missing from the sidebar')
         menu_offset = len(tty_bytes)
-        write(b'\x1b[<2;2;6M\x1b[<2;2;6m')
+        click(row, 2)
         wait(lambda: snapshot().get('context_menu') is not None, 'right-click project menu did not open')
         bounds = snapshot()['context_menu']['bounds']
         assert bounds['width'] < 80 and bounds['height'] < 24, bounds
+        assert (bounds['x'], bounds['y']) == (row[0] - 1, row[1] - 1), ('menu did not open at the click', bounds, row)
+        assert snapshot()['context_menu']['title'], 'menu title missing'
         wait(lambda: b'CELLS_READY' in tty_bytes[menu_offset:], 'compact menu erased its terminal backdrop')
         write(f"\x1b[<35;{bounds['x']+3};{bounds['y']+2}M".encode())
         wait(lambda: snapshot().get('context_menu', {}).get('selected') == 0, 'menu hover did not highlight an item')
@@ -326,12 +352,19 @@ with open(Path(sys.argv[1])/('input-'+str(os.getpid())), 'ab', buffering=0) as o
         wait(lambda: snapshot().get('context_menu') is None, 'outside click did not dismiss the menu')
         assert frontend.poll() is None and snapshot()['active_project'] == name, 'outside click activated Close project behind the menu'
         # Popup positioning stays inside the terminal even at its lower-right edge.
-        write(b'\x1b[<2;79;21M\x1b[<2;79;21m')
+        corner = snapshot()['pane_layout']['panes'][0]['rect']
+        click((corner['x'] + corner['width'], corner['y'] + corner['height']), 2)
         wait(lambda: snapshot().get('context_menu') is not None, 'terminal context menu did not open')
-        actions={item['action'] for item in snapshot()['context_menu']['items']}
-        assert 'reconnect-terminal:0' in actions and 'recover-terminal:0' in actions, actions
         bounds = snapshot()['context_menu']['bounds']
         assert bounds['x'] + bounds['width'] <= 80 and bounds['y'] + bounds['height'] <= 24, bounds
+        assert bounds['x'] < corner['x'] + corner['width'] - 1, 'menu was not shifted on screen'
+        items = snapshot()['context_menu']['items']
+        assert len(items) <= 10 and snapshot().get('cells_more'), [i['action'] for i in items]
+        more = next(i for i, item in enumerate(items) if item['action'] == 'menu:more')
+        click((bounds['x'] + 3, bounds['y'] + 2 + more))
+        wait(lambda: (snapshot().get('context_menu') or {}).get('title') == 'More', 'More… did not open the rest of the menu')
+        actions={item['action'] for item in snapshot()['context_menu']['items']}
+        assert 'reconnect-terminal:0' in actions and 'recover-terminal:0' in actions, actions
         write(b'\x1b')
         wait(lambda: snapshot().get('context_menu') is None, 'Escape did not dismiss the popup')
         # Recovery is reachable for live/hung programs, and cancellation never
@@ -350,12 +383,13 @@ with open(Path(sys.argv[1])/('input-'+str(os.getpid())), 'ab', buffering=0) as o
         if attachment is None:wait(lambda: snapshot().get('history',[]).count('Terminal reconnected')>reconnects, 'pane did not reconnect')
         else:wait(lambda: snapshot()['direct_terminals'] and snapshot()['direct_terminals'][0]['attachment_pid']!=attachment, 'pane did not reconnect')
         assert snapshot()['panes'][0]['pid']==backend_pid, 'reconnect replaced the running program'
-        write(b'\x1b[<0;2;22M\x1b[<0;2;22m')
+        add_x, add_y = locate('+ Add project')
+        click((add_x + 1, add_y))
         wait(lambda: snapshot().get('modal_open'), 'bottom Add project button did not open the dialog')
         write(b'\x1b')
         wait(lambda: not snapshot().get('modal_open'), 'Add project dialog did not cancel')
         assert b'[Previous]' not in tty_bytes and b'[Next]' not in tty_bytes, 'obsolete project paging buttons remain'
-        write(b'\x1b[<0;2;2M\x1b[<0;2;2m')
+        click(locate('☰'))
         wait(lambda: snapshot().get('project_navigation', {}).get('sidebar_width') == 0, 'project sidebar did not collapse')
         added_project = 'added-' + secrets.token_hex(4)
         created_projects.append(added_project)
@@ -423,17 +457,21 @@ with open(Path(sys.argv[1])/('input-'+str(os.getpid())), 'ab', buffering=0) as o
         resize(80, 24)
         wait(lambda: snapshot().get('viewport', {}).get('columns') == 80, 'restore from tiny terminal failed')
         assert len(snapshot()['project_state']['terminals']) == terminal_count
-        write(b'\x1b[<0;40;6M\x1b[<32;50;6M\x1b[<0;50;6m')
+        divider = snapshot()['pane_layout']['dividers'][0]['rect']
+        dx, dy = divider['x'] + 1, divider['y'] + 2
+        write(f'\x1b[<0;{dx};{dy}M\x1b[<32;{dx + 10};{dy}M\x1b[<0;{dx + 10};{dy}m'.encode())
         wait(lambda: snapshot().get('project_state', {}).get('split_ratio', .5) > .55, 'mouse split resizing failed')
         command('--action', 'terminal:close-pane')
         wait(lambda: not snapshot().get('project_state', {}).get('split'), 'close pane failed')
         assert len(snapshot()['project_state']['terminals']) == terminal_count
-        write(b'\x1b[<0;1;5M\x1b[<32;7;5M\x1b[<0;7;5m')
+        text = snapshot()['pane_layout']['panes'][0]['rect']
+        sx, sy = text['x'] + 1, text['y'] + 1
+        write(f'\x1b[<0;{sx};{sy}M\x1b[<32;{sx + 6};{sy}M\x1b[<0;{sx + 6};{sy}m'.encode())
         wait(lambda: b'\x1b]52;c;' in tty_bytes, 'selection did not emit parent-terminal clipboard data')
         wait(lambda: snapshot().get('cell_terminal_focus') is True, 'mouse did not restore terminal focus')
         # OSC 72 hit testing must use the cell canvas, not the graphical layout.
         write(b'\x1b]72;t=q\x1b\\')
-        write(b'\x1b]72;t=m:x=2:y=5:o=1:i=1;text/uri-list\x1b\\')
+        write(f"\x1b]72;t=m:x={text['x'] + 3}:y={text['y'] + 2}:o=1:i=1;text/uri-list\x1b\\".encode())
         wait(lambda: b'\x1b]72;t=m:o=1:i=1' in tty_bytes, 'cell terminal did not accept the file-drop hover')
         # Hidden actions must be guarded, including actions from stale clients.
         for action in ('view:apps', 'launch-app', 'run-app', 'audio:toggle', 'project-space:apps:' + name):
@@ -474,6 +512,9 @@ with open(Path(sys.argv[1])/('input-'+str(os.getpid())), 'ab', buffering=0) as o
         assert added_project not in snapshot()['project_order'], 'refresh reopened a closed project'
         assert snapshot()['project_state']['app_command'] == legacy['app_command']
         # Close, reconnect automatically in an ordinary terminal, and keep sessions.
+        # The first tab holds the fixture's output, so show it before leaving.
+        command('--action', 'terminal:0')
+        wait(lambda: snapshot().get('active') == 0, 'first tab did not take focus')
         command('--close')
         frontend.wait(timeout=10)
         os.close(master)
