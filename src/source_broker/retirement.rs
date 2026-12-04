@@ -249,9 +249,23 @@ pub fn verify(data: &Path, binding: &Binding) -> Result<Reference> {
     );
     let path = data.join("native-sources/launches");
     let directory = Directory::open(&path)?;
-    let certificate: Certificate = directory
-        .read(&format!("{}.retired.json", binding.source_id))?
-        .context("Supervisor retirement evidence is unavailable; descendants remain unverified")?;
+    let Some(certificate) =
+        directory.read::<Certificate>(&format!("{}.retired.json", binding.source_id))?
+    else {
+        // A reboot ends the supervisor and every descendant, usually before
+        // the supervisor can certify; the boot change is then the proof.
+        ensure!(
+            binding.owner.boot != service::boot()?,
+            "Supervisor retirement evidence is unavailable; descendants remain unverified"
+        );
+        return Ok(binding.source.clone().unwrap_or_else(|| Reference {
+            id: binding.source_id.clone(),
+            epoch: binding.source_epoch.clone(),
+            boot: binding.owner.boot.clone(),
+            pid: 0,
+            start_ticks: 0,
+        }));
+    };
     let intent = &certificate.intent;
     intent.validate()?;
     ensure!(
@@ -385,7 +399,16 @@ mod tests {
             launch_digest: "a".repeat(64),
             source: Some(source.clone()),
         };
-        assert!(verify(&data, &binding).is_err());
+        assert!(verify(&data, &binding).is_err(), "same boot needs a certificate");
+        let mut rebooted = binding.clone();
+        let boot = uuid::Uuid::new_v4().to_string();
+        rebooted.owner.boot = boot.clone();
+        rebooted.source.as_mut().unwrap().boot = boot;
+        assert_eq!(
+            verify(&data, &rebooted).unwrap(),
+            rebooted.source.clone().unwrap(),
+            "a reboot ended the uncertified tree"
+        );
         let intent = Intent {
             version: 1,
             id: source.id.clone(),
