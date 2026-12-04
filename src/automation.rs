@@ -914,7 +914,7 @@ fn dispatch(request: &Request) -> Result<Value> {
                 ssh_config: None,
                 directory: Some(directory.to_string_lossy().into_owned()),
                 agent: None,
-                executable: std::env::current_exe()?.to_string_lossy().into_owned(),
+                executable: crate::plugin_panes::launcher()?.to_string_lossy().into_owned(),
                 project_host: true,
                 desktop_helper: crate::runtime::default_desktop_helper(),
             };

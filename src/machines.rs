@@ -534,7 +534,7 @@ pub fn create_project(
         ssh_config: current.ssh_config,
         directory: Some(directory.into()),
         agent: None,
-        executable: std::env::current_exe()?.display().to_string(),
+        executable: crate::plugin_panes::launcher()?.display().to_string(),
         project_host: true,
         desktop_helper: current.remote_executable,
     };

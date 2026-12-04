@@ -247,7 +247,7 @@ pub fn create(name: &str, directory: &str, theme: &str) -> Result<Config> {
         ssh_config: None,
         directory: Some(directory.to_string_lossy().into_owned()),
         agent: None,
-        executable: std::env::current_exe()?.to_string_lossy().into_owned(),
+        executable: crate::plugin_panes::launcher()?.to_string_lossy().into_owned(),
         project_host: true,
         desktop_helper: runtime::default_desktop_helper(),
     };

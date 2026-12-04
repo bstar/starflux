@@ -23,7 +23,7 @@ impl Application {
     }
 }
 pub fn installed() -> Result<Vec<Application>> {
-    let helper = std::env::current_exe()?.display().to_string();
+    let helper = crate::plugin_panes::launcher()?.display().to_string();
     let mut apps = gio::AppInfo::all()
         .into_iter()
         .filter(|a| a.should_show())

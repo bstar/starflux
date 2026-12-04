@@ -402,7 +402,7 @@ pub(crate) fn import_snapshot(session: &str, snapshot: Value) -> Result<Config> 
             ssh_config: None,
             directory: Some(directory.clone()),
             agent: primary.agent.clone(),
-            executable: std::env::current_exe()?.display().to_string(),
+            executable: crate::plugin_panes::launcher()?.display().to_string(),
             project_host: true,
             desktop_helper: crate::runtime::default_desktop_helper(),
         };

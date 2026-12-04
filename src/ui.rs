@@ -3280,7 +3280,7 @@ impl Workspace {
                         host: if local { None } else { Some(values[1].clone()) },
                         directory: Some(directory),
                         agent: None,
-                        executable: std::env::current_exe()?.display().to_string(),
+                        executable: crate::plugin_panes::launcher()?.display().to_string(),
                         project_host: true,
                         desktop_helper: "starflux".into(),
                     };
