@@ -51,9 +51,7 @@ parser.add_argument('--reboot-adopted',action='store_true')
 parser.add_argument('--startup-retry',action='store_true')
 parser.add_argument('--panel-focus',action='store_true')
 parser.add_argument('--categories',action='store_true')
-parser.add_argument('--category-agent',action='store_true')
-parser.add_argument('--category-agent-workflow',action='store_true')
-parser.add_argument('--category-agent-selection',action='store_true')
+parser.add_argument('--portfolio-agent',action='store_true')
 parser.add_argument('--plugin-ui',action='store_true')
 parser.add_argument('--plugin-panes-ui',action='store_true')
 parser.add_argument('--plugin-pane-upgrade',action='store_true')
@@ -75,8 +73,6 @@ if args.plugin_pane_upgrade:args.plugin_panes_ui=True
 if args.plugin_popups_managed:args.plugin_popups_ui=True
 if args.plugin_popup_keyboard:args.plugin_popups_ui=True
 if args.reboot_adopted:args.cold_start=True
-if args.category_agent_selection:args.category_agent_workflow=True
-if args.category_agent_workflow:args.category_agent=True;args.agent_lifecycle=True
 if args.notification_service and not args.notifications:parser.error("--notification-service requires --notifications")
 if args.native_sources and args.startup_retry:parser.error("--startup-retry injects a tmux-specific launch failure")
 root=Path(__file__).resolve().parents[1];app=Path(os.environ.get('STARFLUX_TEST_APP',str(root/'scripts/run-local.sh'))).resolve()
@@ -231,11 +227,13 @@ os.execv(REAL_PYTHON,[REAL_PYTHON,*sys.argv[1:]])
             real_notify=shutil.which('notify-send');assert real_notify,'notify-send is required for the native service check'
             helper.write_text('#!/usr/bin/python3\nimport json,sys,os,subprocess\nfrom pathlib import Path\nwith Path('+repr(str(tmp/'desktop-notifications'))+').open("a") as f:f.write(json.dumps(sys.argv[1:])+"\\n")\nif Path('+repr(str(tmp/'desktop-fail'))+').exists():raise SystemExit(1)\nenv=dict(os.environ)\nraise SystemExit(subprocess.call(['+repr(real_notify)+',*sys.argv[1:]],env=env))\n')
         env.update(PATH=str(bindir)+':'+env['PATH'],DBUS_SESSION_BUS_ADDRESS='unix:path='+str(tmp/('bus' if args.notification_service else 'fake-bus')),WAYLAND_DISPLAY='fixture-display')
-    if args.category_agent_workflow:
-        # Frontends and their handoff workers must resolve the fixture's fake
-        # `codex queue`, never the user's real Codex CLI.
-        handoff_bin=tmp/'handoff-bin';handoff_bin.mkdir()
-        env['PATH']=str(handoff_bin)+os.pathsep+env['PATH']
+    if args.portfolio_agent:
+        # The portfolio agent must start the fixture's fake CLIs, never the
+        # user's real Claude Code or Codex.
+        agent_bin=tmp/'agent-bin';agent_bin.mkdir()
+        for cli in ('claude','codex'):
+            (agent_bin/cli).write_text('#!/usr/bin/python3\nimport json,os,sys\nopen('+repr(str(tmp/'agent-runs'))+',"a").write(json.dumps(dict(cli=os.path.basename(sys.argv[0]),cwd=os.getcwd(),argv=sys.argv[1:]))+"\\n")\nprint("FAKE-PORTFOLIO-AGENT-READY",flush=True)\nimport time\ntime.sleep(600)\n');(agent_bin/cli).chmod(0o700)
+        env['PATH']=str(agent_bin)+os.pathsep+env['PATH']
     project_directory=tmp
     if args.worktrees or args.narrow:
         project_directory=tmp/'repository';project_directory.mkdir()
@@ -850,7 +848,7 @@ GLib.MainLoop().run()
             import runpy
             runpy.run_path(str(root/'scripts/test-plugin-ui.py'),init_globals=dict(args=args,app=app,tmp=tmp,root=root,name=name,a=a,b=b,wait=wait,env=env,alive=alive,original_pid=original_pid,ssh_args=ssh_args))
             raise SystemExit(0)
-        if args.categories or args.category_agent:
+        if args.categories or args.portfolio_agent:
             def cat(client=None):return (client or a).snapshot().get('categories',{})
             def groups(client=None):return cat(client).get('catalog',{}).get('groups',[])
             # Right-click blank sidebar space; Create category is not a top link.
@@ -863,44 +861,39 @@ GLib.MainLoop().run()
             group=wait(lambda:next((g for g in groups() if g['name']=='Work 界'),None),'category did not save');gid=group['id']
             wait(lambda:any(g['id']==gid for g in groups(b)),'category did not sync to other window')
             a.action('categories:assign:'+name+':'+gid);wait(lambda:cat().get('catalog',{}).get('assignments',{}).get(name)==gid,'project assignment failed')
-            if args.category_agent:
-                def api(method,params,write=False,ok=True):
-                    request=dict(version=1,id='category-agent-proof',method=method,params=params)
-                    if write:request['operation_id']=secrets.token_hex(16)
-                    command=[str(app),'--api',json.dumps(request)]
-                    if args.ssh:command=ssh_args+[shlex.join(['env',*[k+'='+env[k] for k in ('XDG_RUNTIME_DIR','XDG_DATA_HOME','XDG_CONFIG_HOME','TMUX_TMPDIR','SHELL','PATH','STAR_TERMINAL_RENDERER','STARFLUX_AGENT_MUX') if k in env],*command])]
-                    response=json.loads(subprocess.check_output(command,env=env,timeout=15));assert response['ok']==ok,response
-                    return response.get('result',response.get('error'))
-                base=dict(project=name,category=gid)
-                before=api('category_agent.get',base);assert before['state']['profile']['enabled']==False
-                api('category_agent.evidence',base,ok=False)
-                profile=dict(enabled=True,provider='codex',charter='Compare shared interfaces and report evidence-backed parity gaps.')
-                configured=api('category_agent.configure',dict(**base,expected_revision=0,profile=profile),write=True)
-                assert configured['state']['revision']==1
-                api('category_agent.configure',dict(**base,expected_revision=0,profile=profile),write=True,ok=False)
-                evidence=api('category_agent.evidence',base);assert [p['id'] for p in evidence['projects']]==[name]
-                (tmp/'review-evidence.txt').write_text('café 界')
-                read=dict(**base,member=name,path='review-evidence.txt')
-                assert api('category_agent.read_file',read)['text']=='café 界'
-                for bad in ['../outside','.git/config','.env','/etc/passwd']:
-                    api('category_agent.read_file',dict(read,path=bad),ok=False)
-                (tmp/'review-link').symlink_to('review-evidence.txt');api('category_agent.read_file',dict(read,path='review-link'),ok=False)
-                api('category_agent.read_file',dict(read,member='extra-a'),ok=False)
-                assert 'resume_argv' not in json.dumps(evidence) and evidence['terminal_history_included']==False
-                if args.category_agent_workflow:
-                    import runpy
-                    runpy.run_path(str(root/'scripts/test-category-workflow.py'),init_globals=dict(api=api,base=base,tmp=tmp,root=root,name=name,a=a,b=b,wait=wait,env=env,alive=alive,original_pid=original_pid,gid=gid,groups=groups,cat=cat,args=args))
-                current=api('category_agent.get',base)['state']['revision']
-                api('category_agent.configure',dict(**base,expected_revision=current,profile=dict(profile,enabled=False)),write=True)
-                api('category_agent.read_file',read,ok=False)
+            if args.portfolio_agent:
+                runs=lambda:[json.loads(l) for l in (tmp/'agent-runs').read_text().splitlines()] if (tmp/'agent-runs').exists() else []
+                a.action('categories:details:'+gid)
+                wait(lambda:[i['action'] for i in (a.snapshot().get('context_menu') or {}).get('items',[])][:2]==['categories:agent-claude:'+gid,'categories:agent-codex:'+gid],'portfolio menu does not offer the portfolio agent')
+                labels=[i['label'] for i in a.snapshot()['context_menu']['items']]
+                assert not any('oordinator' in l or 'PORTFOLIO.md' in l or 'health' in l for l in labels),labels
+                for n,cli in enumerate(('claude','codex')):
+                    a.action('categories:details:'+gid);wait(lambda:(a.snapshot().get('context_menu') or {}).get('title')=='Portfolio projects','portfolio menu did not reopen')
+                    item=next(i for i,x in enumerate(a.snapshot()['context_menu']['items']) if x['action']=='categories:agent-'+cli+':'+gid)
+                    a.action('menu:item:'+str(item))
+                    run=wait(lambda:next((r for r in runs() if r['cli']==cli),None),cli+' portfolio agent did not start')
+                    argv=run['argv'][2:] if run['argv'][:1]==['--settings'] else run['argv']
+                    if cli=='claude':assert run['argv'][0]=='--settings',run
+                    if cli=='claude':
+                        assert argv[-2]=='--append-system-prompt-file',run;brief=Path(argv[-1]);added=argv[:-2]
+                    else:
+                        assert argv[0]=='-C' and '--append-system-prompt-file' not in argv,run;brief=Path(argv[1])/'AGENTS.md';added=argv[2:]
+                    assert brief.exists() and str(brief).startswith(str(tmp/'data')),run
+                    text=brief.read_text();assert 'Work 界' in text and str(project_directory) in text,text
+                    assert added==['--add-dir',str(project_directory)],run
+                    labels=wait(lambda:a.snapshot()['project_state'].get('terminal_labels'),'agent tab has no label')
+                    assert 'Work 界 agent' in labels.values(),labels
+                    wait(lambda:any('FAKE-PORTFOLIO-AGENT-READY' in t['text'] for t in a.snapshot().get('direct_terminals',[])),cli+' agent tab shows no output')
                 assert alive(original_pid)
-                print(json.dumps(dict(result='PASS',ssh=args.ssh,disabled_default=True,revision_guard=True,category_scope=True,unicode=True,no_transcripts=True,symlink_and_secret_exclusion=True,disable_revokes_evidence=True,no_inference_started=not args.category_agent_workflow,no_real_inference_started=True,processes_preserved=True)))
+                print(json.dumps(dict(result='PASS',cells=args.cells,ssh=args.ssh,clis=['claude','codex'],project_directory_added=True,brief_written=True)))
                 raise SystemExit(0)
             # Pointer drop onto a category header changes membership without touching the PTY.
             a.action('categories:toggle:uncategorized');wait(lambda:'uncategorized' in cat().get('collapsed',[]),'target category did not collapse')
             rows=cat()['rows'];source_index=next(i for i,r in enumerate(rows) if r['id']==name);target_index=next(i for i,r in enumerate(rows) if r['id']=='category:uncategorized')
             def sidebar_pointer(action,index):
-                if args.cells:a.input(dict(kind='pointer',action=action,button=0,modifiers=0,x=5,y=5+index))
+                if args.cells:
+                    # Cells rows start at row 4; portfolios and projects take two rows, ends none.
+                    current=cat()['rows'];a.input(dict(kind='pointer',action=action,button=0,modifiers=0,x=5,y=4+sum(0 if r['id'].startswith('category-end:') else 2 for r in current[:index])))
                 else:
                     current=cat()['rows'];height=lambda r:12 if r['id'].startswith('category-end:') else 44 if r['id'].startswith('category:') else 34
                     y=122+sum(height(r) for r in current[:index])+height(current[index])-3;a.input(dict(kind='pointer',action=action,button=0,modifiers=0,x=10,y=y//20,pixel=[100,y]))

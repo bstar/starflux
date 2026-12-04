@@ -213,7 +213,7 @@ impl ContextMenu {
         self.selected.unwrap_or(0) / capacity * capacity
     }
     pub fn bounds(&self, width: u16, height: u16) -> R {
-        let w = (if matches!(self.title.as_str(), "Portfolio Coordinator" | "Plugins") {
+        let w = (if matches!(self.title.as_str(), "Plugins") {
             760
         } else if matches!(
             self.title.as_str(),
@@ -234,7 +234,7 @@ impl ContextMenu {
             288
         })
         .min(width.saturating_sub(12));
-        let h = if matches!(self.title.as_str(), "Portfolio Coordinator" | "Plugins") {
+        let h = if matches!(self.title.as_str(), "Plugins") {
             height.saturating_sub(24)
         } else {
             (88usize.saturating_add(self.items.len().saturating_mul(34)))

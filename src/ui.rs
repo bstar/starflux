@@ -1,7 +1,5 @@
 #[path = "attention_ui.rs"]
 mod attention_ui;
-#[path = "category_agent_ui.rs"]
-mod category_agent_ui;
 #[path = "category_ui.rs"]
 mod category_ui;
 #[path = "cells.rs"]
@@ -71,8 +69,6 @@ enum Event {
         std::result::Result<(), String>,
     ),
     AgentMuxIdentity(Instant, String, std::result::Result<Value, String>),
-    CategoryAgentBadges(BTreeMap<String, String>),
-    CategoryAgent(Instant, String, std::result::Result<Value, String>),
     Plugins(Instant, String, std::result::Result<Value, String>),
     MachineChecked(
         crate::machines::Machine,
@@ -166,11 +162,6 @@ struct AppHost {
 }
 #[derive(Clone)]
 enum Prompt {
-    CategoryAgentSetup(String, u64, crate::category_agent::Profile),
-    CategoryAgentMessage(String),
-    PortfolioContextPath(String, String),
-    CategoryAgentSetting(String, u64, crate::category_agent::Profile, bool),
-    CategoryAgentApprove(String, String, String, Option<Value>),
     Category(Option<String>, u64, Option<String>),
     LinkPlugin(String),
     PluginLink,
@@ -248,10 +239,6 @@ pub struct Workspace {
     notification_started_ms: u64,
     notification_error: Option<String>,
     notification_settings: Option<crate::notifications::Settings>,
-    coordinator: Option<category_agent_ui::Coordinator>,
-    coordinator_badges: BTreeMap<String, String>,
-    coordinator_badges_at: Instant,
-    coordinator_badges_pending: bool,
     category_menu_revision: u64,
     category_cursor: usize,
     category_catalog: crate::categories::Catalog,
@@ -512,10 +499,6 @@ impl Workspace {
             notification_started_ms: crate::notifications::now_ms(),
             notification_error: None,
             notification_settings: None,
-            coordinator: None,
-            coordinator_badges: BTreeMap::new(),
-            coordinator_badges_at: Instant::now() - Duration::from_secs(3),
-            coordinator_badges_pending: false,
             category_menu_revision: 0,
             category_cursor: 0,
             category_catalog: crate::categories::Catalog::default(),
@@ -2672,49 +2655,6 @@ impl Workspace {
                 .to_string()
         });
         let fields = match &kind {
-            Prompt::CategoryAgentSetup(_, _, profile) => vec![
-                field(
-                    "Executable (blank uses the provider CLI)",
-                    profile
-                        .executable
-                        .as_ref()
-                        .map(|p| p.display().to_string())
-                        .unwrap_or_default(),
-                ),
-                field(
-                    "Portfolio charter / alignment objectives",
-                    profile.charter.clone(),
-                ),
-            ],
-            Prompt::CategoryAgentMessage(_) => {
-                vec![field("Message to the portfolio coordinator", String::new())]
-            }
-            Prompt::PortfolioContextPath(_, current) => vec![field(
-                "Absolute local path for PORTFOLIO.md (empty = shared project root)",
-                current.clone(),
-            )],
-            Prompt::CategoryAgentSetting(_, _, p, effort) => vec![field(
-                if *effort {
-                    "Exact provider effort"
-                } else {
-                    "Exact provider model ID"
-                },
-                if *effort {
-                    p.effort.clone()
-                } else {
-                    p.model.clone()
-                }
-                .unwrap_or_default(),
-            )],
-            Prompt::CategoryAgentApprove(_, _, _, target) => vec![field(
-                if target.is_some() {
-                    "Type SEND to approve the exact task and selected conversation"
-                } else {
-                    "Type VERIFIED after checking the task's acceptance criteria"
-                },
-                String::new(),
-            )],
-
             Prompt::Category(id, _, _) => vec![field(
                 "Portfolio name",
                 id.as_ref()
@@ -3028,92 +2968,6 @@ impl Workspace {
             .collect();
         let result = (|| -> Result<()> {
             match &modal.kind {
-                Prompt::CategoryAgentSetup(category, revision, previous) => {
-                    let mut profile = previous.clone();
-                    profile.executable =
-                        (!values[0].is_empty()).then(|| std::path::PathBuf::from(&values[0]));
-                    profile.charter = values[1].clone();
-                    let category = category.clone();
-                    let revision = *revision;
-                    self.coordinator_render();
-                    self.coordinator_request(move |c, g| {
-                        ensure!(g == category, "Portfolio changed while editing settings");
-                        crate::category_agent::configure(c, g, revision, profile).map(|_| ())
-                    });
-                }
-                Prompt::PortfolioContextPath(category, _) => {
-                    let path = values[0].trim();
-                    let path = (!path.is_empty()).then(|| std::path::PathBuf::from(path));
-                    let category = category.clone();
-                    self.coordinator_render();
-                    self.coordinator_request(move |c, g| {
-                        ensure!(g == category, "Portfolio changed");
-                        crate::portfolio_context::set_path(c, g, path)
-                    });
-                }
-                Prompt::CategoryAgentMessage(category) => {
-                    ensure!(!values[0].is_empty(), "Write a portfolio message first");
-                    let message = values[0].clone();
-                    let category = category.clone();
-                    self.coordinator_show_chat();
-                    self.coordinator_render();
-                    self.coordinator_request(move |c, g| {
-                        ensure!(g == category, "Portfolio changed");
-                        crate::category_agent_runtime::start(c, g, "chat", &message).map(|_| ())
-                    });
-                }
-                Prompt::CategoryAgentSetting(category, revision, previous, effort) => {
-                    ensure!(!values[0].is_empty(), "Enter an explicit provider setting");
-                    let mut profile = previous.clone();
-                    if *effort {
-                        profile.effort = Some(values[0].clone());
-                    } else {
-                        profile.model = Some(values[0].clone());
-                        profile.effort = None;
-                    }
-                    let category = category.clone();
-                    let revision = *revision;
-                    self.coordinator_render();
-                    self.coordinator_request(move |c, g| {
-                        ensure!(g == category, "Portfolio changed");
-                        crate::category_agent::configure(c, g, revision, profile).map(|_| ())
-                    });
-                }
-                Prompt::CategoryAgentApprove(category, review, proposal, target) => {
-                    ensure!(
-                        values[0] == if target.is_some() { "SEND" } else { "VERIFIED" },
-                        "Confirmation did not match"
-                    );
-                    let (category, review, proposal, target) = (
-                        category.clone(),
-                        review.clone(),
-                        proposal.clone(),
-                        target.clone(),
-                    );
-                    self.coordinator_render();
-                    self.coordinator_request(move |c, g| {
-                        ensure!(g == category, "Portfolio changed");
-                        if let Some(target) = target {
-                            crate::category_agent_runtime::approve(
-                                c,
-                                g,
-                                &review,
-                                &proposal,
-                                &target["target"],
-                                target["conversation"]
-                                    .as_str()
-                                    .context("Missing conversation")?,
-                            )
-                            .map(|_| ())
-                        } else {
-                            crate::category_agent_runtime::proposal_update(
-                                c, g, &review, &proposal, "verified",
-                            )
-                            .map(|_| ())
-                        }
-                    });
-                }
-
                 Prompt::Category(id, revision, project) => {
                     let name = values[0].clone();
                     self.category_catalog =
@@ -4231,9 +4085,6 @@ impl Workspace {
         if self.machine_action(action)? {
             return Ok(());
         }
-        if self.coordinator_action(action)? {
-            return Ok(());
-        }
         if self.font_action(action)? {
             return Ok(());
         }
@@ -5235,14 +5086,6 @@ impl Workspace {
                 }
             }),
             title: match &m.kind {
-                Prompt::CategoryAgentSetup(_, _, _) => {
-                    "Portfolio Coordinator / executable and charter"
-                }
-                Prompt::CategoryAgentMessage(_) => "Portfolio conversation",
-                Prompt::PortfolioContextPath(_, _) => "Portfolio context location",
-                Prompt::CategoryAgentSetting(_, _, _, _) => "Portfolio provider setting",
-                Prompt::CategoryAgentApprove(_, _, _, _) => "Approve portfolio task",
-
                 Prompt::Category(_, _, _) => "Portfolio",
                 Prompt::PluginLink => "Open link with plugin",
                 Prompt::LinkPlugin(_) => "Link plugin / initially disabled",
@@ -6104,7 +5947,6 @@ impl Controller for Workspace {
         }
 
         self.popup_tick();
-        self.coordinator_tick();
         if self.sessions_retry_at.elapsed() >= Duration::from_secs(3) {
             self.sessions_retry_at = Instant::now();
             self.ensure_sessions();
@@ -6185,17 +6027,6 @@ impl Controller for Workspace {
                     if self.modal.is_none() && self.context_menu.is_none() {
                         let _ = self.attention_load(false);
                     }
-                }
-                Event::CategoryAgentBadges(badges) => {
-                    let changed = self.coordinator_badges != badges;
-                    self.coordinator_badges = badges;
-                    self.coordinator_badges_pending = false;
-                    if changed {
-                        self.refresh_portfolio_menu();
-                    }
-                }
-                Event::CategoryAgent(token, category, result) => {
-                    self.coordinator_result(token, &category, result)
                 }
                 Event::Plugins(token, target, result) => self.plugin_result(token, &target, result),
                 Event::PluginPaneOpened(generation, result) => {

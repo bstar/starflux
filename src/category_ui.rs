@@ -108,11 +108,6 @@ impl Workspace {
                     format!("{working} working · {attention} attention · {unknown} unknown")
                 }
             };
-            let detail = if let Some(badge) = self.coordinator_badges.get(&group.id) {
-                format!("{badge} · {detail}")
-            } else {
-                detail
-            };
             let collapsed = self.navigation.collapsed_categories.contains(&group.id);
             rows.push(CategoryRow {
                 id: format!("category:{}", group.id),
@@ -143,16 +138,7 @@ impl Workspace {
                         rows.push(CategoryRow {
                             id: p.workspace.clone(),
                             name: p.label.clone().unwrap_or(p.workspace.clone()),
-                            detail: match self
-                                .coordinator_badges
-                                .get(&format!("project:{}", p.workspace))
-                            {
-                                Some(badge) => format!(
-                                    "{} · {badge}",
-                                    p.host.clone().unwrap_or("local".into())
-                                ),
-                                None => p.host.clone().unwrap_or("local".into()),
-                            },
+                            detail: p.host.clone().unwrap_or("local".into()),
                             attention: 0,
                             working: 0,
                             project: Some(p.clone()),
@@ -182,34 +168,46 @@ impl Workspace {
             selected: Some(0),
         });
     }
-    /// Rebuilds an open portfolio menu so badges that arrive after it opened,
-    /// such as the portfolio context and health, show without reopening it.
-    pub(super) fn refresh_portfolio_menu(&mut self) {
-        let Some(menu) = self
-            .context_menu
-            .as_ref()
-            .filter(|m| m.title == "Portfolio projects")
-        else {
-            return;
-        };
-        let Some(id) = menu
-            .items
-            .iter()
-            .find_map(|i| i.action.strip_prefix("categories:toggle:"))
-            .map(str::to_owned)
-        else {
-            return;
-        };
-        let (position, selected) = (menu.position, menu.selected);
-        if self
-            .category_action(&format!("categories:details:{id}"))
-            .is_ok()
-            && let Some(menu) = &mut self.context_menu
-            && menu.title == "Portfolio projects"
-        {
-            menu.position = position;
-            menu.selected = selected.map(|i| i.min(menu.items.len().saturating_sub(1)));
-        }
+    /// Opens a Claude Code or Codex terminal tab in the open project that
+    /// can work in every project of the portfolio.
+    fn open_portfolio_agent(&mut self, cli: crate::portfolio_agent::Cli, id: &str) -> Result<()> {
+        let name = self
+            .category_catalog
+            .all()
+            .into_iter()
+            .find(|g| g.id == id)
+            .map(|g| g.name)
+            .context("Portfolio is unavailable")?;
+        let members: Vec<_> = crate::project_state::catalog(&self.config)
+            .into_iter()
+            .filter(|p| self.category_catalog.category(&p.workspace) == id)
+            .collect();
+        ensure!(!members.is_empty(), "{name} has no projects yet");
+        let argv = crate::portfolio_agent::prepare(cli, id, &name, &members)?;
+        let _lock = crate::project_sync::transaction(&self.config)?;
+        self.sync_project()?;
+        let mut state = self.state.clone();
+        let tab = state.add_terminal()?;
+        ensure!(
+            !self.config.remote(tab),
+            "The portfolio agent runs on this computer; open a local project first"
+        );
+        state.terminal_commands.insert(tab, shell_words::join(argv));
+        state.terminal_launch_pending.push(tab);
+        state.terminal_labels.insert(tab, format!("{name} agent"));
+        state.save(&self.config)?;
+        drop(_lock);
+        self.context_menu = None;
+        self.release();
+        self.state = state;
+        self.ensure_sessions();
+        self.layout();
+        self.save();
+        self.note(format!(
+            "{name} portfolio agent ({}) opened in a new tab",
+            cli.name()
+        ));
+        Ok(())
     }
     pub(super) fn category_action(&mut self, action: &str) -> Result<bool> {
         let Some(command) = action.strip_prefix("categories:") else {
@@ -232,10 +230,6 @@ impl Workspace {
                     item("Create portfolio…", "categories:new"),
                     item("Add project…", "project:new"),
                     item("Manage portfolios…", "categories:manage"),
-                    item(
-                        "Archived portfolio coordinators…",
-                        "category-agent:archives",
-                    ),
                     item("Expand all portfolios", "categories:expand-all"),
                     item("Collapse all portfolios", "categories:collapse-all"),
                 ],
@@ -306,44 +300,17 @@ impl Workspace {
             return Ok(true);
         }
         if let Some(id) = command.strip_prefix("details:") {
-            let mut items = Vec::new();
-            if id != UNASSIGNED {
-                items.push(item(
-                    format!(
-                        "Portfolio context (PORTFOLIO.md) · {}…",
-                        self.coordinator_badges
-                            .get(id)
-                            .and_then(|b| b.split(" · ").next())
-                            .unwrap_or("checking")
-                    ),
-                    format!("category-agent:context:{id}"),
-                ));
-            }
-            items.push(item(
-                format!(
-                    "Portfolio health (disk & agent context){}…",
-                    self.coordinator_badges
-                        .get(id)
-                        .and_then(|b| b.split(" · ").find(|s| s.contains("Health")))
-                        .map(|s| format!(" · {s}"))
-                        .unwrap_or_default()
-                ),
-                format!("category-agent:health:{id}"),
-            ));
-            items.insert(
-                0,
+            let mut items = vec![
                 item(
-                    "Chat with portfolio coordinator…",
-                    format!("category-agent:chat:{id}"),
+                    "Open portfolio agent · Claude Code",
+                    format!("categories:agent-claude:{id}"),
                 ),
-            );
-            items.extend([
                 item(
-                    "Portfolio Coordinator…",
-                    format!("category-agent:open:{id}"),
+                    "Open portfolio agent · Codex",
+                    format!("categories:agent-codex:{id}"),
                 ),
                 item("Expand / collapse", format!("categories:toggle:{id}")),
-            ]);
+            ];
             if id != UNASSIGNED {
                 items.extend([
                     item("Rename…", format!("categories:rename:{id}")),
@@ -392,6 +359,18 @@ impl Workspace {
             self.reopen_project(config)?;
             return Ok(true);
         }
+        if let Some((cli, id)) = command
+            .strip_prefix("agent-claude:")
+            .map(|id| (crate::portfolio_agent::Cli::Claude, id))
+            .or_else(|| {
+                command
+                    .strip_prefix("agent-codex:")
+                    .map(|id| (crate::portfolio_agent::Cli::Codex, id))
+            })
+        {
+            self.open_portfolio_agent(cli, id)?;
+            return Ok(true);
+        }
         if let Some(tail) = command.strip_prefix("assign:") {
             let (project, category) = tail.split_once(':').context("Missing portfolio")?;
             self.category_catalog =
@@ -405,15 +384,9 @@ impl Workspace {
         let (kind, id) = command
             .split_once(':')
             .context("Unknown portfolio action")?;
-        if kind == "delete" {
-            crate::category_agent::archive(&self.config, id)?;
-        }
         self.category_catalog = Catalog::edit(&self.config, expected, |c| {
             match kind {
-                "delete" => {
-                    crate::category_agent::archive(&self.config, id)?;
-                    c.remove(id)?;
-                }
+                "delete" => c.remove(id)?,
                 "assign" => {
                     let (project, category) = id.split_once(':').context("Missing portfolio")?;
                     c.assign(project, category)?;

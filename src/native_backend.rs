@@ -730,10 +730,10 @@ fn launch_spec(
         })
     };
     let argv = match agent {
-        Some(command) if !config.remote(pane) => crate::agent_hooks::with_local_session_hook(
-            crate::portfolio_context::apply(config, shell_words::split(command)?),
-        ),
-        Some(command) => crate::portfolio_context::apply(config, shell_words::split(command)?),
+        Some(command) if !config.remote(pane) => {
+            crate::agent_hooks::with_local_session_hook(shell_words::split(command)?)
+        }
+        Some(command) => shell_words::split(command)?,
         None => vec![
             std::env::var("SHELL").unwrap_or_else(|_| "/bin/bash".into()),
             "-l".into(),

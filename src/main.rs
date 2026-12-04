@@ -1,6 +1,5 @@
 mod activity;
 mod adoption;
-mod agent_context;
 mod agent_hooks;
 mod agent_mux;
 mod agent_state;
@@ -15,9 +14,6 @@ mod backend_snapshot;
 mod blueprint;
 mod bridge_handoff;
 mod categories;
-mod category_agent;
-mod category_agent_files;
-mod category_agent_runtime;
 mod clipboard_image;
 mod cold_start;
 mod compositor;
@@ -66,8 +62,7 @@ mod plugin_popup;
 mod plugin_runner;
 mod plugin_store;
 mod plugins;
-mod portfolio_context;
-mod portfolio_health;
+mod portfolio_agent;
 mod presentation;
 mod project;
 mod project_state;
@@ -367,36 +362,6 @@ fn run() -> Result<()> {
         );
         let view = frontend::View::new(&raw[2], Some(&raw[3]))?;
         return prepare_pane_launch(&view, raw[4].parse()?, raw.get(5).map(String::as_str));
-    }
-    if raw.get(1).is_some_and(|s| s == "--category-agent-handoffs") {
-        return category_agent_runtime::handoffs(
-            raw.get(2).context("Missing project")?,
-            raw.get(3).context("Missing portfolio")?,
-        );
-    }
-    if raw.get(1).is_some_and(|s| s == "--category-agent-worker") {
-        return category_agent_runtime::worker(
-            raw.get(2).context("Missing portfolio project")?,
-            raw.get(3).context("Missing portfolio")?,
-            raw.get(4).context("Missing review identity")?,
-        );
-    }
-    if raw
-        .get(1)
-        .is_some_and(|s| s == "--category-repository-query" || s == "--portfolio-repository-query")
-    {
-        let value: serde_json::Value =
-            serde_json::from_str(raw.get(2).context("Missing repository query")?)?;
-        // Refusals go back as data so the coordinator sees the reason.
-        let result = category_agent_files::local(
-            value["directory"].as_str().context("Missing repository")?,
-            value["operation"].as_str().context("Missing operation")?,
-            value["path"].as_str().unwrap_or(""),
-            value["pattern"].as_str().unwrap_or(""),
-        )
-        .unwrap_or_else(|e| serde_json::json!({"error": format!("{e:#}")}));
-        println!("{}", result);
-        return Ok(());
     }
     if raw.get(1).is_some_and(|s| s == "--plugin-popup-worker") {
         return plugin_popup::worker(

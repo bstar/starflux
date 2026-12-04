@@ -90,13 +90,6 @@ fn mutating(method: &str) -> bool {
         "sessions.create"
             | "sessions.rename"
             | "sessions.delete"
-            | "category_agent.configure"
-            | "category_agent.start"
-            | "category_agent.cancel"
-            | "category_agent.approve"
-            | "category_agent.task"
-            | "category_agent.resume_queue"
-            | "category_agent.reset_conversation"
             | "plugins.install"
             | "plugins.update"
             | "plugins.activate"
@@ -139,17 +132,6 @@ fn mutating(method: &str) -> bool {
     )
 }
 const METHODS: &[&str] = &[
-    "category_agent.get",
-    "category_agent.start",
-    "category_agent.cancel",
-    "category_agent.targets",
-    "category_agent.approve",
-    "category_agent.task",
-    "category_agent.resume_queue",
-    "category_agent.reset_conversation",
-    "category_agent.configure",
-    "category_agent.evidence",
-    "category_agent.read_file",
     "plugins.list",
     "plugins.install",
     "plugins.update",
@@ -1414,154 +1396,6 @@ fn dispatch(request: &Request) -> Result<Value> {
             let p: P = params(p)?;
             agent_state::dismiss(&project(&p.project)?, &p.event)?;
             Ok(json!({"dismissed":p.event}))
-        }
-        "category_agent.start" => {
-            #[derive(Deserialize)]
-            #[serde(deny_unknown_fields)]
-            struct P {
-                project: String,
-                category: String,
-                mode: String,
-                #[serde(default)]
-                message: String,
-            }
-            let p: P = params(p)?;
-            crate::category_agent_runtime::start(
-                &project(&p.project)?,
-                &p.category,
-                &p.mode,
-                &p.message,
-            )
-        }
-        "category_agent.cancel" => {
-            #[derive(Deserialize)]
-            #[serde(deny_unknown_fields)]
-            struct P {
-                project: String,
-                category: String,
-            }
-            let p: P = params(p)?;
-            crate::category_agent_runtime::cancel(&project(&p.project)?, &p.category)
-        }
-        "category_agent.targets" => {
-            #[derive(Deserialize)]
-            #[serde(deny_unknown_fields)]
-            struct P {
-                project: String,
-                category: String,
-                member: String,
-            }
-            let p: P = params(p)?;
-            crate::category_agent_runtime::targets(&project(&p.project)?, &p.category, &p.member)
-        }
-        "category_agent.approve" => {
-            #[derive(Deserialize)]
-            #[serde(deny_unknown_fields)]
-            struct P {
-                project: String,
-                category: String,
-                review: String,
-                proposal: String,
-                target: Value,
-                conversation: String,
-            }
-            let p: P = params(p)?;
-            crate::category_agent_runtime::approve(
-                &project(&p.project)?,
-                &p.category,
-                &p.review,
-                &p.proposal,
-                &p.target,
-                &p.conversation,
-            )
-        }
-        "category_agent.task" => {
-            #[derive(Deserialize)]
-            #[serde(deny_unknown_fields)]
-            struct P {
-                project: String,
-                category: String,
-                review: String,
-                proposal: String,
-                action: String,
-            }
-            let p: P = params(p)?;
-            crate::category_agent_runtime::proposal_update(
-                &project(&p.project)?,
-                &p.category,
-                &p.review,
-                &p.proposal,
-                &p.action,
-            )
-        }
-        "category_agent.reset_conversation" => {
-            #[derive(Deserialize)]
-            #[serde(deny_unknown_fields)]
-            struct P {
-                project: String,
-                category: String,
-            }
-            let p: P = params(p)?;
-            crate::category_agent_runtime::reset_conversation(&project(&p.project)?, &p.category)
-        }
-        "category_agent.resume_queue" => {
-            #[derive(Deserialize)]
-            #[serde(deny_unknown_fields)]
-            struct P {
-                project: String,
-                category: String,
-            }
-            let p: P = params(p)?;
-            crate::category_agent_runtime::resume_queue(&project(&p.project)?, &p.category)
-        }
-        "category_agent.read_file" => {
-            #[derive(Deserialize)]
-            #[serde(deny_unknown_fields)]
-            struct P {
-                project: String,
-                category: String,
-                member: String,
-                path: String,
-            }
-            let p: P = params(p)?;
-            crate::category_agent_files::read(
-                &project(&p.project)?,
-                &p.category,
-                &p.member,
-                &p.path,
-            )
-        }
-        "category_agent.get" | "category_agent.evidence" => {
-            #[derive(Deserialize)]
-            #[serde(deny_unknown_fields)]
-            struct P {
-                project: String,
-                category: String,
-            }
-            let p: P = params(p)?;
-            let config = project(&p.project)?;
-            if request.method == "category_agent.get" {
-                crate::category_agent::read(&config, &p.category)
-            } else {
-                crate::category_agent::evidence(&config, &p.category)
-            }
-        }
-        "category_agent.configure" => {
-            #[derive(Deserialize)]
-            #[serde(deny_unknown_fields)]
-            struct P {
-                project: String,
-                category: String,
-                expected_revision: u64,
-                profile: crate::category_agent::Profile,
-            }
-            let p: P = params(p)?;
-            crate::category_agent::configure(
-                &project(&p.project)?,
-                &p.category,
-                p.expected_revision,
-                p.profile,
-            )
         }
         "plugins.list" | "plugins.service" => {
             let _: Empty = params(p)?;

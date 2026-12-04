@@ -6,7 +6,7 @@ use crate::shelf::{ContextMenu, MenuItem};
 
 /// Menus that hold a whole panel, drawn centred like dialogs.
 fn panel(menu: &ContextMenu) -> bool {
-    matches!(menu.title.as_str(), "Portfolio Coordinator" | "Plugins")
+    matches!(menu.title.as_str(), "Plugins")
 }
 pub(super) fn menu_rect(menu: &ContextMenu, v: Viewport) -> Rect {
     if panel(menu) {

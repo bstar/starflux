@@ -28,9 +28,24 @@ project into that space to place it after the portfolio's last project. This
 also works when reordering projects already in the same portfolio. The space
 shows **Drop at end of portfolio** during a drag in graphical mode.
 
-Each portfolio header leads with the state of its shared `PORTFOLIO.md`, and
-the portfolio menu opens it first; see [Portfolio context](portfolio-context.md).
-Headers and project rows also show [portfolio health](portfolio-health.md) alerts.
+## Portfolio agent
+
+Right-click a portfolio header, or click its **⋯**, and choose **Open portfolio
+agent · Claude Code** or **Open portfolio agent · Codex**. A new tab opens in
+the current project running that CLI with each local project in the portfolio
+added as a working directory (`--add-dir`). It starts with a short list of the
+portfolio's projects: name, directory, and for projects on another machine the
+`ssh` command that reaches them. Give it tasks that span the projects, for
+example "make sure all projects are committed and pushed to main". It checks
+each project, works through them one at a time and asks for permission as the
+CLI always does.
+
+The project list is written to `AGENTS.md` in
+`~/.local/share/starflux/projects/portfolio-agents/<portfolio>/` each time the
+agent opens. Claude Code reads it through `--append-system-prompt-file`; Codex
+starts in that directory (`-C`) and reads it from there. The agent tab opens
+in a local project; from a project on another machine, switch to a local one
+first.
 
 Portfolio membership and ordering are saved with the session and shared between
 its windows. Expansion is saved independently for each frontend. Concurrent
@@ -65,5 +80,5 @@ The cells summary abbreviates counts as `W` (working), `!` (attention) and `?`
 (unknown). Add project remains at the bottom of the sidebar.
 
 The UI calls these groups portfolios. Existing saved group identities, project
-assignments, ordering, collapse state and coordinator settings stay intact.
+assignments, ordering and collapse state stay intact.
 Storage keys and automation names containing `category` remain compatible.
