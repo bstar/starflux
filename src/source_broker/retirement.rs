@@ -69,6 +69,14 @@ impl Intent {
             stamp: handle.stamp(),
         })
     }
+    /// Whether persisted evidence names this directory. Device numbers are
+    /// only stable within one boot (btrfs subvolumes get anonymous ones that
+    /// are reassigned at mount), so across boots the inode alone is compared.
+    fn names(&self, directory: &Directory) -> Result<bool> {
+        let (device, inode) = directory.stamp();
+        Ok(inode == self.stamp.1
+            && (device == self.stamp.0 || service::boot()? != self.owner.boot))
+    }
     fn validate(&self) -> Result<()> {
         ensure!(self.version == 1, "Unsupported retirement intent");
         canonical_uuid(&self.id)?;
@@ -171,7 +179,7 @@ fn startup(
             && startup.intent.epoch == epoch
             && startup.intent.digest == digest
             && startup.intent.directory == receipts
-            && startup.intent.stamp == directory.stamp()
+            && startup.intent.names(&directory)?
             && startup.source.id == id
             && startup.source.epoch == epoch
             && startup.source.boot == owner.boot
@@ -221,7 +229,7 @@ pub(super) fn failed_startup(
         return Ok(false);
     };
     ensure!(
-        directory.stamp() == startup.intent.stamp
+        startup.intent.names(&directory)?
             && certificate.tree_retired
             && certificate.intent == startup.intent
             && certificate.source == startup.source,
@@ -253,7 +261,7 @@ pub fn verify(data: &Path, binding: &Binding) -> Result<Reference> {
             && intent.epoch == binding.source_epoch
             && intent.digest == binding.launch_digest
             && intent.directory == path
-            && intent.stamp == directory.stamp(),
+            && intent.names(&directory)?,
         "Supervisor retirement evidence does not match this pane"
     );
     let source = certificate.source;
@@ -410,6 +418,27 @@ mod tests {
         certificate.intent.stamp.1 += 1;
         directory.write(&name, &certificate).unwrap();
         assert!(verify(&data, &binding).is_err());
+        certificate.intent.stamp = directory.stamp();
+        certificate.intent.stamp.0 += 1;
+        directory.write(&name, &certificate).unwrap();
+        assert!(verify(&data, &binding).is_err(), "same boot, other device");
+        let mut earlier = binding.clone();
+        let boot = uuid::Uuid::new_v4().to_string();
+        earlier.owner.boot = boot.clone();
+        earlier.source.as_mut().unwrap().boot = boot.clone();
+        certificate.intent.owner = earlier.owner.clone();
+        certificate.source.boot = boot;
+        directory.write(&name, &certificate).unwrap();
+        assert_eq!(
+            verify(&data, &earlier).unwrap(),
+            certificate.source,
+            "a reboot renumbers btrfs devices"
+        );
+        certificate.intent.stamp.1 += 1;
+        directory.write(&name, &certificate).unwrap();
+        assert!(verify(&data, &earlier).is_err(), "earlier boot, other inode");
+        certificate.intent.owner = binding.owner.clone();
+        certificate.source.boot = binding.owner.boot.clone();
         certificate.intent.stamp = directory.stamp();
         certificate.source.pid = std::process::id();
         certificate.source.start_ticks = start_ticks(std::process::id()).unwrap();
