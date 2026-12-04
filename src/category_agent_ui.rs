@@ -12,6 +12,8 @@ pub(super) struct Coordinator {
     proposal: Option<(String, String)>,
     targets: Value,
     target: Option<Value>,
+    /// Open the message box once the pending quick start finishes.
+    compose_after: bool,
 }
 fn item(label: impl Into<String>, action: impl Into<String>) -> crate::shelf::MenuItem {
     crate::shelf::MenuItem {
@@ -22,14 +24,39 @@ fn item(label: impl Into<String>, action: impl Into<String>) -> crate::shelf::Me
 }
 fn lines(width: usize, items: &mut Vec<crate::shelf::MenuItem>, text: &str) {
     for line in text.lines() {
-        let chars = line.chars().collect::<Vec<_>>();
-        if chars.is_empty() {
+        if line.is_empty() {
             items.push(item(" ", "category-agent:noop"));
+            continue;
         }
-        for part in chars.chunks(width) {
-            items.push(item(part.iter().collect::<String>(), "category-agent:noop"));
+        for part in wrap(line, width.max(1)) {
+            items.push(item(part, "category-agent:noop"));
         }
     }
+}
+/// Wraps at spaces, breaking a word only when it is wider than a line.
+fn wrap(line: &str, width: usize) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut current = String::new();
+    for word in line.split(' ') {
+        let mut word = word.chars().collect::<Vec<_>>();
+        let used = current.chars().count();
+        if used > 0 && used + 1 + word.len() > width {
+            out.push(std::mem::take(&mut current));
+        }
+        if !current.is_empty() {
+            current.push(' ');
+        }
+        while current.chars().count() + word.len() > width {
+            let room = width - current.chars().count();
+            current.extend(word.drain(..room));
+            out.push(std::mem::take(&mut current));
+        }
+        current.extend(word);
+    }
+    if !current.is_empty() || out.is_empty() {
+        out.push(current);
+    }
+    out
 }
 fn context_status(pc: &Value) -> String {
     let c = &pc["context"];
@@ -99,6 +126,13 @@ impl Workspace {
             ));
         });
     }
+    /// Shows the Conversation page, where a sent message's reply lands.
+    pub(super) fn coordinator_show_chat(&mut self) {
+        if let Some(ui) = &mut self.coordinator {
+            ui.tab = "chat".into();
+            ui.cursor = 0;
+        }
+    }
     pub(super) fn coordinator_result(
         &mut self,
         token: Instant,
@@ -114,6 +148,7 @@ impl Workspace {
         };
         ui.pending = None;
         ui.updated = Instant::now();
+        let compose = std::mem::take(&mut ui.compose_after) && result.is_ok();
         match result {
             Ok(data) => {
                 if data.get("target_choices").is_some() {
@@ -124,6 +159,16 @@ impl Workspace {
                 // A periodic read must not erase a failed selection before the user can read it.
             }
             Err(error) => ui.error = Some(error),
+        }
+        if compose && self.modal.is_none() {
+            let category = category.to_owned();
+            if let Some(ui) = &mut self.coordinator {
+                ui.tab = "chat".into();
+                ui.cursor = 0;
+            }
+            self.coordinator_render();
+            self.open_prompt(Prompt::CategoryAgentMessage(category));
+            return;
         }
         // The archive list has no current portfolio but must still render its result.
         if self.coordinator.is_some()
@@ -828,7 +873,36 @@ impl Workspace {
                 }
             }
             "chat" => {
-                if enabled {
+                let ready = enabled
+                    && profile["model"]
+                        .as_str()
+                        .is_some_and(|m| !m.trim().is_empty());
+                if !ready && ui.compose_after {
+                    lines(
+                        width,
+                        &mut items,
+                        "Setting up: signing in with your subscription and choosing a model…",
+                    );
+                } else if !ready {
+                    lines(
+                        width,
+                        &mut items,
+                        "Choose the subscription this portfolio's coordinator uses. It reads only this portfolio's repositories and never changes files; any work it proposes waits for your approval.",
+                    );
+                    items.push(item(
+                        "Chat using Codex · ChatGPT subscription",
+                        "category-agent:quick:codex",
+                    ));
+                    items.push(item(
+                        "Chat using Claude Code · Claude subscription",
+                        "category-agent:quick:claude",
+                    ));
+                    items.push(item(
+                        "Other setup options (API key, custom adapter, charter)…",
+                        "category-agent:setup",
+                    ));
+                }
+                if ready {
                     items.push(item(
                         "Message portfolio coordinator…",
                         "category-agent:compose",
@@ -1115,6 +1189,7 @@ impl Workspace {
                 proposal: None,
                 targets: json!({}),
                 target: None,
+                compose_after: false,
             });
             self.coordinator_render();
             let config = self.config.clone();
@@ -1127,6 +1202,7 @@ impl Workspace {
         }
         if let Some(category) = command
             .strip_prefix("open:")
+            .or_else(|| command.strip_prefix("chat:"))
             .or_else(|| command.strip_prefix("archive-open:"))
             .or_else(|| command.strip_prefix("context:"))
             .or_else(|| command.strip_prefix("health:"))
@@ -1143,6 +1219,8 @@ impl Workspace {
                     "context".into()
                 } else if command.starts_with("health:") {
                     "health".into()
+                } else if command.starts_with("chat:") {
+                    "chat".into()
                 } else {
                     "overview".into()
                 },
@@ -1159,6 +1237,7 @@ impl Workspace {
                 proposal: None,
                 targets: json!({}),
                 target: None,
+                compose_after: false,
             });
             self.coordinator_render();
             self.coordinator_request(|_, _| Ok(()));
@@ -1220,6 +1299,20 @@ impl Workspace {
                 self.open_prompt(Prompt::CategoryAgentSetup(ui.category, revision, profile))
             }
             "compose" => self.open_prompt(Prompt::CategoryAgentMessage(ui.category)),
+            "quick:codex" | "quick:claude" => {
+                let provider = if command == "quick:claude" {
+                    crate::category_agent::Provider::Claude
+                } else {
+                    crate::category_agent::Provider::Codex
+                };
+                self.coordinator_request(move |c, g| {
+                    crate::category_agent_runtime::quick_start(c, g, provider)
+                });
+                if let Some(u) = &mut self.coordinator {
+                    u.compose_after = true;
+                }
+                self.coordinator_render();
+            }
             "health-check" => {
                 self.coordinator_render();
                 self.coordinator_request(crate::portfolio_health::check_now);
@@ -1511,5 +1604,16 @@ impl Workspace {
             _ => anyhow::bail!("Unknown portfolio coordinator action"),
         }
         Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod wrap_tests {
+    use super::wrap;
+    #[test]
+    fn wraps_at_spaces() {
+        assert_eq!(wrap("right now it only", 10), ["right now", "it only"]);
+        assert_eq!(wrap("abcdefghijkl x", 5), ["abcde", "fghij", "kl x"]);
+        assert_eq!(wrap("", 5), [""]);
     }
 }

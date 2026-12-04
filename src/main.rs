@@ -383,16 +383,18 @@ fn run() -> Result<()> {
     }
     if raw
         .get(1)
-        .is_some_and(|s| s == "--category-repository-query")
+        .is_some_and(|s| s == "--category-repository-query" || s == "--portfolio-repository-query")
     {
         let value: serde_json::Value =
             serde_json::from_str(raw.get(2).context("Missing repository query")?)?;
+        // Refusals go back as data so the coordinator sees the reason.
         let result = category_agent_files::local(
             value["directory"].as_str().context("Missing repository")?,
             value["operation"].as_str().context("Missing operation")?,
             value["path"].as_str().unwrap_or(""),
             value["pattern"].as_str().unwrap_or(""),
-        )?;
+        )
+        .unwrap_or_else(|e| serde_json::json!({"error": format!("{e:#}")}));
         println!("{}", result);
         return Ok(());
     }

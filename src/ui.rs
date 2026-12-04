@@ -3055,6 +3055,7 @@ impl Workspace {
                     ensure!(!values[0].is_empty(), "Write a portfolio message first");
                     let message = values[0].clone();
                     let category = category.clone();
+                    self.coordinator_show_chat();
                     self.coordinator_render();
                     self.coordinator_request(move |c, g| {
                         ensure!(g == category, "Portfolio changed");
@@ -6186,8 +6187,12 @@ impl Controller for Workspace {
                     }
                 }
                 Event::CategoryAgentBadges(badges) => {
+                    let changed = self.coordinator_badges != badges;
                     self.coordinator_badges = badges;
                     self.coordinator_badges_pending = false;
+                    if changed {
+                        self.refresh_portfolio_menu();
+                    }
                 }
                 Event::CategoryAgent(token, category, result) => {
                     self.coordinator_result(token, &category, result)

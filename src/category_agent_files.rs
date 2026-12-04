@@ -118,6 +118,23 @@ pub fn read(
     query(&member, "read", path, "")
 }
 
+/// Reads `.`, `/` and a leading `./` as the repository root, as models
+/// commonly write them.
+fn repository_path(path: &str) -> &str {
+    let mut path = path.trim();
+    while let Some(rest) = path.strip_prefix("./") {
+        path = rest;
+    }
+    if matches!(path, "." | "/") { "" } else { path }
+}
+/// A query's refusal comes back as `{"error": …}`; surface it as an error.
+fn answer(bytes: &[u8]) -> Result<serde_json::Value> {
+    let value: serde_json::Value = serde_json::from_slice(bytes)?;
+    if let Some(error) = value.get("error").and_then(|e| e.as_str()) {
+        anyhow::bail!("{error}");
+    }
+    Ok(value)
+}
 pub fn query(
     member: &crate::runtime::Config,
     operation: &str,
@@ -137,9 +154,7 @@ pub fn query(
             starcore::terminal_graphics::client::shell_quote(&member.executable),
             starcore::terminal_graphics::client::shell_quote(&request.to_string())
         ));
-        return Ok(serde_json::from_slice(&crate::read_query::output(
-            command,
-        )?)?);
+        return answer(&crate::read_query::output(command)?);
     }
     let request = serde_json::json!({"directory":member.directory.as_deref().context("Project has no repository")?,"operation":operation,"path":path,"pattern":pattern});
     let executable = if cfg!(target_os = "linux") {
@@ -149,9 +164,7 @@ pub fn query(
     };
     let mut command = std::process::Command::new(executable);
     command.args(["--category-repository-query", &request.to_string()]);
-    Ok(serde_json::from_slice(&crate::read_query::output(
-        command,
-    )?)?)
+    answer(&crate::read_query::output(command)?)
 }
 
 pub fn local(
@@ -172,6 +185,7 @@ pub fn local(
         std::path::PathBuf::from(directory)
     };
     let root = std::fs::canonicalize(expanded)?;
+    let path = repository_path(path);
     if operation == "read" {
         let text = read_file(&root, Path::new(path))?;
         return Ok(
@@ -320,5 +334,20 @@ mod tests {
         assert!(read_file(root.path(), Path::new("linked-dir/readme")).is_err());
         std::fs::write(root.path().join("big"), vec![0u8; 131073]).unwrap();
         assert!(read_file(root.path(), Path::new("big")).is_err());
+    }
+}
+
+#[cfg(test)]
+mod repository_path_tests {
+    use super::repository_path;
+    #[test]
+    fn root_spellings_mean_the_repository_root() {
+        for root in ["", ".", "./", "/", " . "] {
+            assert_eq!(repository_path(root), "");
+        }
+        assert_eq!(repository_path("./src/main.rs"), "src/main.rs");
+        assert_eq!(repository_path("src/"), "src/");
+        // Other absolute paths are still refused by the path check.
+        assert_eq!(repository_path("/etc/passwd"), "/etc/passwd");
     }
 }

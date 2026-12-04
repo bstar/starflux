@@ -96,6 +96,103 @@ pub fn scope(config: &Config, category: &str) -> Result<String> {
     members.sort_by(|a, b| a.workspace.cmp(&b.workspace));
     Ok(format!("{:x}",Sha256::digest(serde_json::to_vec(&members.iter().map(|p|json!({"id":p.workspace,"host":p.host,"directory":p.directory,"executable":p.executable,"ssh_config":p.ssh_config})).collect::<Vec<_>>())?)))
 }
+/// The model a quick start picks: the provider's default, else its first.
+/// Claude Code lists no models, so it gets the CLI's alias for its
+/// strongest model, which the CLI resolves when used.
+pub(crate) fn default_model(
+    provider: &category_agent::Provider,
+    capabilities: &Value,
+) -> Option<String> {
+    if *provider == category_agent::Provider::Claude {
+        return Some("opus".into());
+    }
+    let models = capabilities["models"].as_array()?;
+    models
+        .iter()
+        .find(|m| m["isDefault"] == true)
+        .or_else(|| models.first())
+        .and_then(|m| m["model"].as_str().or(m["id"].as_str()))
+        .map(String::from)
+}
+/// Gets a portfolio ready to chat in one step: enables it with the chosen
+/// provider's subscription login, connects (no inference) and picks a
+/// model when none is chosen. Kept settings, charter and history stay.
+pub fn quick_start(
+    config: &Config,
+    category: &str,
+    provider: category_agent::Provider,
+) -> Result<()> {
+    let state = category_agent::load_path(&category_agent::root_path(config, category)?)?;
+    let same = state.profile.provider == provider;
+    let profile = Profile {
+        enabled: true,
+        authentication: if same && state.profile.authentication != "custom" {
+            state.profile.authentication.clone()
+        } else {
+            "subscription".into()
+        },
+        executable: state.profile.executable.clone().filter(|_| same),
+        model: state.profile.model.clone().filter(|_| same),
+        effort: state.profile.effort.clone().filter(|_| same),
+        provider,
+        ..state.profile.clone()
+    };
+    let configured = category_agent::configure(config, category, state.revision, profile)?;
+    let profile: Profile = serde_json::from_value(configured["state"]["profile"].clone())?;
+    if profile
+        .model
+        .as_deref()
+        .is_some_and(|m| !m.trim().is_empty())
+    {
+        return Ok(());
+    }
+    let id = start(config, category, "connect", "")?["id"]
+        .as_str()
+        .context("Connect did not start")?
+        .to_owned();
+    let began = std::time::Instant::now();
+    let run = loop {
+        let snapshot = snapshot(config, category)?;
+        let run = snapshot["history"]
+            .as_array()
+            .and_then(|h| h.iter().find(|r| r["id"] == id.as_str()))
+            .cloned()
+            .unwrap_or_default();
+        if !matches!(
+            run["status"].as_str(),
+            None | Some("running" | "queued" | "starting")
+        ) {
+            break (run, snapshot["capabilities"].clone());
+        }
+        ensure!(
+            began.elapsed() < std::time::Duration::from_secs(90),
+            "The provider did not connect within 90 seconds"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    };
+    let (run, capabilities) = run;
+    if run["status"] != "completed" {
+        anyhow::bail!(
+            "{}",
+            run["error"]
+                .as_str()
+                .unwrap_or("The provider did not connect")
+        );
+    }
+    let model = default_model(&profile.provider, &capabilities)
+        .context("The provider listed no models; choose one under Overview")?;
+    let state = category_agent::load_path(&category_agent::root_path(config, category)?)?;
+    category_agent::configure(
+        config,
+        category,
+        state.revision,
+        Profile {
+            model: Some(model),
+            ..state.profile
+        },
+    )?;
+    Ok(())
+}
 pub fn snapshot(config: &Config, category: &str) -> Result<Value> {
     snapshot_page(config, category, 0)
 }

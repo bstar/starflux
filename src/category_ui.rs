@@ -182,6 +182,35 @@ impl Workspace {
             selected: Some(0),
         });
     }
+    /// Rebuilds an open portfolio menu so badges that arrive after it opened,
+    /// such as the portfolio context and health, show without reopening it.
+    pub(super) fn refresh_portfolio_menu(&mut self) {
+        let Some(menu) = self
+            .context_menu
+            .as_ref()
+            .filter(|m| m.title == "Portfolio projects")
+        else {
+            return;
+        };
+        let Some(id) = menu
+            .items
+            .iter()
+            .find_map(|i| i.action.strip_prefix("categories:toggle:"))
+            .map(str::to_owned)
+        else {
+            return;
+        };
+        let (position, selected) = (menu.position, menu.selected);
+        if self
+            .category_action(&format!("categories:details:{id}"))
+            .is_ok()
+            && let Some(menu) = &mut self.context_menu
+            && menu.title == "Portfolio projects"
+        {
+            menu.position = position;
+            menu.selected = selected.map(|i| i.min(menu.items.len().saturating_sub(1)));
+        }
+    }
     pub(super) fn category_action(&mut self, action: &str) -> Result<bool> {
         let Some(command) = action.strip_prefix("categories:") else {
             return Ok(false);
@@ -301,6 +330,13 @@ impl Workspace {
                 ),
                 format!("category-agent:health:{id}"),
             ));
+            items.insert(
+                0,
+                item(
+                    "Chat with portfolio coordinator…",
+                    format!("category-agent:chat:{id}"),
+                ),
+            );
             items.extend([
                 item(
                     "Portfolio Coordinator…",
