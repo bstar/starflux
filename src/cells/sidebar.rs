@@ -5,10 +5,11 @@ use super::*;
 /// Braille spinner frames for projects whose agents are working.
 const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 /// Rows a sidebar entry takes: two for portfolios and projects, as in
-/// graphical. Portfolio ends are drop targets only.
+/// graphical. A portfolio's end is a blank row, like graphical's spacer,
+/// where a dropped project is appended to that portfolio.
 pub(super) fn row_cells(id: &str) -> u16 {
     if id.starts_with("category-end:") {
-        0
+        1
     } else {
         2
     }
@@ -200,15 +201,17 @@ impl Workspace {
             .take(page)
         {
             let cells = row_cells(&row.id);
-            if cells == 0 {
-                continue;
-            }
             let r = Rect {
                 x: 0,
                 y,
                 width: content,
                 height: cells,
             };
+            if let Some(id) = row.id.strip_prefix("category-end:") {
+                self.control(r, format!("categories:append:{id}"));
+                y += cells;
+                continue;
+            }
             if let Some(id) = row.id.strip_prefix("category:") {
                 let hot = self.control(r, format!("categories:toggle:{id}"));
                 let style = if hot {
@@ -397,10 +400,11 @@ mod tests {
     #[test]
     fn portfolios_and_projects_take_two_rows() {
         let ids = ["category:a", "p1", "p2", "category-end:a", "p3"];
-        // 2 + 2 + 2 + 0 = 6 rows hold the first four entries.
+        // 2 + 2 + 2 + 1 = 7 rows hold the first four entries.
         assert_eq!(fit(5, 0, &ids), 2);
-        assert_eq!(fit(6, 0, &ids), 4);
-        assert_eq!(fit(8, 0, &ids), 5);
+        assert_eq!(fit(6, 0, &ids), 3);
+        assert_eq!(fit(7, 0, &ids), 4);
+        assert_eq!(fit(9, 0, &ids), 5);
         // A page always holds at least one entry.
         assert_eq!(fit(1, 1, &ids), 1);
     }

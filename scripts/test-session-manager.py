@@ -892,8 +892,8 @@ GLib.MainLoop().run()
             rows=cat()['rows'];source_index=next(i for i,r in enumerate(rows) if r['id']==name);target_index=next(i for i,r in enumerate(rows) if r['id']=='category:uncategorized')
             def sidebar_pointer(action,index):
                 if args.cells:
-                    # Cells rows start at row 4; portfolios and projects take two rows, ends none.
-                    current=cat()['rows'];a.input(dict(kind='pointer',action=action,button=0,modifiers=0,x=5,y=4+sum(0 if r['id'].startswith('category-end:') else 2 for r in current[:index])))
+                    # Cells rows start at row 4; portfolios and projects take two rows, ends one.
+                    current=cat()['rows'];a.input(dict(kind='pointer',action=action,button=0,modifiers=0,x=5,y=4+sum(1 if r['id'].startswith('category-end:') else 2 for r in current[:index])))
                 else:
                     current=cat()['rows'];height=lambda r:12 if r['id'].startswith('category-end:') else 44 if r['id'].startswith('category:') else 34
                     y=122+sum(height(r) for r in current[:index])+height(current[index])-3;a.input(dict(kind='pointer',action=action,button=0,modifiers=0,x=10,y=y//20,pixel=[100,y]))
