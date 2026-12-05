@@ -1,0 +1,110 @@
+# Using the workspace
+
+This guide covers the everyday basics: projects, terminals, input, themes and
+windows. Each section links to a deeper guide where one exists.
+
+## Projects and terminals
+
+A workspace keeps each project's agents and terminal tabs together, with a
+persistent project sidebar and shared chrome and terminal themes.
+
+- A new project opens a shell in its directory. Run Codex, Claude Code or another
+  supported agent in any terminal, and STAR/FLUX tracks it automatically.
+- **+ Tab** opens another terminal in the project directory, locally or on the
+  project's SSH host. Tabs keep their sessions and can be renamed and split.
+  See [pane layouts](panes.md).
+- **Refresh** reloads the UI and keeps every session running.
+- Right-click projects and terminal tabs for rename and navigation menus.
+- The header shows live Git status. Click it for staged and unstaged files,
+  branch and upstream details, and work totals on the project's local or SSH host.
+
+In cells mode, **Add project** and **Close project** sit in the toolbar. With
+controls focused, **+** adds or reopens a project and **x** closes it while its
+sessions keep running. See [cells and graphical presentations](cells.md).
+
+## Sessions survive closing
+
+Closing a window keeps its agents, shells and app workers running. STAR/FLUX owns
+every terminal itself, so terminals keep running after STAR/FLUX closes.
+
+```sh
+starflux --workspace my-app          # reconnect
+starflux --workspace my-app --stop   # end that project's processes
+```
+
+Saved layouts and safe restarts after a reboot are covered in
+[cold-start recovery](cold-start.md). How terminals are owned and kept is covered
+in [native terminals](native-sources.md).
+
+## The sidebar
+
+The sidebar defaults to **Manual** ordering. Drag project rows to arrange them; an
+insertion line previews the drop, and the order survives restarts.
+
+- Click **Manual** to switch to **Activity**, which puts active work first and
+  sorts each group by recency. **Low** reverses the **High** order. Switching back
+  restores your manual arrangement. Selecting a project does not count as activity.
+- Working agents animate. In graphical mode, working project names use bold
+  accent text with an activity wave and a working count. Idle and finished agents
+  show no icon.
+- A pending question shows an amber **?**, and an approval request shows **!**.
+
+Group projects into [portfolios](categories.md), and review everything that needs
+you in the [attention inbox](attention.md).
+
+## Input, selection and files
+
+- Click a terminal to type. Returning to the STAR/FLUX window restores input to the
+  selected agent or terminal pane, including splits. Open dialogs keep keyboard focus.
+- **Ctrl+Esc** releases terminal input to the workspace controls. **F6** toggles focus.
+- Drag with the left mouse button to select text in an agent or terminal. Releasing
+  copies it to your local clipboard, including over SSH.
+- Dragged files are copied to the destination host before a usable reference is
+  pasted into the agent.
+
+All shortcuts are listed in [keyboard controls](keyboard.md). To search old output,
+see [history search and copy mode](terminal-history.md).
+
+## Themes
+
+The theme defaults to **System** and follows the desktop palette. It is one
+application-wide setting, stored in `$XDG_CONFIG_HOME/starflux/config.json`
+(normally `~/.config/starflux/config.json`):
+
+```json
+{"theme": "system"}
+```
+
+The theme button and `starflux --theme NAME` change this setting for every open
+view. Renaming, opening or switching projects never changes the theme. Older
+per-project theme fields are ignored and dropped the next time project metadata
+is saved.
+
+## Several windows on one workspace
+
+The same named workspace can be open in several windows, locally or over SSH.
+Each window has its own navigation, splits, menus and presentation, while terminal
+processes and tabs are shared. Refresh UI affects only its own window. See
+[multiple windows](app-shelf.md#multiple-windows-on-one-workspace).
+
+## App Space
+
+App Space runs graphical apps for a project on a persistent virtual desktop. It is
+available in supported graphical sessions, including Kitty over SSH. Use
+**App Space** in the terminal header or **Open App Space** in a project's
+right-click menu. Cells mode and frontends without app-frame support hide these
+controls, and opening terminals alone never starts an app desktop. See the
+[App Shelf guide](app-shelf.md).
+
+## How rendering works
+
+Terminals send a PTY cell stream over local or SSH connections, and the presenting
+terminal draws it directly. No virtual desktop, screenshots or video encoding is
+involved. The graphical frontend uses Kitty on the presenting machine, including
+SSH clients; cells mode uses the parent terminal and its font. The virtual desktop
+is used only by App Space.
+
+`STAR_TERMINAL_RENDERER=kitty-pixels` selects the older screenshot-based terminal
+path for diagnosis. `STAR_GRAPHICS_RENDERER=gpu` selects the optional GPU renderer.
+When updating the native cell protocol, refresh both the host executable and the
+local STAR/CORE frontend.
