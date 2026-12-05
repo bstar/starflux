@@ -118,11 +118,9 @@ impl Workspace {
                                     .saturating_sub(if code == "up" { 1 } else { 10 })
                         }
                         "down" | "pagedown" => {
-                            self.git_scroll =
-                                (self.git_scroll + if code == "down" { 1 } else { 10 }).min(
-                                    self.git_status()
-                                        .map_or(0, |g| g.files.len().saturating_sub(1)),
-                                )
+                            self.git_scroll = (self.git_scroll
+                                + if code == "down" { 1 } else { 10 })
+                            .min(self.cell_git_max_scroll())
                         }
                         "char:r" => self.refresh_git(true),
                         _ => {}

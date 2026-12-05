@@ -67,6 +67,23 @@ impl Workspace {
         let r = inner(dialog_rect(self.viewport, 100, 40));
         (r.width, r.height)
     }
+    /// The furthest the Git dialog scrolls. A short dialog scrolls its
+    /// wrapped summary and file lines; a full one scrolls only the files.
+    pub(in crate::ui) fn cell_git_max_scroll(&self) -> usize {
+        let (columns, rows) = self.cell_git_area();
+        if rows < 16 {
+            let lines = crate::responsive::git_lines(
+                self.git_status(),
+                usize::from(columns.saturating_sub(2)),
+            );
+            lines
+                .len()
+                .saturating_sub(usize::from(rows.saturating_sub(4)).max(1))
+        } else {
+            self.git_status()
+                .map_or(0, |g| g.files.len().saturating_sub(1))
+        }
+    }
     pub(super) fn draw_cell_overlay(&mut self, b: &mut Buffer, base: Style) {
         self.cell_ui.controls.clear();
         let sessions = self.session_model();
