@@ -497,13 +497,112 @@ pub fn ensure(data: &Path, executable: &Path) -> Result<Handle> {
     drop(lifetime);
     let mut log = directory.file("service.log", true)?;
     std::io::Seek::seek(&mut log, std::io::SeekFrom::End(0))?;
-    let mut command = Command::new(executable);
+    let mut scoped = systemd_scope_available();
+    let mut child = match owner_command(executable, data, &log, scoped)?.spawn() {
+        Ok(child) => child,
+        Err(_) if scoped => {
+            scoped = false;
+            owner_command(executable, data, &log, false)?.spawn()?
+        }
+        Err(error) => return Err(error.into()),
+    };
+    let began = Instant::now();
+    loop {
+        if let Some(d) = descriptor(&directory)?
+            && d.owner.alive()
+        {
+            let handle = Handle {
+                data: data.to_owned(),
+                owner: d.owner,
+                token: token(&directory, false)?,
+            };
+            handle.verify()?;
+            std::thread::spawn(move || {
+                let _ = child.wait();
+            });
+            return Ok(handle);
+        }
+        if let Some(status) = child.try_wait()? {
+            // systemd-run failing to create the unit (no reachable user bus)
+            // exits before any owner exists. Fall back to an unscoped owner.
+            if scoped && descriptor(&directory)?.is_none() {
+                scoped = false;
+                child = owner_command(executable, data, &log, false)?.spawn()?;
+                continue;
+            }
+            anyhow::bail!("Native source initializer exited ({status})");
+        }
+        if began.elapsed() >= Duration::from_secs(10) {
+            // Its launch state is uncertain. Leave it running and let the next
+            // discovery validate the same lock/descriptor instead of restarting.
+            std::thread::spawn(move || {
+                let _ = child.wait();
+            });
+            anyhow::bail!("Native source initialization has not published an owner; kept running");
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// A systemd user manager is reachable. The tests' private runtime directories
+/// have none, so they keep the unscoped owner.
+fn systemd_scope_available() -> bool {
+    if std::env::var_os("STARFLUX_NATIVE_SCOPE").is_some_and(|v| v == "0") {
+        return false;
+    }
+    std::env::var_os("XDG_RUNTIME_DIR").is_some_and(|runtime| {
+        let runtime = Path::new(&runtime);
+        runtime.join("systemd/private").exists() || runtime.join("bus").exists()
+    })
+}
+
+/// systemd-run executes the owner itself, where `/proc/self/exe` would name
+/// systemd-run. `/proc/<this pid>/exe` names this (possibly replaced or
+/// unlinked) binary, and stays valid while discovery waits for the owner.
+fn scoped_executable(executable: &Path) -> PathBuf {
+    match executable.strip_prefix("/proc/self") {
+        Ok(rest) => Path::new("/proc")
+            .join(std::process::id().to_string())
+            .join(rest),
+        Err(_) => executable.to_owned(),
+    }
+}
+
+/// The retained owner command. Scoped, it runs in its own transient systemd
+/// unit outside the graphical session, so neither the terminal window that
+/// started it nor the compositor's units take its terminals with them; a stop
+/// of the unit itself (logout, shutdown) sends SIGTERM, which every supervisor
+/// answers by retiring its tree and writing its certificate.
+fn owner_command(executable: &Path, data: &Path, log: &File, scoped: bool) -> Result<Command> {
+    let mut command = if scoped {
+        let mut command = Command::new("systemd-run");
+        command.args([
+            "--user",
+            "--scope",
+            "--quiet",
+            "--collect",
+            "--slice=app.slice",
+            "--description=STAR/FLUX native terminals",
+            "--property=OOMPolicy=continue",
+            "--property=TimeoutStopSec=10",
+        ]);
+        command
+            .arg(format!(
+                "--unit=starflux-native-sources-{}.scope",
+                &uuid::Uuid::new_v4().simple().to_string()[..12]
+            ))
+            .arg("--")
+            .arg(scoped_executable(executable));
+        command
+    } else {
+        Command::new(executable)
+    };
     command
         .arg("--native-source-service")
         .arg(data)
         .stdin(Stdio::null())
         .stdout(log.try_clone()?)
-        .stderr(log);
+        .stderr(log.try_clone()?);
     // The owner outlives whatever started it, and every terminal inherits its
     // environment. Markers of one agent session (for example when STAR/FLUX is
     // started from inside Claude Code) must not reach unrelated terminals.
@@ -523,36 +622,7 @@ pub fn ensure(data: &Path, executable: &Path) -> Result<Handle> {
             }
         });
     }
-    let mut child = command.spawn()?;
-    let began = Instant::now();
-    loop {
-        if let Some(d) = descriptor(&directory)?
-            && d.owner.alive()
-        {
-            let handle = Handle {
-                data: data.to_owned(),
-                owner: d.owner,
-                token: token(&directory, false)?,
-            };
-            handle.verify()?;
-            std::thread::spawn(move || {
-                let _ = child.wait();
-            });
-            return Ok(handle);
-        }
-        if let Some(status) = child.try_wait()? {
-            anyhow::bail!("Native source initializer exited ({status})");
-        }
-        if began.elapsed() >= Duration::from_secs(10) {
-            // Its launch state is uncertain. Leave it running and let the next
-            // discovery validate the same lock/descriptor instead of restarting.
-            std::thread::spawn(move || {
-                let _ = child.wait();
-            });
-            anyhow::bail!("Native source initialization has not published an owner; kept running");
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    Ok(command)
 }
 pub fn existing(data: &Path, owner: &Identity) -> Result<Handle> {
     let directory = existing_root(data)?;
@@ -925,6 +995,38 @@ pub fn stdio(data: &Path, executable: &Path, owner: Option<&Identity>) -> Result
 
 #[cfg(test)]
 mod marker_tests {
+    use super::{owner_command, scoped_executable};
+    use std::path::{Path, PathBuf};
+    #[test]
+    fn scoped_owner_names_this_binary_not_systemd_run() {
+        let own = PathBuf::from(format!("/proc/{}/exe", std::process::id()));
+        assert_eq!(scoped_executable(Path::new("/proc/self/exe")), own);
+        assert_eq!(
+            scoped_executable(Path::new("/opt/starflux/bin/starflux")),
+            PathBuf::from("/opt/starflux/bin/starflux")
+        );
+        let file = tempfile::tempfile().unwrap();
+        let command =
+            owner_command(Path::new("/proc/self/exe"), Path::new("/d"), &file, true).unwrap();
+        let args: Vec<_> = command
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        let at = args.iter().position(|a| a == "--").unwrap();
+        assert_eq!(command.get_program(), "systemd-run");
+        assert!(
+            args[..at].iter().any(|a| a == "--scope")
+                && args[..at].iter().any(|a| a == "--slice=app.slice")
+        );
+        assert_eq!(
+            args[at + 1..],
+            [
+                own.to_string_lossy().into_owned(),
+                "--native-source-service".into(),
+                "/d".into()
+            ]
+        );
+    }
     #[test]
     fn agent_session_markers_are_not_user_environment() {
         for key in [
