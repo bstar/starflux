@@ -1,6 +1,6 @@
 # STAR FLUX implementation tasks
 
-Task checkboxes reflect completed acceptance criteria; the demo progress below also records partial work. Complete each task's acceptance condition before marking it done. The [plan](docs/plan.md) defines architecture, scope and release gates. Task dependencies describe execution order, not a request for parallel agents.
+Task checkboxes reflect completed acceptance criteria; the demo progress below also records partial work. Complete each task's acceptance condition before marking it done. The [plan](docs/development/plan.md) defines architecture, scope and release gates. Task dependencies describe execution order, not a request for parallel agents.
 
 ## M0 Integration proof
 
@@ -59,7 +59,7 @@ Task checkboxes reflect completed acceptance criteria; the demo progress below a
 
 ## Demo progress
 
-A working Linux demo now lives in this repository. See [demo instructions](docs/demo.md) and [the development baseline](docs/baseline.md).
+A working Linux demo now lives in this repository. See [demo instructions](docs/development/demo.md) and [the development baseline](docs/development/baseline.md).
 
 | Task | Current evidence | Remaining acceptance |
 | --- | --- | --- |

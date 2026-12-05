@@ -2,7 +2,7 @@
 
 These are the dated checkpoints from when native terminals were an isolated
 candidate beside the tmux backend, kept for their test evidence. The current
-behaviour is described in [native terminals](../native-sources.md); "candidate"
+behaviour is described in [native terminals](../../native-sources.md); "candidate"
 and "uninstalled" below describe the build at that date, not today.
 
 ## Recovery and compatibility — November 6

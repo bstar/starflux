@@ -243,12 +243,12 @@ Store reproducible commands, versions, hardware, pass/fail results and known lim
 
 ## First execution sequence
 
-Start with T01 and T02 in the task backlog. Then implement the minimum session relay, embedding and attachment path needed for T03 through T07. Record the presentation decision in T08 before the broader runtime and workflow phases. Each task has a concrete deliverable and an acceptance condition in [TASKS.md](../TASKS.md).
+Start with T01 and T02 in the task backlog. Then implement the minimum session relay, embedding and attachment path needed for T03 through T07. Record the presentation decision in T08 before the broader runtime and workflow phases. Each task has a concrete deliverable and an acceptance condition in [TASKS.md](../../TASKS.md).
 
 ## References
 
 - The reference agent multiplexer's upstream source, session persistence, socket API and agent integration documentation.
 - [Kitty remote control](https://sw.kovidgoyal.net/kitty/remote-control/).
 - [Official Codex image input documentation](https://learn.chatgpt.com/docs/image-inputs?surface=cli).
-- [STAR/CORE rendering](../../starcore/docs/terminal-graphics.md), [live canvas implementation](../../starcore/src/terminal_graphics/live_canvas.rs), [drop bridge](../../starcore/src/terminal_graphics/drop_bridge.rs), and [existing SSH shell integration](../../starcore/integrations/kitty/README.md).
-- [STAR/SCREEN compositor](../../starscreen/src/compositor/mod.rs), [Linux renderer](../../starscreen/src/compositor/linux.rs), [embedded input handlers](../../starscreen/src/compositor/handlers.rs), and [Kitty launch implementation](../../starscreen/src/ui.rs).
+- [STAR/CORE rendering](../../../starcore/docs/terminal-graphics.md), [live canvas implementation](../../../starcore/src/terminal_graphics/live_canvas.rs), [drop bridge](../../../starcore/src/terminal_graphics/drop_bridge.rs), and [existing SSH shell integration](../../../starcore/integrations/kitty/README.md).
+- [STAR/SCREEN compositor](../../../starscreen/src/compositor/mod.rs), [Linux renderer](../../../starscreen/src/compositor/linux.rs), [embedded input handlers](../../../starscreen/src/compositor/handlers.rs), and [Kitty launch implementation](../../../starscreen/src/ui.rs).

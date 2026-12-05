@@ -1,6 +1,6 @@
 # STAR FLUX development demo
 
-The current application uses [App Shelf](app-shelf.md): project containers, agent and terminal spaces, terminal tabs with explicit splitting, and persistent local/SSH application desktops. The two-pane descriptions below document the earlier embedding baseline. Follow the App Shelf guide for the current workflow.
+The current application uses [App Shelf](../app-shelf.md): project containers, agent and terminal spaces, terminal tabs with explicit splitting, and persistent local/SSH application desktops. The two-pane descriptions below document the earlier embedding baseline. Follow the App Shelf guide for the current workflow.
 
 The demo contains a STAR/CORE graphical workspace, two actual Kitty terminal surfaces, a persistent terminal backend, local and SSH agent launch, and file delivery to the pane under a desktop drop. It runs inside an outer Kitty window and uses a private Smithay compositor for the inner Kitty windows.
 
@@ -100,7 +100,7 @@ The desktop proof requires Nautilus, OpenSSH server tools, Hyprland, grim and wr
 
 On the tested environment, a genuine Nautilus drop crossed Kitty, STAR/FLUX and SSH into an already-running Codex 0.162.1 TUI. The composer showed `[Image #1]`; Codex answered “Green” for the fixture image. The proof also verifies process identity across SSH terminal disconnection and workspace closure. The final regression additionally checks presenter death and reattachment and a filename with spaces and Unicode.
 
-Artifacts are written below the selected output directory: rendered screenshots, composer and answer captures, sanitized logs, and `result.json`. Remaining production requirements are tracked in [TASKS.md](../TASKS.md); these demo checks do not mark the entire M0 comparison or the release matrix complete.
+Artifacts are written below the selected output directory: rendered screenshots, composer and answer captures, sanitized logs, and `result.json`. Remaining production requirements are tracked in [TASKS.md](../../TASKS.md); these demo checks do not mark the entire M0 comparison or the release matrix complete.
 
 ## Tab refresh regression
 
@@ -127,7 +127,7 @@ STAR_CORE_CHECKOUT=/home/bstar/projects/star/starcore STAR_CORE_GPU=1 ./scripts/
 ./scripts/prepare-runtime
 ```
 
-The ordinary build command continues to use the portable pinned framework. Candidate builds use a disposable manifest and lockfile. Hardware rendering accelerates scene composition; text coverage, GPU readback and Kitty transport still cost CPU time. See [the framework GPU documentation](../../starcore/docs/gpu-renderer.md) for API details and measurements.
+The ordinary build command continues to use the portable pinned framework. Candidate builds use a disposable manifest and lockfile. Hardware rendering accelerates scene composition; text coverage, GPU readback and Kitty transport still cost CPU time. See [the framework GPU documentation](../../../starcore/docs/gpu-renderer.md) for API details and measurements.
 
 `STAR_GRAPHICS_RENDERER=gpu python3 scripts/test-tabs.py` passed with two actual Kitty tabs. The GPU build also passed a desktop PNG drop into real Codex 0.162.1 over authenticated loopback SSH, image recognition, frontend kill and reattachment with preserved backend PIDs. Reports are `target/tab-proof.json` and `target/gpu-codex-proof/result.json`. This does not yet establish behavior on a separate remote machine.
 

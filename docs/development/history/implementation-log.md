@@ -96,12 +96,12 @@ shipping UI, adds executable acceptance coverage and records direct evidence.
 | Plugins | Linked/managed Git packages, updates and offline rollback, guarded runner/API/native UI, complete command/log review, executable example, local/SSH graphical/cells UI acceptance, queue/backpressure coverage; native OSC 8 destinations and retention; normal persistent plugin terminals and transient popups with configurable keyboard controls | Browser handoff, broader hook semantics, complete multi-plugin/source/lifecycle coverage and remaining acceptance |
 | Inline terminal graphics | APC framing, bounded RGB/RGBA/static PNG and zlib direct-transfer decoding, generation-bound image/placement store; private local/SSH raw transport acceptance | Connect backend ownership and source responses, complete protocol behavior, graphical/cells presentation, aggregate resource limits and restoration; no live image support advertised yet |
 
-The original [TASKS.md](../../TASKS.md) is the broader project backlog and contains
+The original [TASKS.md](../../../TASKS.md) is the broader project backlog and contains
 older acceptance criteria. Do not interpret this checkpoint as closing those tasks.
-Existing feature documentation: [agents](../agent-lifecycle.md),
-[attention](../attention.md), [panes](../panes.md), [automation](../automation.md),
-[worktrees](../worktrees.md), [history](../terminal-history.md), [machines](../machines.md),
-[cold start](../cold-start.md), [keyboard](../keyboard.md), [compact windows](../compact.md).
+Existing feature documentation: [agents](../../agent-lifecycle.md),
+[attention](../../attention.md), [panes](../../panes.md), [automation](../../automation.md),
+[worktrees](../../worktrees.md), [history](../../terminal-history.md), [machines](../../machines.md),
+[cold start](../../cold-start.md), [keyboard](../../keyboard.md), [compact windows](../../compact.md).
 
 ## Previous keyboard checkpoint: prefix-based panel navigation
 
@@ -185,7 +185,7 @@ release gate and strict Clippy were not rerun for the plugin checkpoint.
   unlinking with files/logs retained. Original terminal PIDs are preserved.
 - The UI fixture runs the shipped `examples/plugins/project-summary` against a
   private Git repository and project, proving the documented executable ABI.
-  User documentation is in [plugins.md](../plugins.md), linked from API/key docs.
+  User documentation is in [plugins.md](../../plugins.md), linked from API/key docs.
 - `scripts/test-plugins.py --capacity`, also with `--ssh`, passed. Eight
   concurrent publishers fill exactly 32 queued jobs; the next enqueue fails.
   Two blocked actions run, further scans do not exceed that worker count,

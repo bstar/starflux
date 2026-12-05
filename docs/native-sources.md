@@ -95,7 +95,7 @@ OSC 8 links.
 
 - Inline Kitty graphics, including animation and Unicode placeholders, reach
   graphical views as lossless image planes; cells views show text only. See
-  [inline graphics](inline-graphics.md) for what is refused (file and
+  [inline graphics](development/inline-graphics.md) for what is refused (file and
   shared-memory transfers) and unsupported (frame composition).
 - OSC 8 hyperlinks are forwarded to every view.
 - Window titles (OSC 0/1/2) can name a tab unless you, an agent label or an
@@ -157,7 +157,7 @@ restarted to free resources.
 
 Input-to-frame latency is about 2 ms median and under 3 ms p95, roughly four
 times faster than the old tmux path (about 9 ms); see
-[render performance](render-performance.md#input-to-frame-latency). Changes to
+[render performance](development/render-performance.md#input-to-frame-latency). Changes to
 the owner process take effect only when it restarts, which normally means a
 reboot, because a running owner is never replaced.
 
@@ -174,4 +174,4 @@ python3 scripts/test-source-broker.py --service --streams --executable target/re
 ```
 
 The development checkpoints from the candidate period are in the
-[native terminals development log](history/native-terminals-development.md).
+[native terminals development log](development/history/native-terminals-development.md).

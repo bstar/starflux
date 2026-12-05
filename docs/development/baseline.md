@@ -23,4 +23,4 @@ The vendored Crossterm parser comes from STAR/FOLD's existing MIT-licensed copy.
 
 The SSH acceptance host is a private, authenticated loopback server created by `scripts/test-desktop.py`. Its keypair, host key, known-hosts file, port and configuration are disposable. It requires no changes to `~/.ssh` and proves real OpenSSH framing and process behavior. A separate physical host, network latency and container filesystem mappings remain additional checks.
 
-The original demo's terminal ownership used isolated tmux servers named `starflux-WORKSPACE`; terminals are now owned natively (see [native terminals](native-sources.md)). The standalone presentation alternative remains a design task. Existing STAR/CORE and STAR/SCREEN working edits were left untouched.
+The original demo's terminal ownership used isolated tmux servers named `starflux-WORKSPACE`; terminals are now owned natively (see [native terminals](../native-sources.md)). The standalone presentation alternative remains a design task. Existing STAR/CORE and STAR/SCREEN working edits were left untouched.

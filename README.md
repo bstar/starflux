@@ -24,7 +24,7 @@ The [JSON Lines automation API](docs/automation.md) supports headless local/SSH 
 
 On Omarchy, the optional [bar widget](docs/omarchy.md) lists running agents, puts the ones waiting on you first and opens an agent's workspace when you click it.
 
-The [feature plan](docs/plan.md) lists what is built and what is left; earlier checkpoints are in the [implementation log](docs/history/implementation-log.md).
+The [feature plan](docs/development/plan.md) lists what is built and what is left; earlier checkpoints are in the [implementation log](docs/development/history/implementation-log.md).
 
 [Portfolios](docs/categories.md) group related projects with shared progress
 summaries, collapsible sections and manual ordering. Right-click a portfolio and
@@ -79,11 +79,11 @@ Drag with the left mouse button to select text in Codex or a terminal; releasing
 - [Native terminals, migration from tmux and limits](docs/native-sources.md)
 
 - [Visual treatment and theme gallery](design/treatments.html)
-- [Build and use the demo](docs/demo.md)
-- [Opt-in GPU candidate](docs/demo.md#gpu-candidate)
-- [Development baseline](docs/baseline.md)
+- [Build and use the demo](docs/development/demo.md)
+- [Opt-in GPU candidate](docs/development/demo.md#gpu-candidate)
+- [Development baseline](docs/development/baseline.md)
 
-- [Architecture and implementation plan](docs/plan.md)
+- [Architecture and implementation plan](docs/development/plan.md)
 - [Implementation tasks and acceptance criteria](TASKS.md)
 
 The graphical frontend uses Kitty on the presenting machine, including SSH clients. Cells mode uses the parent terminal directly. Agents and shells use PTY-backed cell updates rendered directly by that Kitty's native font engine. The separate Wayland desktop is used for graphical apps. Broader harness lifecycle integration and the remaining hardening gates stay in the implementation backlog.

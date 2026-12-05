@@ -80,7 +80,7 @@ Wheel scrolling over a terminal uses the persistent backend history, including t
 
 The default terminal path polls PTY updates independently of chrome and sends only changed styled rows. The presenting Kitty renders real character cells, using its own fonts and text engine. Terminal scrolling has no GPU readback, screenshot encoder, image upload or per-frame round-trip acknowledgment. App space retains its independent 60 Hz compositor and negotiated video transport.
 
-The older offscreen path is available only with `STAR_TERMINAL_RENDERER=kitty-pixels`. `scripts/test-native-terminal.py` checks the native path without a display or real agent. `scripts/bench-terminal-latency.py` compares direct Kitty, cells and graphical native terminal input locally and over private authenticated SSH; see [render performance](render-performance.md) for measurements and limits.
+The older offscreen path is available only with `STAR_TERMINAL_RENDERER=kitty-pixels`. `scripts/test-native-terminal.py` checks the native path without a display or real agent. `scripts/bench-terminal-latency.py` compares direct Kitty, cells and graphical native terminal input locally and over private authenticated SSH; see [render performance](development/render-performance.md) for measurements and limits.
 
 ## Multiple agents in a project
 

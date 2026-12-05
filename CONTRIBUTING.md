@@ -43,7 +43,7 @@ and the same command with `--ssh`. These use private PTYs, tmux and authenticate
 loopback SSH, checking native decoded pixels, source query reply order,
 asynchronous decoding, released reservations and observer flow control. They do
 not attach to real panes, open a presenter or prove installed image rendering.
-The canonical gate includes both commands. See `docs/inline-graphics.md` for
+The canonical gate includes both commands. See `docs/development/inline-graphics.md` for
 the unfinished production integration and rendering requirements.
 
 The private native-source worker is checked with

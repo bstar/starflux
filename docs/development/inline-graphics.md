@@ -237,7 +237,7 @@ source ID never implicitly restarts its saved command. Initialization/fsync runs
 in a bounded worker pool, duplicate opens share one initialization, and PID-bound
 close requests escalate asynchronously instead of blocking the service loop.
 
-At this stage the component was not yet the application's normal session backend; it is now (see [native terminals](native-sources.md)).
+At this stage the component was not yet the application's normal session backend; it is now (see [native terminals](../native-sources.md)).
 Its helper `examples/native-source-broker.rs` is disposable acceptance plumbing,
 not an installed daemon launcher or a replacement for existing tmux/transferred
 owners. Run `scripts/test-source-broker.py --executable
@@ -321,7 +321,7 @@ Compatible native-owner discovery, a token-injecting local/SSH stdio connector,
 and durable pane launch/reference records are now implemented as an internal
 component. Its socket survives loss of runtime state; pending launch outcomes
 can be recovered read-only without rerunning saved commands. See
-[`native-sources.md`](native-sources.md) for the contract and remaining normal
+[`native-sources.md`](../native-sources.md) for the contract and remaining normal
 backend/host-presentation integration. The normal workspace still uses its
 existing backends; none were migrated or restarted by this component work.
 
