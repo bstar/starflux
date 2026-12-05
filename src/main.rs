@@ -814,7 +814,9 @@ fn run() -> Result<()> {
         ssh_config: a.ssh_config,
         directory: a.directory,
         agent: a.agent,
-        executable: crate::plugin_panes::launcher()?.to_string_lossy().into_owned(),
+        executable: crate::plugin_panes::launcher()?
+            .to_string_lossy()
+            .into_owned(),
         project_host: true,
         desktop_helper: a
             .desktop_helper
@@ -1101,7 +1103,9 @@ fn run() -> Result<()> {
     refresh::register_local(&config.workspace, &view.id, mode)?;
     presentation::run(
         Launch {
-            executable: crate::plugin_panes::launcher()?.to_string_lossy().into_owned(),
+            executable: crate::plugin_panes::launcher()?
+                .to_string_lossy()
+                .into_owned(),
             host: None,
             ssh_config: None,
             session: view.route(),

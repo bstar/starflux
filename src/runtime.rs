@@ -661,7 +661,10 @@ impl Config {
                 ];
             }
             return vec![
-                crate::plugin_panes::launcher().unwrap().display().to_string(),
+                crate::plugin_panes::launcher()
+                    .unwrap()
+                    .display()
+                    .to_string(),
                 "--agent-mux-view".into(),
                 source.session.clone(),
                 p.pane_id.clone(),

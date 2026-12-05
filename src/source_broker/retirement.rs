@@ -74,8 +74,10 @@ impl Intent {
     /// are reassigned at mount), so across boots the inode alone is compared.
     fn names(&self, directory: &Directory) -> Result<bool> {
         let (device, inode) = directory.stamp();
-        Ok(inode == self.stamp.1
-            && (device == self.stamp.0 || service::boot()? != self.owner.boot))
+        Ok(
+            inode == self.stamp.1
+                && (device == self.stamp.0 || service::boot()? != self.owner.boot),
+        )
     }
     fn validate(&self) -> Result<()> {
         ensure!(self.version == 1, "Unsupported retirement intent");
@@ -399,7 +401,10 @@ mod tests {
             launch_digest: "a".repeat(64),
             source: Some(source.clone()),
         };
-        assert!(verify(&data, &binding).is_err(), "same boot needs a certificate");
+        assert!(
+            verify(&data, &binding).is_err(),
+            "same boot needs a certificate"
+        );
         let mut rebooted = binding.clone();
         let boot = uuid::Uuid::new_v4().to_string();
         rebooted.owner.boot = boot.clone();
@@ -459,7 +464,10 @@ mod tests {
         );
         certificate.intent.stamp.1 += 1;
         directory.write(&name, &certificate).unwrap();
-        assert!(verify(&data, &earlier).is_err(), "earlier boot, other inode");
+        assert!(
+            verify(&data, &earlier).is_err(),
+            "earlier boot, other inode"
+        );
         certificate.intent.owner = binding.owner.clone();
         certificate.source.boot = binding.owner.boot.clone();
         certificate.intent.stamp = directory.stamp();
