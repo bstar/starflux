@@ -1414,7 +1414,7 @@ GLib.MainLoop().run()
                 return result
             def visible_field(index):
                 if args.cells:
-                    text=''.join(r.get('text','') for r in a.scene.get('spans',[]))
+                    text='\n'.join(a.snapshot().get('cells_screen') or [])
                     return 'Field '+str(index+1) in text or a.snapshot()['viewport']['rows']>=24
                 return any(h['action']=='modal:field:'+str(index) for h in actions())
             def fill(index,text):
@@ -1448,12 +1448,16 @@ GLib.MainLoop().run()
             a.shortcut('char:p',1);m=menu('Projects');assert m['items'][-1]['action']=='project:new'
             a.action('menu:item:'+str(next(i for i,item in enumerate(m['items']) if item['action']=='project:extra-a')));wait(lambda:a.snapshot()['active_project']=='extra-a' and a.snapshot()['panes'][0].get('pid'),'compact project picker failed')
             a.shortcut('char:p',1);m=menu('Projects');a.action('menu:item:'+str(next(i for i,item in enumerate(m['items']) if item['action']=='project:'+name)));wait(lambda:a.snapshot()['active_project']==name,'return to original project failed')
-            a.shortcut('char:x');wait(lambda:any(i['action']=='reconnect-terminal:0' for i in (a.snapshot().get('context_menu') or {}).get('items',[])),'recovery was inaccessible')
+            a.shortcut('char:x');items=lambda:(a.snapshot().get('context_menu') or {}).get('items',[])
+            wait(lambda:items(),'pane menu did not open')
+            # Cells keeps a long pane menu's less used items, recovery among them, under More….
+            if args.cells:a.action('menu:item:'+str(next(i for i,item in enumerate(items()) if item['action']=='menu:more')))
+            wait(lambda:any(i['action']=='reconnect-terminal:0' for i in items()),'recovery was inaccessible')
             a.key('escape');wait(lambda:not a.snapshot().get('context_menu'),'recovery menu did not close')
             a.shortcut('char:g');wait(lambda:a.snapshot().get('git_open') and (a.snapshot().get('git') or {}).get('files'),'compact Git view missing')
             for _ in range(30):a.key('down')
             def visible_text():
-                if args.cells:return ''.join(s.get('text','') for s in a.scene.get('spans',[]))
+                if args.cells:return '\n'.join(a.snapshot().get('cells_screen') or [])
                 return ''.join(n.get('text','') for c in a.scene['components'] if c['kind']=='surface' for n in c['surface'].get('nodes',[]))
             wait(lambda:'narrow-file-15.txt' in visible_text(),'compact Git list could not scroll to its last file')
             a.key('escape');wait(lambda:not a.snapshot().get('git_open'),'Git did not close')
