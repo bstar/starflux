@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "bstar.starflux",
   "name": "STAR/FLUX Agents",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "author": "bstar",
   "license": "MIT",
   "description": "Live STAR/FLUX agents in the bar: which are working, which need you, and one click to their workspace",

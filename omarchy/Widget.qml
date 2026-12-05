@@ -15,7 +15,7 @@ BarWidget {
   // Release version, kept equal to Cargo.toml. Compatibility with the
   // installed STAR/FLUX is decided from its `capabilities` reply instead,
   // because the widget updates by git and the app by its package manager.
-  readonly property string pluginVersion: "0.3.0"
+  readonly property string pluginVersion: "0.3.1"
   readonly property int supportedApi: 1
   readonly property var requiredMethods: ["projects.list", "agents.live", "frontends.list", "frontends.command"]
   readonly property string installGuide: "https://github.com/bstar/starflux/blob/main/docs/omarchy.md"
