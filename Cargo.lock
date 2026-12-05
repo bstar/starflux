@@ -3647,7 +3647,7 @@ dependencies = [
 
 [[package]]
 name = "starflux"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "base64",
@@ -3680,7 +3680,7 @@ dependencies = [
 
 [[package]]
 name = "starflux-terminal-client"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "base64",
