@@ -2568,11 +2568,16 @@ GLib.MainLoop().run()
             a.action('terminal:focus-up');wait(lambda:a.snapshot()['active']==1,'vertical pane focus failed')
             a.action('terminal:move-left');wait(lambda:a.snapshot()['project_state']['pane_tree']!=tree,'pane movement did not rearrange layout')
             assert a.snapshot()['active']==1 and all(alive(pid) for pid in pids.values())
-            a.shortcut('char:x')
+            def pane_menu_with(action,label):
+                # Open the pane menu at the item; cells keeps less used items under More….
+                a.shortcut('char:x')
+                items=wait(lambda:(a.snapshot().get('context_menu') or {}).get('items'),'pane menu did not open')
+                if args.cells and not any(item['action']==action for item in items):
+                    a.action('menu:item:'+str(next(i for i,item in enumerate(items) if item['action']=='menu:more')))
+                return wait(lambda:(m if (m:=a.snapshot().get('context_menu'))
+                                    and any(item['action']==action for item in m['items']) else None),label)
             edge_action='pane-edge:1:menu'
-            pane_menu=wait(lambda:(m if (m:=a.snapshot().get('context_menu'))
-                                     and any(item['action']==edge_action for item in m['items']) else None),
-                           'tab menu did not offer edge placement')
+            pane_menu=pane_menu_with(edge_action,'tab menu did not offer edge placement')
             index=next(i for i,item in enumerate(pane_menu['items']) if item['action']==edge_action)
             a.action('menu:item:'+str(index))
             wait(lambda:(a.snapshot().get('context_menu') or {}).get('title')=='Move pane to edge',
@@ -2614,11 +2619,8 @@ GLib.MainLoop().run()
             wait(lambda:a.snapshot().get('status')=='Terminal is outside the current split layout',
                  'closing a hidden tab was not rejected')
             assert a.snapshot()['active']==0 and a.snapshot()['project_state']['pane_tree']==remainder
-            a.shortcut('char:x')
             existing='split-existing:0:menu'
-            existing_menu=wait(lambda:(m if (m:=a.snapshot().get('context_menu'))
-                                         and any(item['action']==existing for item in m['items']) else None),
-                               'tab menu did not offer the existing terminal')
+            existing_menu=pane_menu_with(existing,'tab menu did not offer the existing terminal')
             index=next(i for i,item in enumerate(existing_menu['items']) if item['action']==existing)
             a.action('menu:item:'+str(index))
             wait(lambda:(a.snapshot().get('context_menu') or {}).get('title')=='Split with existing tab',
@@ -2885,7 +2887,11 @@ GLib.MainLoop().run()
         a.shortcut('char:o');wait(lambda:a.snapshot()['active']!=selected,'pane focus shortcut failed')
         a.shortcut('char:v');wait(lambda:not a.snapshot()['project_state']['split'],'unsplit shortcut failed')
         a.shortcut('char:1');wait(lambda:a.snapshot()['active']==0,'original terminal did not select')
-        a.shortcut('char:x');wait(lambda:any(i['action'].startswith('recover-terminal:') for i in (a.snapshot().get('context_menu') or {}).get('items',[])),'recovery menu not keyboard accessible')
+        a.shortcut('char:x');menu_items=lambda:(a.snapshot().get('context_menu') or {}).get('items',[])
+        wait(menu_items,'pane menu did not open')
+        # Cells keeps a long pane menu's less used items, recovery among them, under More….
+        if args.cells:a.action('menu:item:'+str(next(i for i,item in enumerate(menu_items()) if item['action']=='menu:more')))
+        wait(lambda:any(i['action'].startswith('recover-terminal:') for i in menu_items()),'recovery menu not keyboard accessible')
         a.key('escape');wait(lambda:not a.snapshot().get('context_menu'),'pane menu did not close')
         a.shortcut('char:s');wait(lambda:a.snapshot().get('session_manager'),'session shortcut failed')
         a.key('escape');wait(lambda:not a.snapshot().get('modal_open'),'session picker did not close via canvas key')
@@ -2914,7 +2920,8 @@ GLib.MainLoop().run()
             rows=a.snapshot()['categories']['rows']
             index=next(i for i,row in enumerate(rows) if row['id']==project)
             offset=a.snapshot().get('project_page',0)
-            value=dict(kind='pointer',action=action,button=0,modifiers=0,x=5,y=5+index-offset)
+            # Cells rows start at row 4; portfolios and projects take two rows, ends one.
+            value=dict(kind='pointer',action=action,button=0,modifiers=0,x=5,y=4+sum(1 if r['id'].startswith('category-end:') else 2 for r in rows[offset:index]))
             if not args.cells:
                 height=lambda r:12 if r['id'].startswith('category-end:') else 44 if r['id'].startswith('category:') else 34
                 y=122+sum(height(r) for r in rows[offset:index])+(height(rows[index])//2 if action=='down' else 1)
