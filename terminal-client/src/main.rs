@@ -5,6 +5,9 @@ mod font_frontend;
 mod graphics_delivery;
 #[path = "../../src/graphics_frontend.rs"]
 mod graphics_frontend;
+#[allow(dead_code)]
+#[path = "../../src/pasted_files.rs"]
+mod pasted_files;
 use anyhow::{Result, ensure};
 use starcore::terminal_graphics::{client, protocol::Input};
 fn event(event: &starcore::crossterm::event::Event) -> Option<Input> {
@@ -17,6 +20,24 @@ fn event(event: &starcore::crossterm::event::Event) -> Option<Input> {
         }),
         starcore::crossterm::event::Event::Osc72(text) => {
             font_frontend::event(text).or_else(|| Some(Input::Osc72 { text: text.clone() }))
+        }
+        // A file dropped on or pasted into Kitty arrives as its path here,
+        // which the workspace host cannot read: send the file itself.
+        starcore::crossterm::event::Event::Paste(text) => {
+            pasted_files::local_paths(text).map(|paths| Input::Notice {
+                message: pasted_files::send(paths, text.clone(), false, true),
+            })
+        }
+        // Ctrl+V with a copied file or a picture on the Mac clipboard.
+        #[cfg(target_os = "macos")]
+        starcore::crossterm::event::Event::Key(key)
+            if key.code == starcore::crossterm::event::KeyCode::Char('v')
+                && key.modifiers == starcore::crossterm::event::KeyModifiers::CONTROL
+                && key.kind == starcore::crossterm::event::KeyEventKind::Press =>
+        {
+            pasted_files::mac_clipboard().map(|(paths, temporary)| Input::Notice {
+                message: pasted_files::send(paths, String::new(), temporary, false),
+            })
         }
         _ => None,
     }
@@ -115,5 +136,10 @@ fn run() -> Result<()> {
     ensure!(args.len() == 2, "Expected one private terminal socket");
     let _font_output = font_frontend::LocalOutput::start()?;
     let proxy = font_frontend::Proxy::new(std::path::Path::new(&args[1]))?;
-    client::run_terminal_socket_with_events(&proxy.path, event)
+    client::run_terminal_socket_with_notices(
+        &proxy.path,
+        event,
+        pasted_files::notice,
+        client::PresentationOptions::default(),
+    )
 }

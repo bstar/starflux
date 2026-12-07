@@ -55,6 +55,7 @@ mod notifications;
 mod osc8_tests;
 mod pane_transfer;
 mod panes;
+mod pasted_files;
 mod plugin_links;
 mod plugin_packages;
 mod plugin_panes;

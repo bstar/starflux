@@ -94,6 +94,16 @@ pub fn event(event: &Event) -> Option<Input> {
     {
         return Some(input);
     }
+    // A file pasted or dropped here means nothing to the SSH host by its path:
+    // send the file itself.
+    if let Event::Paste(text) = event
+        && REMOTE.lock().unwrap().is_some()
+        && let Some(paths) = crate::pasted_files::local_paths(text)
+    {
+        return Some(Input::Notice {
+            message: crate::pasted_files::send(paths, text.clone(), false, false),
+        });
+    }
     match event {
         // CORE reserves Ctrl+L for repaint before dispatching custom input. Queue
         // the key as a reliable notice as well, so a focused shell receives it.
@@ -138,6 +148,8 @@ fn notice() -> Option<String> {
 
     if REQUIRE_GRAPHICAL.swap(false, Ordering::Relaxed) {
         Some("require-graphical".into())
+    } else if let Some(message) = crate::pasted_files::notice() {
+        Some(message)
     } else {
         let mut keys = KEYS.lock().unwrap();
         if keys.is_empty() {

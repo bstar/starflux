@@ -351,6 +351,8 @@ pub struct Workspace {
     #[cfg(feature = "lossless-canvas")]
     remote_drop: Option<starcore::terminal_graphics::drop_receive::Incoming>,
     drop_stage: Option<tempfile::TempDir>,
+    /// Files pasted on the presenting computer, arriving for delivery.
+    incoming_paste: Option<crate::pasted_files::Incoming>,
     drop_enabled: bool,
     hover: Option<usize>,
     offered: Vec<String>,
@@ -607,6 +609,7 @@ impl Workspace {
             #[cfg(feature = "lossless-canvas")]
             remote_drop: None,
             drop_stage: None,
+            incoming_paste: None,
             drop_enabled: false,
             hover: None,
             offered: vec![],
@@ -2221,6 +2224,64 @@ impl Workspace {
                 let _ = tx.send(Event::TransferFailed(format!("File delivery: {e:#}")));
             }
         });
+    }
+    /// A paste on the presenting computer that named only its own files.
+    /// They are delivered like a dropped file when the paste would reach a
+    /// pane; otherwise, or when the host has the same paths, the text pasted
+    /// goes where any paste goes.
+    fn pasted_files(&mut self, rest: &str) -> Result<()> {
+        use crate::pasted_files::{Incoming, Message};
+        match crate::pasted_files::parse(rest)? {
+            Message::Sending => {}
+            Message::Busy => {
+                self.note("Pasted files are still being sent; paste again when they arrive".into())
+            }
+            Message::Begin(header) => {
+                self.incoming_paste = None;
+                let here = header.maybe_here
+                    && header
+                        .paths
+                        .iter()
+                        .all(|p| std::path::Path::new(p).is_file());
+                if here || !self.paste_reaches_pane() {
+                    if !header.text.is_empty() {
+                        self.handle_input(Input::Paste { text: header.text });
+                    }
+                    return Ok(());
+                }
+                let root = crate::runtime::root()?.join("pasted-files");
+                self.incoming_paste = Some(Incoming::begin(&header, &root)?);
+                self.note(format!("Receiving {} pasted file(s)…", header.files.len()));
+            }
+            Message::Data { id, index, bytes } => {
+                if let Some(incoming) = self.incoming_paste.as_mut().filter(|i| i.id == id) {
+                    incoming.data(index, &bytes)?;
+                }
+            }
+            Message::End(id) => {
+                if self.incoming_paste.as_ref().is_some_and(|i| i.id == id) {
+                    let (stage, paths) = self.incoming_paste.take().unwrap().finish()?;
+                    self.drop_stage = Some(stage);
+                    self.deliver(self.state.selected(), paths);
+                }
+            }
+            Message::Failed { id, error } => {
+                if self.incoming_paste.as_ref().is_some_and(|i| i.id == id) {
+                    self.incoming_paste = None;
+                }
+                self.note(format!("Pasted files: {error}"));
+            }
+        }
+        Ok(())
+    }
+    /// A paste now would go to the selected pane, not a dialog, menu or popup.
+    fn paste_reaches_pane(&self) -> bool {
+        self.popup.is_none()
+            && self.modal.is_none()
+            && self.context_menu.is_none()
+            && !self.git_open
+            && self.panel_focus.is_none()
+            && (!self.cells || (self.cell_ui.terminal_focus && !self.cells_overlay()))
     }
     fn paste(&mut self, text: String) {
         if text.is_empty() {
@@ -5378,6 +5439,15 @@ impl Workspace {
 impl Workspace {
     fn handle_input(&mut self, input: Input) {
         crate::latency_trace::mark("0 ui-input");
+        if let Input::Notice { message } = &input
+            && let Some(rest) = message.strip_prefix(crate::pasted_files::PREFIX)
+        {
+            if let Err(error) = self.pasted_files(rest) {
+                self.incoming_paste = None;
+                self.note(format!("Pasted files: {error:#}"));
+            }
+            return;
+        }
         if self.popup_input(&input) {
             return;
         }

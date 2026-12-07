@@ -3685,7 +3685,10 @@ dependencies = [
  "anyhow",
  "base64",
  "crossbeam-channel",
+ "percent-encoding",
+ "serde",
  "serde_json",
+ "shell-words",
  "starcore",
  "tempfile",
 ]
