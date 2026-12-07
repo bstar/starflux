@@ -61,6 +61,14 @@ you in the [attention inbox](attention.md).
   copies it to your local clipboard, including over SSH.
 - Dragged files are copied to the destination host before a usable reference is
   pasted into the agent.
+- Files work the same way when you paste them. Drop a file on the window, or copy it
+  in Finder or a file manager and paste it, and STAR/FLUX sends the file itself to the
+  workspace host and pastes its path there, so an agent can open it. This works from a
+  Mac and over SSH, for any kind of file, up to 64 files or 1 GiB at a time.
+- **Ctrl+V** with a screenshot or other picture on the clipboard pastes it into the
+  agent. On a Mac, **Ctrl+V** also pastes a file copied in Finder.
+- Text you paste is never changed, and a path that already exists on the workspace
+  host is pasted as it is.
 
 All shortcuts are listed in [keyboard controls](keyboard.md). To search old output,
 see [history search and copy mode](terminal-history.md).
