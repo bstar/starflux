@@ -281,9 +281,11 @@ pub struct Proxy {
 }
 impl Proxy {
     pub fn new(target: &Path) -> Result<Self> {
+        // Not the per-user TMPDIR: on macOS it is long enough that the folder
+        // plus the 48-character nonce passes the 104-byte socket path limit.
         let root = tempfile::Builder::new()
             .prefix("starflux-font-")
-            .tempdir()?;
+            .tempdir_in(socket_dir())?;
         // CORE authenticates using the filename; preserve the bridge nonce.
         let path = root.path().join(
             target
@@ -314,5 +316,34 @@ impl Proxy {
             let _ = upstream.lock().unwrap().shutdown(std::net::Shutdown::Both);
         });
         Ok(Self { path, _root: root })
+    }
+}
+/// Where the proxy's private socket folder goes: `/tmp`, like the Kitty
+/// watcher's own socket, falling back to the system temp folder without it.
+fn socket_dir() -> PathBuf {
+    let tmp = Path::new("/tmp");
+    if tmp.is_dir() {
+        tmp.to_owned()
+    } else {
+        std::env::temp_dir()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_proxy_socket_fits_the_macos_path_limit() {
+        let target = Path::new("/tmp/star-core-terminal-abcdefgh")
+            .join("30adfa101286915cc3eff2fc6054bd3dde4c94c81b99cb19");
+        let proxy = Proxy::new(&target).unwrap();
+        // macOS sun_path holds 104 bytes including the terminating NUL.
+        assert!(
+            proxy.path.as_os_str().len() < 104,
+            "{}",
+            proxy.path.display()
+        );
+        assert!(proxy.path.exists());
     }
 }
