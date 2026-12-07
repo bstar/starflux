@@ -130,30 +130,48 @@ fn push(message: String) {
     queue.push_back(message);
 }
 
-/// Send `paths` to the host in the background. `text` is what was pasted;
-/// `temporary` files are removed once read; `maybe_here` as in [`Header`].
-/// Returns the notice to send now.
+/// Send `paths` to the host. `text` is what was pasted; `temporary` files
+/// are removed once read; `maybe_here` as in [`Header`]. Returns the notice to
+/// send now: the header goes with the paste itself, so the host routes it
+/// before anything typed after it, and only the contents follow as notices.
 pub fn send(paths: Vec<PathBuf>, text: String, temporary: bool, maybe_here: bool) -> String {
     if SENDING.swap(true, Ordering::AcqRel) {
         return format!("{PREFIX}busy");
     }
     let id = NEXT_ID.fetch_add(1, Ordering::Relaxed) ^ (std::process::id() as u64) << 32;
-    std::thread::spawn(move || {
-        if let Err(error) = transfer(id, &paths, text, maybe_here) {
-            QUEUE.lock().unwrap().clear();
-            push(format!("{PREFIX}failed;{id};{error:#}"));
-        }
+    let done = move |paths: &[PathBuf]| {
         if temporary {
-            for path in &paths {
+            for path in paths {
                 let _ = std::fs::remove_file(path);
             }
         }
         SENDING.store(false, Ordering::Release);
+    };
+    let begin = header(id, &paths, text, maybe_here).and_then(|header| {
+        Ok((
+            format!("{PREFIX}begin;{}", serde_json::to_string(&header)?),
+            header.files,
+        ))
     });
-    format!("{PREFIX}sending")
+    match begin {
+        Ok((begin, files)) => {
+            std::thread::spawn(move || {
+                if let Err(error) = transfer(id, &paths, &files) {
+                    QUEUE.lock().unwrap().clear();
+                    push(format!("{PREFIX}failed;{id};{error:#}"));
+                }
+                done(&paths);
+            });
+            begin
+        }
+        Err(error) => {
+            done(&paths);
+            format!("{PREFIX}failed;{id};{error:#}")
+        }
+    }
 }
 
-fn transfer(id: u64, paths: &[PathBuf], text: String, maybe_here: bool) -> Result<()> {
+fn header(id: u64, paths: &[PathBuf], text: String, maybe_here: bool) -> Result<Header> {
     let mut files = Vec::new();
     let mut total = 0u64;
     for path in paths {
@@ -170,7 +188,7 @@ fn transfer(id: u64, paths: &[PathBuf], text: String, maybe_here: bool) -> Resul
             size,
         });
     }
-    let header = Header {
+    Ok(Header {
         id,
         text,
         maybe_here,
@@ -179,10 +197,12 @@ fn transfer(id: u64, paths: &[PathBuf], text: String, maybe_here: bool) -> Resul
             .map(|p| p.to_string_lossy().into_owned())
             .collect(),
         files,
-    };
-    push(format!("{PREFIX}begin;{}", serde_json::to_string(&header)?));
+    })
+}
+
+fn transfer(id: u64, paths: &[PathBuf], files: &[FileHeader]) -> Result<()> {
     let mut buffer = vec![0; CHUNK];
-    for (index, (path, file)) in paths.iter().zip(&header.files).enumerate() {
+    for (index, (path, file)) in paths.iter().zip(files).enumerate() {
         let mut source =
             std::fs::File::open(path).with_context(|| format!("{}", path.display()))?;
         let mut sent = 0u64;
