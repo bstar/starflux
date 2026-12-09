@@ -217,6 +217,9 @@ struct Modal {
     selected: usize,
     error: String,
     sessions: Option<session_ui::Picker>,
+    /// A missing project directory the dialog offered to create; a second
+    /// Enter with the same path creates it.
+    create_directory: Option<std::path::PathBuf>,
 }
 struct ProjectDrag {
     id: String,
@@ -2904,6 +2907,7 @@ impl Workspace {
             selected: 0,
             error: String::new(),
             sessions: None,
+            create_directory: None,
         });
         if let Some(external) = sessions {
             self.load_session_entries(external);
@@ -3027,6 +3031,7 @@ impl Workspace {
             .iter()
             .map(|(_, f)| f.text().trim().to_owned())
             .collect();
+        let mut create_directory = None;
         let result = (|| -> Result<()> {
             match &modal.kind {
                 Prompt::Category(id, revision, project) => {
@@ -3321,9 +3326,25 @@ impl Workspace {
                     // A missing directory leaves the project's terminal unable
                     // to start; the API refuses it the same way.
                     let directory = if local {
-                        let path = std::fs::canonicalize(&values[2]).with_context(|| {
-                            format!("Directory {} does not exist; create it first", values[2])
-                        })?;
+                        let requested = home_path(&values[2]);
+                        if !requested.exists() {
+                            ensure!(
+                                requested.is_absolute(),
+                                "Directory {} does not exist; enter its full path to create it",
+                                values[2]
+                            );
+                            if modal.create_directory.as_ref() != Some(&requested) {
+                                create_directory = Some(requested.clone());
+                                anyhow::bail!(
+                                    "{} does not exist. Press Enter again to create it",
+                                    requested.display()
+                                );
+                            }
+                            std::fs::create_dir_all(&requested).with_context(|| {
+                                format!("Could not create {}", requested.display())
+                            })?;
+                        }
+                        let path = std::fs::canonicalize(&requested)?;
                         ensure!(path.is_dir(), "{} is not a directory", values[2]);
                         path.to_string_lossy().into_owned()
                     } else {
@@ -3368,6 +3389,11 @@ impl Workspace {
         if let Err(e) = result {
             let mut modal = modal;
             modal.error = format!("{e:#}");
+            if create_directory.is_some() {
+                // The directory field is last, where Enter submits.
+                modal.selected = modal.fields.len() - 1;
+            }
+            modal.create_directory = create_directory;
             self.modal = Some(modal);
         }
         Ok(())
@@ -7479,5 +7505,35 @@ fn placeholder_frame(
         complete: true,
         rows,
         cursor: None,
+    }
+}
+
+/// `~` and `~/…` as the user's home directory; other paths unchanged.
+fn home_path(text: &str) -> std::path::PathBuf {
+    let home = || std::env::var_os("HOME").map(std::path::PathBuf::from);
+    match text.strip_prefix('~') {
+        Some("") => home().unwrap_or_else(|| text.into()),
+        Some(rest) if rest.starts_with('/') => home()
+            .map(|h| h.join(rest.trim_start_matches('/')))
+            .unwrap_or_else(|| text.into()),
+        _ => text.into(),
+    }
+}
+
+#[cfg(test)]
+mod home_path_tests {
+    #[test]
+    fn a_leading_tilde_is_the_home_directory() {
+        let home = std::path::PathBuf::from(std::env::var_os("HOME").unwrap());
+        assert_eq!(super::home_path("~"), home);
+        assert_eq!(super::home_path("~/a b/c"), home.join("a b/c"));
+        assert_eq!(
+            super::home_path("~other/x"),
+            std::path::PathBuf::from("~other/x")
+        );
+        assert_eq!(
+            super::home_path("/srv/x"),
+            std::path::PathBuf::from("/srv/x")
+        );
     }
 }

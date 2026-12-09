@@ -2947,6 +2947,16 @@ GLib.MainLoop().run()
         try:wait(lambda:(s if (s:=a.snapshot()).get('active_project')=='fresh-proof' and not s.get('modal_open') and s.get('panes') and s['panes'][0].get('alive') else None),'adding a new project failed',30)
         except AssertionError:
             s=a.snapshot();print({k:s.get(k) for k in ('active_project','modal_open','modal_error','status','panes','history')},flush=True);raise
+        # A missing local directory is offered for creation; a second Enter creates it.
+        if not args.ssh:
+            made=tmp/'made dirs'/'new project'/'nested'
+            a.action('project:new');wait(lambda:a.snapshot().get('modal_open'),'project dialog missing for directory creation')
+            a.paste('made-dir-proof');a.key('tab');a.key('tab');a.key('char:e',2);a.key('char:u',2);a.paste(str(made));a.accept()
+            wait(lambda:'Press Enter again' in (a.snapshot().get('modal_error') or ''),'missing directory was not offered for creation')
+            assert not made.exists(),'directory was created before it was confirmed'
+            a.key('enter')
+            wait(lambda:a.snapshot().get('active_project')=='made-dir-proof' and not a.snapshot().get('modal_open'),'confirmed directory did not create the project',30)
+            assert made.is_dir(),'confirmed directory was not created'
         # Switching between two live native projects keeps each one's terminal drawing and answering input.
         def live_reply(label):
             if args.cells and not a.snapshot().get('cell_terminal_focus'):
