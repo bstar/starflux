@@ -36,9 +36,8 @@ its graphical dependencies; cells mode does not start those graphical services.
 
 Use **Add project** at the bottom of the project sidebar to create a project or
 reopen one by its saved name. In narrow windows, open the sidebar with **Projects**. Existing names retain their saved host, directory, tabs and running processes.
-If a new local project's directory does not exist yet, the dialog says so;
-press Enter again to create it, with any missing parent folders. `~/` means
-your home folder.
+If a new local project's directory does not exist yet, adding the project
+creates it, with any missing parent folders. `~/` means your home folder.
 Use **Close project** or the project context menu to
 remove a project from this window. Closing never stops its terminals or agents.
 Closed rows stay hidden through refresh and catalog updates. Other windows keep

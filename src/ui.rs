@@ -217,9 +217,6 @@ struct Modal {
     selected: usize,
     error: String,
     sessions: Option<session_ui::Picker>,
-    /// A missing project directory the dialog offered to create; a second
-    /// Enter with the same path creates it.
-    create_directory: Option<std::path::PathBuf>,
 }
 struct ProjectDrag {
     id: String,
@@ -2907,7 +2904,6 @@ impl Workspace {
             selected: 0,
             error: String::new(),
             sessions: None,
-            create_directory: None,
         });
         if let Some(external) = sessions {
             self.load_session_entries(external);
@@ -3031,7 +3027,7 @@ impl Workspace {
             .iter()
             .map(|(_, f)| f.text().trim().to_owned())
             .collect();
-        let mut create_directory = None;
+        let mut created = None;
         let result = (|| -> Result<()> {
             match &modal.kind {
                 Prompt::Category(id, revision, project) => {
@@ -3323,8 +3319,12 @@ impl Workspace {
                         return self.reopen_project(crate::saved(&values[0])?);
                     }
                     let local = values[1] == "local" || values[1].is_empty();
-                    // A missing directory leaves the project's terminal unable
-                    // to start; the API refuses it the same way.
+                    ensure!(
+                        !self.projects.iter().any(|c| c.workspace == values[0]),
+                        "A project with that name already exists"
+                    );
+                    // A missing local directory is created, with its parents,
+                    // so the project's terminal can start in it.
                     let directory = if local {
                         let requested = home_path(&values[2]);
                         if !requested.exists() {
@@ -3333,16 +3333,10 @@ impl Workspace {
                                 "Directory {} does not exist; enter its full path to create it",
                                 values[2]
                             );
-                            if modal.create_directory.as_ref() != Some(&requested) {
-                                create_directory = Some(requested.clone());
-                                anyhow::bail!(
-                                    "{} does not exist. Press Enter again to create it",
-                                    requested.display()
-                                );
-                            }
                             std::fs::create_dir_all(&requested).with_context(|| {
                                 format!("Could not create {}", requested.display())
                             })?;
+                            created = Some(requested.clone());
                         }
                         let path = std::fs::canonicalize(&requested)?;
                         ensure!(path.is_dir(), "{} is not a directory", values[2]);
@@ -3366,13 +3360,6 @@ impl Workspace {
                         project_host: true,
                         desktop_helper: "starflux".into(),
                     };
-                    ensure!(
-                        !self
-                            .projects
-                            .iter()
-                            .any(|c| c.workspace == config.workspace),
-                        "A project with that name already exists"
-                    );
                     project_state::register(&config)?;
                     let id = config.workspace.clone();
                     self.navigation.open_project(&id);
@@ -3389,12 +3376,9 @@ impl Workspace {
         if let Err(e) = result {
             let mut modal = modal;
             modal.error = format!("{e:#}");
-            if create_directory.is_some() {
-                // The directory field is last, where Enter submits.
-                modal.selected = modal.fields.len() - 1;
-            }
-            modal.create_directory = create_directory;
             self.modal = Some(modal);
+        } else if let Some(path) = created {
+            self.note(format!("Created {}", path.display()));
         }
         Ok(())
     }
