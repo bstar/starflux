@@ -174,10 +174,13 @@ impl Workspace {
         let ids: Vec<&str> = rows.iter().map(|r| r.id.as_str()).collect();
         let selected = rows.iter().position(|r| r.id == self.config.workspace);
         let mut offset = self.project_offset.min(ids.len().saturating_sub(1));
+        let view = (height, ids.len());
         if let Some(index) = selected
-            && fit(height, offset, &ids) != self.project_page_size
+            && (self.project_page_size == 0 || view != self.project_view)
         {
-            // Keep the open project in view when the page size changes.
+            // Keep the open project in view when the list or its room
+            // changes. Not whenever the page size does: rows differ in
+            // height, so scrolling changes it too and would jump back.
             offset = offset.min(index);
             while index >= offset + fit(height, offset, &ids) && offset < index {
                 offset += 1;
@@ -186,6 +189,7 @@ impl Workspace {
         let page = fit(height, offset, &ids);
         self.project_offset = offset;
         self.project_page_size = page;
+        self.project_view = view;
         let scrollbar = page < rows.len();
         let content = if scrollbar { inner - 2 } else { inner };
         let mut y = top;

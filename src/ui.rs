@@ -273,6 +273,8 @@ pub struct Workspace {
     projects: Vec<Config>,
     project_offset: usize,
     project_page_size: usize,
+    /// The list height and row count the sidebar was last laid out for.
+    project_view: (u16, usize),
     sort_hover: bool,
     sort_mode_hover: bool,
     project_hover: Option<String>,
@@ -534,6 +536,7 @@ impl Workspace {
             projects,
             project_offset: 0,
             project_page_size: 0,
+            project_view: (0, 0),
             sort_hover: false,
             sort_mode_hover: false,
             project_hover: None,
@@ -1007,6 +1010,17 @@ impl Workspace {
             }
         }
         true
+    }
+    /// The furthest the project list scrolls in the graphical sidebar.
+    fn project_max_offset(&self) -> usize {
+        let rows = self.category_rows();
+        if self.cells {
+            return rows.len().saturating_sub(self.project_page_size.max(1));
+        }
+        crate::categories::sidebar_max_offset(
+            self.viewport.height as u16,
+            &rows.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
+        )
     }
     fn sort_projects(&mut self, reset_scroll: bool) {
         let old = self.category_rows();
@@ -4643,11 +4657,7 @@ impl Workspace {
                 self.project_offset = self.project_offset.saturating_sub(3);
             }
             "projects:scroll:down" => {
-                self.project_offset = (self.project_offset + 3).min(
-                    self.category_rows()
-                        .len()
-                        .saturating_sub(self.project_page_size.max(1)),
-                );
+                self.project_offset = (self.project_offset + 3).min(self.project_max_offset());
             }
             "project:page:left" => {
                 self.project_offset = self
@@ -4655,11 +4665,8 @@ impl Workspace {
                     .saturating_sub(self.project_page_size.max(1));
             }
             "project:page:right" => {
-                self.project_offset = (self.project_offset + self.project_page_size.max(1)).min(
-                    self.category_rows()
-                        .len()
-                        .saturating_sub(self.project_page_size.max(1)),
-                );
+                self.project_offset = (self.project_offset + self.project_page_size.max(1))
+                    .min(self.project_max_offset());
             }
             "project:new" => self.open_prompt(Prompt::Project),
             "project:close" => self.close_project(&self.config.workspace.clone())?,
@@ -5081,32 +5088,31 @@ impl Workspace {
                 .display()
                 .to_string()
         });
-        let page_size = crate::categories::sidebar_capacity(
-            v.height as u16,
-            self.project_offset,
-            &self
-                .category_rows()
-                .iter()
-                .map(|r| r.id.as_str())
-                .collect::<Vec<_>>(),
-        );
-        if page_size != self.project_page_size {
-            self.project_page_size = page_size;
-            self.project_offset = self
-                .project_offset
-                .min(self.category_rows().len().saturating_sub(page_size));
-            if let Some(index) = self
-                .category_rows()
-                .iter()
-                .position(|r| r.id == self.config.workspace)
-            {
-                if index < self.project_offset {
-                    self.project_offset = index;
-                } else if index >= self.project_offset + page_size {
-                    self.project_offset = index + 1 - page_size;
+        let rows = self.category_rows();
+        let ids: Vec<&str> = rows.iter().map(|r| r.id.as_str()).collect();
+        let capacity =
+            |offset| crate::categories::sidebar_capacity(v.height as u16, offset, &ids);
+        self.project_offset = self
+            .project_offset
+            .min(crate::categories::sidebar_max_offset(v.height as u16, &ids));
+        // Rows differ in height, so the page size changes as the list
+        // scrolls. Bring the open project into view only when the list or
+        // its room changed, or scrolling would keep jumping back to it.
+        let view = (v.height as u16, ids.len());
+        if view != self.project_view {
+            self.project_view = view;
+            if let Some(index) = ids.iter().position(|id| *id == self.config.workspace) {
+                self.project_offset = self.project_offset.min(index);
+                while index >= self.project_offset + capacity(self.project_offset)
+                    && self.project_offset < index
+                {
+                    self.project_offset += 1;
                 }
             }
         }
+        self.project_page_size = capacity(self.project_offset);
+        drop(ids);
+        drop(rows);
         let category_rows = self.category_rows();
         let projects = self.project_tabs(&category_rows);
         let (agent_name, agent_state) = self.agent_summary();

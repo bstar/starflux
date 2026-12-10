@@ -28,6 +28,14 @@ pub fn sidebar_capacity(height: u16, offset: usize, ids: &[&str]) -> usize {
     }
     count.max(1)
 }
+/// The furthest the sidebar scrolls: the first offset from which every
+/// remaining row fits. Rows differ in height, so this is not the row count
+/// less one page.
+pub fn sidebar_max_offset(height: u16, ids: &[&str]) -> usize {
+    (0..ids.len())
+        .find(|&offset| offset + sidebar_capacity(height, offset, ids) >= ids.len())
+        .unwrap_or(0)
+}
 /// Category headers and padding own their complete drop area.
 pub fn drop_index_sized(offset: usize, y: u32, rows: &[(bool, u16)]) -> usize {
     let mut local = y.saturating_sub(122);
@@ -211,6 +219,21 @@ impl Catalog {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn the_sidebar_scrolls_until_its_last_row_shows_and_no_further() {
+        // Room for 136 pixels of rows: four projects, or two headers and one.
+        let ids = [
+            "category:a", "p1", "p2", "category:b", "p3", "p4", "p5", "p6",
+        ];
+        let height = 198 + 136;
+        assert_eq!(sidebar_capacity(height, 0, &ids), 3);
+        assert_eq!(sidebar_capacity(height, 4, &ids), 4);
+        let max = sidebar_max_offset(height, &ids);
+        assert_eq!(max, 4);
+        assert_eq!(max + sidebar_capacity(height, max, &ids), ids.len());
+        assert_eq!(sidebar_max_offset(height, &ids[..3]), 0);
+        assert_eq!(sidebar_max_offset(height, &[]), 0);
+    }
     #[test]
     fn entire_category_header_accepts_a_drop_including_its_bottom_edge() {
         let rows = [(true, 34), (false, 34), (true, 12), (true, 34)];
