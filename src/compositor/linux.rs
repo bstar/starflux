@@ -941,7 +941,7 @@ impl State {
         let result = (|| -> Result<Child> {
             let args = shell_words::split(&launch.command).context("Invalid command quoting")?;
             let program = args.first().context("Enter an application command")?;
-            let mut command = Command::new(program);
+            let mut command = crate::host_env::command(program);
             if let Some(path) = std::env::var_os("STARFLUX_SYSTEM_PATH") {
                 command.env("PATH", path);
                 for key in [

@@ -259,6 +259,7 @@ fn nonblocking(fd: RawFd) -> Result<()> {
     Ok(())
 }
 fn source_environment(command: &mut CommandBuilder) {
+    crate::host_env::apply_pty(command);
     command.env("TERM", "xterm-256color");
     command.env("COLORTERM", "truecolor");
     for name in [

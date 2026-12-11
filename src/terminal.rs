@@ -291,6 +291,7 @@ impl Terminal {
         // ordinary subprocesses here instead of portable-pty's implicit HOME,
         // which need not exist in a service or isolated package builder.
         command.cwd(std::env::current_dir()?);
+        crate::host_env::apply_pty(&mut command);
         command.env("TERM", "xterm-256color");
         command.env("COLORTERM", "truecolor");
         for name in [
