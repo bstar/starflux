@@ -5090,8 +5090,7 @@ impl Workspace {
         });
         let rows = self.category_rows();
         let ids: Vec<&str> = rows.iter().map(|r| r.id.as_str()).collect();
-        let capacity =
-            |offset| crate::categories::sidebar_capacity(v.height as u16, offset, &ids);
+        let capacity = |offset| crate::categories::sidebar_capacity(v.height as u16, offset, &ids);
         self.project_offset = self
             .project_offset
             .min(crate::categories::sidebar_max_offset(v.height as u16, &ids));

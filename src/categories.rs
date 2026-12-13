@@ -223,7 +223,14 @@ mod tests {
     fn the_sidebar_scrolls_until_its_last_row_shows_and_no_further() {
         // Room for 136 pixels of rows: four projects, or two headers and one.
         let ids = [
-            "category:a", "p1", "p2", "category:b", "p3", "p4", "p5", "p6",
+            "category:a",
+            "p1",
+            "p2",
+            "category:b",
+            "p3",
+            "p4",
+            "p5",
+            "p6",
         ];
         let height = 198 + 136;
         assert_eq!(sidebar_capacity(height, 0, &ids), 3);
