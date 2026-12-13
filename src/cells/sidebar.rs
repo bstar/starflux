@@ -304,6 +304,7 @@ impl Workspace {
                         )
                     })
                 })
+                .or_else(|| (project.background > 0).then_some(("◎", t.accent.as_str())))
                 .or_else(|| (project.running > 0).then_some(("○", t.muted.as_str())));
             if let Some((mark, tone)) = mark {
                 put(

@@ -4,9 +4,12 @@ Right-click a terminal tab and choose **Agent status / conversation**. From the 
 
 The known “Automatic reconnect could not restore this session” and “Server connection could not be restored” footers produce `backend_unavailable`, rather than idle. Affected projects get an error marker. Output detection is a heuristic; the inspector labels it accordingly and does not export transcript text.
 
-For Claude Code, the screen check reports working while a spinner runs and also
-while background shells, sub-agents, tasks or teammates are listed on the status
-line or as "still running" on a finished turn (a monitor alone does not count).
+For Claude Code, the screen check reports working while its busy line runs,
+including one that names a task in progress, and while sub-agents, tasks or
+teammates are listed on the status line or as "still running" on a finished
+turn. Between turns, background shells or monitors on the status line report
+`background`: the project row says "running in background" and shows a still
+mark, so a server that runs for days does not look like work in progress.
 A plan approval or question dialog, with the cursor on a numbered choice,
 reports needs input and marks the project with "?". A fresh report of a finished
 turn does not override a screen that shows activity or a prompt; the inspector

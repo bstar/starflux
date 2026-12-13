@@ -142,6 +142,8 @@ pub struct ProjectTab<'a> {
     pub waiting: usize,
     pub running: usize,
     pub questions: usize,
+    /// Agents between turns with background shells or monitors running.
+    pub background: usize,
 }
 #[derive(Clone, Copy, serde::Serialize)]
 pub struct DesktopMap<'a> {
@@ -572,6 +574,8 @@ pub fn project_detail(project: &ProjectTab<'_>) -> (String, Tone) {
         format!("{} · question pending", project.host)
     } else if project.waiting > 0 {
         format!("{} · approval requested", project.host)
+    } else if project.background > 0 {
+        format!("{} · running in background", project.host)
     } else if project.running > 0 {
         format!(
             "{} · {} agent{}",
@@ -909,11 +913,12 @@ pub fn surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surface) 
             p.fill(R::new(r.x, r.y, 2, r.height), &t.accent);
         }
         let working = project.working > 0;
+        let background = !working && project.background > 0;
         // Leave the activity mark its own column.
         let label = R::new(
             44,
             y + 2,
-            content_right.saturating_sub(if working { 76 } else { 64 }),
+            content_right.saturating_sub(if working || background { 76 } else { 64 }),
             19,
         );
         if let Some(mark) = project_mark(project) {
@@ -939,6 +944,17 @@ pub fn surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surface) 
                 m.reduced_motion,
                 project.waiting > 0,
                 working,
+            );
+        } else if background {
+            // Still, and dimmer than work: a server may run for days.
+            activity_icon(
+                &mut p,
+                [content_right.saturating_sub(28), y + 7],
+                t,
+                0,
+                true,
+                false,
+                false,
             );
         }
         let base = if selected || working {
@@ -2632,6 +2648,16 @@ mod tests {
         running: usize,
         questions: usize,
     ) -> ProjectTab<'static> {
+        tab_with_background(failed, working, waiting, running, questions, 0)
+    }
+    fn tab_with_background(
+        failed: usize,
+        working: usize,
+        waiting: usize,
+        running: usize,
+        questions: usize,
+        background: usize,
+    ) -> ProjectTab<'static> {
         ProjectTab {
             failed,
             id: "p",
@@ -2641,6 +2667,7 @@ mod tests {
             waiting,
             running,
             questions,
+            background,
         }
     }
     #[test]
@@ -2673,6 +2700,18 @@ mod tests {
                 Some("!"),
             ),
             (tab(0, 0, 0, 1, 0), "vm · 1 agent", Tone::Muted, None),
+            (
+                tab_with_background(0, 0, 0, 1, 0, 1),
+                "vm · running in background",
+                Tone::Muted,
+                None,
+            ),
+            (
+                tab_with_background(0, 1, 0, 2, 0, 1),
+                "vm · 1 working",
+                Tone::Accent,
+                None,
+            ),
         ] {
             assert_eq!(project_detail(&project), (text.to_owned(), tone));
             assert_eq!(project_mark(&project), mark);
@@ -3070,6 +3109,7 @@ mod tests {
                         waiting: 0,
                         running: 0,
                         questions: 0,
+                        background: 0,
                     })
                     .collect(),
                 terminals: vec![(0, "Shell".into())],

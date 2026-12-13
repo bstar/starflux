@@ -339,6 +339,7 @@ mod tests {
                     waiting: 0,
                     running: 1,
                     questions: 0,
+                    background: 0,
                 })
                 .collect(),
             terminals: vec![(0, "Agent".into()), (1, "Build".into())],

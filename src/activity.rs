@@ -19,6 +19,8 @@ pub struct Activity {
     pub working: usize,
     pub waiting: usize,
     pub questions: usize,
+    /// Agents between turns whose background shells or monitors still run.
+    pub background: usize,
     #[serde(skip)]
     pub signals: BTreeMap<String, String>,
     #[serde(skip)]
@@ -40,6 +42,7 @@ impl Activity {
         match state {
             "failed" | "backend_unavailable" => self.failed += 1,
             "working" | "busy" | "thinking" | "executing" => self.working += 1,
+            "background" => self.background += 1,
             "needs_input"
             | "question_pending"
             | "waiting_for_answer"
@@ -81,7 +84,42 @@ fn read_output(mut command: Command) -> Option<Vec<u8>> {
 fn read(command: Command) -> Option<Value> {
     serde_json::from_slice(&read_output(command)?).ok()
 }
+/// What an agent's screen shows it doing. `background` is an agent between
+/// turns with background shells or monitors still running: not work, since a
+/// server may run for days, but worth showing.
 pub fn screen_state(text: &str) -> &'static str {
+    match turn_state(text) {
+        "idle" if background_processes(text) => "background",
+        state => state,
+    }
+}
+/// Background shells and monitors on Claude Code's status line, below its
+/// input box: `⏵⏵ bypass permissions on · 1 shell, 1 monitor · ↓ to manage`.
+/// Finished-turn lines (`· 1 monitor still running`) stay in the transcript
+/// after the process ends, so only the current status line counts.
+fn background_processes(text: &str) -> bool {
+    text.lines()
+        .rev()
+        .take(4)
+        .filter(|line| line.contains("↓ to manage"))
+        .flat_map(|line| line.split(['·', ',']))
+        .any(|segment| {
+            let Some((count, kind)) = segment.trim().split_once(' ') else {
+                return false;
+            };
+            count.parse::<u32>().is_ok_and(|n| n > 0)
+                && matches!(
+                    kind.trim(),
+                    "shell"
+                        | "shells"
+                        | "monitor"
+                        | "monitors"
+                        | "background shell"
+                        | "background shells"
+                )
+        })
+}
+fn turn_state(text: &str) -> &'static str {
     let footer = text
         .lines()
         .rev()
@@ -598,8 +636,41 @@ mod tests {
             "✻ Brewed for 36m 13s · done 12:03 AM\n❯ \n  ⏵⏵ bypass permissions on (shift+tab to cycle)",
             "  Ran 2 shell commands\n❯ ",
         ] {
-            assert_eq!(screen_state(idle), "idle", "{idle}");
+            let expected = if idle.contains("↓ to manage") {
+                "background"
+            } else {
+                "idle"
+            };
+            assert_eq!(screen_state(idle), expected, "{idle}");
         }
+    }
+    #[test]
+    fn background_shells_and_monitors_between_turns_are_shown() {
+        // NHLRESTORE in Claude Code 2.1.337: a monitor watching a game.
+        let monitor = "✻ Churned for 4s · done 4:04 PM · 1 monitor still running\n──────\n❯ \n──────\n  ⏵⏵ bypass permissions on · 1 monitor · ↓ to manage";
+        assert_eq!(screen_state(monitor), "background");
+        // The transcript remembers a monitor the status line no longer lists.
+        let ended = "✻ Churned for 4s · done 4:04 PM · 1 monitor still running\n──────\n❯ \n──────\n  ⏵⏵ bypass permissions on (shift+tab to cycle)";
+        assert_eq!(screen_state(ended), "idle");
+        // Work in progress and background agents stay working.
+        assert_eq!(
+            screen_state(
+                "✻ Cogitating… (12s)\n❯ \n  ⏵⏵ bypass permissions on · 1 shell · esc to interrupt · ↓ to manage"
+            ),
+            "working"
+        );
+        assert_eq!(
+            screen_state(
+                "✻ Worked for 2m\n❯ \n  ⏵⏵ bypass permissions on · 1 shell, 1 agent · ↓ to manage"
+            ),
+            "working"
+        );
+        let mut activity = Activity::default();
+        activity.observe("background");
+        assert_eq!(
+            (activity.background, activity.running, activity.working),
+            (1, 1, 0)
+        );
     }
     #[test]
     fn current_footer_distinguishes_work_requests_and_idle() {

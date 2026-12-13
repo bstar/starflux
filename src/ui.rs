@@ -4957,6 +4957,7 @@ impl Workspace {
                     waiting: a.waiting,
                     running: a.running,
                     questions: a.questions,
+                    background: a.background,
                 }
             })
             .collect()
