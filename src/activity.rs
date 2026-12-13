@@ -136,7 +136,20 @@ pub fn screen_state(text: &str) -> &'static str {
     if background_work(&footer) {
         return "working";
     }
+    // Claude Code's busy line sits above its task list, any drafted prompt
+    // and the input box, which can push it well up the screen.
+    for line in text.lines().rev().take(64) {
+        if finished_turn(line) {
+            break;
+        }
+        if claude_working(&line.to_lowercase(), &footer) {
+            return "working";
+        }
+    }
     for line in footer.lines().rev() {
+        if finished_turn(line) {
+            return "idle";
+        }
         if claude_working(line, &footer) {
             return "working";
         }
@@ -250,6 +263,17 @@ fn claude_working(line: &str, footer: &str) -> bool {
     else {
         return false;
     };
+    // With a task list, the busy line names the task in progress, which may
+    // be any title: `✢ Window management + chrome on Wayland… (11m 47s · …)`.
+    // Its running timer is what marks it as the busy line.
+    if let Some(tail) = tail
+        && !word.trim().is_empty()
+        && word.chars().count() <= 200
+        && tail.contains(')')
+        && elapsed_timer(tail)
+    {
+        return true;
+    }
     // A verb (`Cogitating…`) or a short phrase: Claude shows compaction as
     // `Compacting conversation…` and its hooks as `Running PreCompact hooks…`.
     if word.is_empty()
@@ -270,6 +294,21 @@ fn claude_working(line: &str, footer: &str) -> bool {
         }
         None => footer.contains("esc to interrupt"),
     }
+}
+/// Claude Code's line for a finished turn, `✻ Worked for 2m 10s · done 9:33 PM`:
+/// any busy line above it belongs to an earlier turn.
+fn finished_turn(line: &str) -> bool {
+    const GLYPHS: &str = "✻✶✳✢✽·*●•+";
+    let line = line.trim_start();
+    if !line.starts_with(|c: char| GLYPHS.contains(c)) {
+        return false;
+    }
+    let line = line.trim_start_matches(|c: char| c.is_whitespace() || GLYPHS.contains(c));
+    line.split_once(" for ").is_some_and(|(verb, rest)| {
+        !verb.is_empty()
+            && verb.chars().all(char::is_alphabetic)
+            && elapsed_timer(&format!("{})", rest.split('·').next().unwrap_or("").trim()))
+    })
 }
 /// `5m 1s · ↓ 11.4k tokens)` or `12s)`: the parenthesis opens with a duration.
 fn elapsed_timer(tail: &str) -> bool {
@@ -490,6 +529,32 @@ mod tests {
         ] {
             assert_eq!(screen_state(idle), "idle", "{idle}");
         }
+    }
+    #[test]
+    fn claude_busy_line_naming_a_task_is_working() {
+        // Claude Code 2.1.337 names the task in progress on its busy line.
+        let tasks = "  ⎿  ✔ Set up headless Wayland test host\n     ◼ Window management + scheme chrome on Wayland\n";
+        let busy = "✢ Window management + scheme chrome on Wayland… (11m 47s · ↓ 41.1k tokens · thinking)\n";
+        let input = "──────\n❯ \n──────\n  ⏵⏵ bypass permissions on (shift+tab to cycle) · esc to interrupt · ctrl+t to hide tasks";
+        assert_eq!(screen_state(&format!("{busy}{tasks}{input}")), "working");
+        // A long task list or a drafted prompt pushes it far up the screen.
+        let long = "     ◻ Another pending task\n".repeat(40);
+        assert_eq!(
+            screen_state(&format!("{busy}{tasks}{long}{input}")),
+            "working"
+        );
+        // A busy line from before a finished turn is not current work.
+        assert_eq!(
+            screen_state(&format!(
+                "{busy}{tasks}✻ Worked for 12m 3s · done 9:33 PM\n{input}"
+            )),
+            "idle"
+        );
+        // Without a running timer, a task title is ordinary output.
+        assert_eq!(
+            screen_state("● Window management + chrome on Wayland… (see notes)\n❯ "),
+            "idle"
+        );
     }
     #[test]
     fn claude_plan_approval_and_questions_need_input() {
