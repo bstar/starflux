@@ -58,7 +58,7 @@ use smithay::{
 use std::{
     ffi::OsString,
     os::unix::fs::MetadataExt,
-    process::{Child, Command, Stdio},
+    process::{Child, Stdio},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
