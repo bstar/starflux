@@ -52,7 +52,10 @@ pub fn inspect(reference: &Reference) -> Result<Observation> {
         .map(|(s, _)| s.to_owned())
         .unwrap_or_default();
     let mut cwd = fs::read_link(format!("/proc/{}/cwd", reference.pid)).ok();
-    let mut pending = vec![reference.pid];
+    // The foreground group leader is visited first: a supervisor that
+    // adopts orphans can hold many unrelated descendants, and the walk
+    // below is bounded.
+    let mut pending = vec![reference.pid, foreground];
     let mut seen = std::collections::BTreeSet::new();
     let mut agent = None;
     while let Some(pid) = pending.pop() {
