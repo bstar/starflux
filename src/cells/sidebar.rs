@@ -304,7 +304,19 @@ impl Workspace {
                         )
                     })
                 })
-                .or_else(|| (project.background > 0).then_some(("◎", t.accent.as_str())))
+                .or_else(|| {
+                    // Half the working spinner's speed, in the muted tone.
+                    (project.background > 0).then(|| {
+                        (
+                            if reduced {
+                                "◎"
+                            } else {
+                                SPINNER[usize::from(phase / 4) % SPINNER.len()]
+                            },
+                            t.muted.as_str(),
+                        )
+                    })
+                })
                 .or_else(|| (project.running > 0).then_some(("○", t.muted.as_str())));
             if let Some((mark, tone)) = mark {
                 put(

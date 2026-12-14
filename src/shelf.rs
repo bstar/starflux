@@ -946,13 +946,13 @@ pub fn surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surface) 
                 working,
             );
         } else if background {
-            // Still, and dimmer than work: a server may run for days.
+            // Dimmer and at half speed, so it reads apart from work.
             activity_icon(
                 &mut p,
                 [content_right.saturating_sub(28), y + 7],
                 t,
-                0,
-                true,
+                (m.wave_phase / 2 + n as u16 * 7) % 48,
+                m.reduced_motion,
                 false,
                 false,
             );

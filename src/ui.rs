@@ -869,7 +869,7 @@ impl Workspace {
             && self.wave_at.elapsed() >= Duration::from_millis(40)
             && self.projects.iter().any(|p| {
                 let a = self.project_activity(p);
-                a.working > 0
+                a.working > 0 || a.background > 0
             })
         {
             self.wave_phase = (self.wave_phase + 1) % 192;
@@ -1046,10 +1046,10 @@ impl Workspace {
     fn working_animation(&self) -> bool {
         !self.reduced_motion
             && self.state.space != Space::Apps
-            && self
-                .projects
-                .iter()
-                .any(|p| self.project_activity(p).working > 0)
+            && self.projects.iter().any(|p| {
+                let a = self.project_activity(p);
+                a.working > 0 || a.background > 0
+            })
     }
     fn project_activity(&self, project: &Config) -> crate::activity::Activity {
         let mut result = if self.activity_at.elapsed() < Duration::from_secs(8) {
