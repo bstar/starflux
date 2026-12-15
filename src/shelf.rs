@@ -883,21 +883,11 @@ fn folder_heading(
         };
         p.fill(r, &t.muted);
     }
-    // On a dark sidebar the folder catches moonlight: a pale, silvery accent
-    // with a brighter rim along its top edge.
-    let dark = starcore::theme::color::Rgb::parse_hex(ground).is_ok_and(|c| c.luminance() < 0.2);
-    let folder = if dark {
-        let moon = Appearance::blend(&t.accent, "#eef4ff", 0.5);
-        Appearance::blend(ground, &moon, 0.75)
-    } else {
-        Appearance::blend(ground, &t.accent, 0.3)
-    };
-    p.rounded(R::new(34, mid - 7, 8, 4), &folder, None, 1);
-    p.rounded(R::new(34, mid - 5, 17, 12), &folder, None, 3);
-    if dark {
-        let rim = Appearance::blend(&folder, "#ffffff", 0.65);
-        p.fill(R::new(36, mid - 5, 13, 1), &rim);
-    }
+    // The folder is line art: a one-pixel outline of its tab and body in a
+    // quiet ink, hollow on the sidebar's own ground.
+    let line = Appearance::blend(ground, &t.fg, 0.55);
+    p.rounded(R::new(34, mid - 7, 8, 4), ground, Some(&line), 1);
+    p.rounded(R::new(34, mid - 5, 17, 12), ground, Some(&line), 3);
     if !collapsed {
         p.fill(
             R::new(GUIDE_X, mid + 9, 1, (y + height).saturating_sub(mid + 9)),
