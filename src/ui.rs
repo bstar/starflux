@@ -5404,10 +5404,31 @@ impl Workspace {
         } else {
             [self.settings.width, self.settings.height]
         };
+        // Direct terminals draw whole cells. Cut the live canvas to those
+        // cells, or the part-cell margin shows the window behind as a dark bar.
+        let cells = (direct && self.native_terminal_cells).then(|| {
+            native_terminal_rect(
+                PixelRect::new(0, 0, content.width, content.height),
+                content,
+                v,
+            )
+            .0
+        });
+        let shown = cells.map_or(content, |r| {
+            let px = |n: u16, size: u32, count: u16| {
+                (u32::from(n) * size / u32::from(count.max(1))) as u16
+            };
+            PixelRect::new(
+                px(r.x, v.width, v.columns),
+                px(r.y, v.height, v.rows),
+                px(r.width, v.width, v.columns).max(1),
+                px(r.height, v.height, v.rows).max(1),
+            )
+        });
         let view = if self.state.space == Space::Apps {
             crate::app_view::view(source_size, content)
         } else {
-            ContentView::new(source_size, content).unwrap()
+            ContentView::new(source_size, shown).unwrap()
         };
         self.view = Some(view);
         let kitty_frame_matches = self.desktop.as_ref().is_some_and(|d| {
@@ -5421,7 +5442,7 @@ impl Workspace {
             || (self.state.space != Space::Apps && (direct || kitty_frame_matches))
         {
             scene.components.push(Component::LiveCanvas {
-                rect: Rect {
+                rect: cells.unwrap_or(Rect {
                     x: (u32::from(content.x) * u32::from(v.columns) / v.width.max(1)) as u16,
                     y: (u32::from(content.y) * u32::from(v.rows) / v.height.max(1)) as u16,
                     width: ((u32::from(content.width) * u32::from(v.columns) / v.width.max(1))
@@ -5430,7 +5451,7 @@ impl Workspace {
                     height: ((u32::from(content.height) * u32::from(v.rows) / v.height.max(1))
                         as u16)
                         .max(1),
-                },
+                }),
                 id: if self.state.space == Space::Apps {
                     "apps"
                 } else {
