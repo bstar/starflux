@@ -21,7 +21,7 @@ pub fn row_height(id: &str) -> u16 {
 /// Where the project list starts in the sidebar. Soft themes set it close
 /// under the "Projects" heading.
 pub fn list_top() -> u16 {
-    if crate::shelf::soft() { 96 } else { 122 }
+    if crate::shelf::soft() { 104 } else { 122 }
 }
 pub fn sidebar_capacity(height: u16, offset: usize, ids: &[&str]) -> usize {
     let mut used = 0u16;

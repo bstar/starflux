@@ -3,6 +3,8 @@ use crate::{appearance::Appearance, project_state::Space};
 use starcore::native_surface::{HitRegion, PixelRect as R, Primitive, Surface};
 
 const TAB_HEIGHT: u16 = 31;
+/// Soft tabs are 32px pills inside a 3px margin.
+const SOFT_TAB_HEIGHT: u16 = 38;
 const TAB_LEAD: u16 = 16;
 const TAB_TAIL: u16 = 8;
 const TAB_TOP_PADDING: u16 = 4;
@@ -158,7 +160,7 @@ impl Layout {
             0
         } else if soft {
             // Pills 15px under the toolbar, as the design spaces them.
-            TAB_HEIGHT + 12
+            SOFT_TAB_HEIGHT + 12
         } else {
             34 + TAB_TOP_PADDING
         };
@@ -545,7 +547,11 @@ impl Pen {
             ),
             text,
             if selected { &t.accent } else { &t.fg },
-            if matches!(text, "−" | "+") { 20 } else { 12 },
+            match text {
+                "−" | "+" if self.soft => 14,
+                "−" | "+" => 20,
+                _ => 12,
+            },
             false,
         );
         self.hit(r, action)
@@ -1059,18 +1065,26 @@ fn square_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surfac
         p.grid(grid, &t.grid);
     }
     p.fill(R::new(w.saturating_sub(1), 0, 1, l.height), &t.border);
-    p.fill(R::new(0, 0, w.saturating_sub(1), 48), &sidebar.background);
-    p.hit(R::new(0, 0, w.saturating_sub(1), 48), "sessions:open");
+    // Soft themes leave the design's air above the brand.
+    let drop = if t.soft { 10 } else { 0 };
+    p.fill(
+        R::new(0, 0, w.saturating_sub(1), 48 + drop),
+        &sidebar.background,
+    );
+    p.hit(
+        R::new(0, 0, w.saturating_sub(1), 48 + drop),
+        "sessions:open",
+    );
     p.text(
-        R::new(w.saturating_sub(26), 26, 18, 16),
+        R::new(w.saturating_sub(26), 26 + drop, 18, 16),
         "▾",
         &t.muted,
         12,
         false,
     );
-    p.mark(16, 10, if t.soft { &t.accent } else { &t.fg });
+    p.mark(16, 10 + drop, if t.soft { &t.accent } else { &t.fg });
     p.text(
-        R::new(34, 4, w.saturating_sub(50), 21),
+        R::new(34, 4 + drop, w.saturating_sub(50), 21),
         if t.soft {
             "STAR/FLUX"
         } else {
@@ -1087,32 +1101,32 @@ fn square_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surfac
         true,
     );
     p.text(
-        R::new(16, 26, w.saturating_sub(48), 16),
+        R::new(16, 26 + drop, w.saturating_sub(48), 16),
         "Sessions",
         &t.muted,
         if t.soft { 9 } else { 10 },
         false,
     );
     p.text(
-        R::new(w / 2, 26, (w / 2).saturating_sub(24), 16),
+        R::new(w / 2, 26 + drop, (w / 2).saturating_sub(24), 16),
         "Inbox",
         &t.muted,
         if t.soft { 9 } else { 10 },
         false,
     );
     p.hit(
-        R::new(w / 2, 24, (w / 2).saturating_sub(8), 22),
+        R::new(w / 2, 24 + drop, (w / 2).saturating_sub(8), 22),
         "attention:inbox",
     );
     p.text(
-        R::new(16, 63, w.saturating_sub(60), 22),
+        R::new(16, 63 + drop, w.saturating_sub(60), 22),
         "Projects",
         &t.fg,
         if t.soft { 10 } else { 11 },
         t.soft,
     );
     p.text(
-        R::new(content_right.saturating_sub(28), 63, 28, 22),
+        R::new(content_right.saturating_sub(28), 63 + drop, 28, 22),
         m.project_total.to_string(),
         &t.muted,
         if t.soft { 10 } else { 11 },
@@ -1876,9 +1890,14 @@ fn body_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surface)
             p.tab(
                 R::new(
                     x,
-                    l.tabs.y + l.tabs.height.saturating_sub(TAB_HEIGHT),
+                    l.tabs.y
+                        + l.tabs.height.saturating_sub(if p.soft {
+                            SOFT_TAB_HEIGHT
+                        } else {
+                            TAB_HEIGHT
+                        }),
                     width,
-                    TAB_HEIGHT.min(l.tabs.height),
+                    if p.soft { SOFT_TAB_HEIGHT } else { TAB_HEIGHT }.min(l.tabs.height),
                 ),
                 label,
                 format!("terminal:{id}"),
