@@ -41,14 +41,40 @@ fn header_height(soft: bool) -> u16 {
 fn bar_height(soft: bool) -> u16 {
     if soft { 50 } else { 37 }
 }
+/// Soft themes on a light ground set their text a weight heavier: dark
+/// letters on a light page read thinner than the same letters reversed.
+fn heavy(t: &Appearance) -> bool {
+    t.soft
+        && starcore::theme::color::Rgb::parse_hex(&t.bg).is_ok_and(|bg| {
+            let white = starcore::theme::color::Rgb::new(255, 255, 255);
+            let black = starcore::theme::color::Rgb::new(0, 0, 0);
+            bg.contrast(black) > bg.contrast(white)
+        })
+}
+/// The face plain and bold text take: Medium and Bold where `heavy`,
+/// otherwise the node's own Regular and SemiBold.
+fn base_face(bold: bool, heavy: bool) -> TextFace {
+    match (heavy, bold) {
+        (false, _) => TextFace::default(),
+        (true, false) => TextFace::weight(TextFace::MEDIUM),
+        (true, true) => TextFace::weight(TextFace::BOLD),
+    }
+}
+/// The width of soft text as [`Pen::text`] draws it.
+fn sans_width(text: &str, size: u16, bold: bool, heavy: bool) -> f32 {
+    starcore::terminal_graphics::text::ui_sans_face_width(
+        text,
+        f32::from(size + SOFT_TEXT_STEP),
+        base_face(bold, heavy),
+        bold,
+    )
+}
 /// A soft pill button sized to its label, as the design draws them.
-fn pill_width(label: &str) -> u16 {
+fn pill_width(label: &str, t: &Appearance) -> u16 {
     if matches!(label, "−" | "+") {
         return 42;
     }
-    starcore::terminal_graphics::text::ui_sans_width(label, f32::from(12 + SOFT_TEXT_STEP), false)
-        .ceil() as u16
-        + 34
+    sans_width(label, 12, false, heavy(t)).ceil() as u16 + 34
 }
 fn terminal_inset(bounds: R) -> R {
     let x = TERMINAL_PADDING.min(bounds.width.saturating_sub(1) / 2);
@@ -361,16 +387,20 @@ struct Pen {
     surface: Surface,
     /// The theme asks for rounded shapes and sans-serif labels.
     soft: bool,
+    /// Soft text on a light ground, set a weight heavier.
+    heavy: bool,
 }
 impl Pen {
     fn new(w: u16, h: u16, bg: &str) -> Self {
         Self {
             surface: Surface::new(w, h, bg.into()).with_physical_text(),
             soft: false,
+            heavy: false,
         }
     }
     fn themed(mut self, t: &Appearance) -> Self {
         self.soft = t.soft;
+        self.heavy = heavy(t);
         self.surface.ui_sans = t.soft;
         self
     }
@@ -492,7 +522,10 @@ impl Pen {
                 },
                 bold,
                 mono: !self.soft,
-            })
+            });
+            if self.soft && self.heavy {
+                self.surface.face(base_face(bold, true));
+            }
         }
     }
     /// Text set in a [`TextFace`] where the UI sans draws it; the mono
@@ -507,6 +540,12 @@ impl Pen {
             face.resolved_weight(false) >= TextFace::SEMIBOLD,
         );
         if self.soft && self.surface.nodes.len() > node {
+            // A heavy pen sets every face a step heavier, up to Bold.
+            let face = if self.heavy {
+                face.with_weight((face.resolved_weight(false) + 100).min(TextFace::BOLD))
+            } else {
+                face
+            };
             self.surface.face(face);
         }
     }
@@ -889,23 +928,11 @@ fn folder_heading(
         None
     };
     let pill_width = pill.as_ref().map_or(22, |(text, _)| {
-        starcore::terminal_graphics::text::ui_sans_width(
-            text,
-            f32::from(SOFT_DETAIL - 1 + SOFT_TEXT_STEP),
-            false,
-        )
-        .ceil() as u16
-            + 14
+        sans_width(text, SOFT_DETAIL - 1, false, p.heavy).ceil() as u16 + 14
     });
     let title = R::new(60, mid - 9, right.saturating_sub(60 + pill_width + 8), 18);
     p.text(title, label, &t.fg, SOFT_NAME, true);
-    let x = starcore::terminal_graphics::text::ui_sans_width(
-        label,
-        f32::from(SOFT_NAME + SOFT_TEXT_STEP),
-        true,
-    )
-    .ceil() as u16
-        + 7;
+    let x = sans_width(label, SOFT_NAME, true, p.heavy).ceil() as u16 + 7;
     if x < title.width {
         p.faced_text(
             R::new(title.x + x, title.y, title.width - x, title.height),
@@ -1197,6 +1224,7 @@ fn square_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surfac
     let mut p = Pen {
         surface: chrome,
         soft: t.soft,
+        heavy: heavy(t),
     };
     let w = l.sidebar.width;
     // Leave a stable gutter around the scrollbar, outside row decorations.
@@ -1520,14 +1548,7 @@ fn square_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surfac
             for (i, c) in project.name.char_indices() {
                 // Sans labels advance by the font's own widths.
                 let (offset, advance) = if p.soft {
-                    let width = |s: &str| {
-                        starcore::terminal_graphics::text::ui_sans_width(
-                            s,
-                            f32::from(size + SOFT_TEXT_STEP),
-                            bold,
-                        )
-                        .ceil() as u16
-                    };
+                    let width = |s: &str| sans_width(s, size, bold, p.heavy).ceil() as u16;
                     (
                         width(&project.name[..i]),
                         width(c.encode_utf8(&mut [0; 4])) + 2,
@@ -1699,6 +1720,7 @@ fn square_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surfac
     let mut fg = Pen {
         surface: foreground,
         soft: t.soft,
+        heavy: heavy(t),
     };
     if m.git_open {
         draw_git(&mut fg, l, t, m);
@@ -1726,7 +1748,7 @@ fn body_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surface)
     p.fill(R::new(0, 0, l.width, head), bar);
     p.fill(R::new(0, head - 1, l.width, 1), &t.border);
     let theme_w = if t.soft {
-        pill_width(m.theme)
+        pill_width(m.theme, t)
     } else if l.width > 850 {
         150
     } else {
@@ -1734,7 +1756,7 @@ fn body_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surface)
     };
     let refresh_w = if l.width > 720 {
         if t.soft {
-            pill_width("Refresh") + 8
+            pill_width("Refresh", t) + 8
         } else {
             104
         }
@@ -1791,12 +1813,12 @@ fn body_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surface)
     if m.app_view && l.width > 600 {
         let audio_x = if t.soft {
             l.width
-                .saturating_sub(theme_w + edge + refresh_w + 8 + pill_width(m.audio_label))
+                .saturating_sub(theme_w + edge + refresh_w + 8 + pill_width(m.audio_label, t))
         } else {
             l.width.saturating_sub(theme_w + 144)
         };
         let audio_w = if t.soft {
-            pill_width(m.audio_label)
+            pill_width(m.audio_label, t)
         } else {
             122
         };
@@ -2249,7 +2271,7 @@ fn soft_toolbar(p: &mut Pen, l: Layout, t: &Appearance, m: &Model<'_>) {
         buttons.push(("App Space", "view:apps"));
     }
     for (label, action) in buttons {
-        let w = pill_width(label);
+        let w = pill_width(label, t);
         if right < l.frame.x + w + 200 {
             break;
         }
@@ -2263,14 +2285,7 @@ fn git_chips(p: &mut Pen, l: Layout, t: &Appearance, summary: &str, ink: &str) {
     let right = l.width.saturating_sub(20);
     for (i, part) in summary.split(" · ").enumerate() {
         let lead = if i == 0 { 16 } else { 9 };
-        let w = lead
-            + starcore::terminal_graphics::text::ui_sans_width(
-                part,
-                f32::from(11 + SOFT_TEXT_STEP),
-                false,
-            )
-            .ceil() as u16
-            + 10;
+        let w = lead + sans_width(part, 11, false, p.heavy).ceil() as u16 + 10;
         if x + w > right {
             break;
         }
@@ -3561,6 +3576,7 @@ mod tests {
             let mut p = Pen {
                 surface: Surface::new(40, 40, "#ffffff".into()),
                 soft: true,
+                heavy: false,
             };
             spinner(&mut p, [10, 10], "#000000", "#ffffff", turn);
             p.surface
