@@ -19,13 +19,13 @@ pub fn set_soft(soft: bool) {
 pub fn soft() -> bool {
     SOFT.load(std::sync::atomic::Ordering::Relaxed)
 }
-/// The card a soft terminal canvas sits in. Its bottom runs under the footer.
+/// The card a soft terminal canvas sits in.
 fn terminal_card(canvas: R) -> R {
     R::new(
         canvas.x.saturating_sub(CARD_PADDING),
         canvas.y.saturating_sub(CARD_PADDING),
         canvas.width + 2 * CARD_PADDING,
-        canvas.height + CARD_PADDING + 24,
+        canvas.height + 2 * CARD_PADDING,
     )
 }
 fn terminal_inset(bounds: R) -> R {
@@ -152,7 +152,8 @@ impl Layout {
                 canvas.x + CARD_MARGIN + CARD_PADDING,
                 canvas.y + 6 + CARD_PADDING,
                 canvas.width - 2 * (CARD_MARGIN + CARD_PADDING),
-                canvas.height - CARD_PADDING - 10,
+                // A gap above the tabs and one above the footer.
+                canvas.height - 2 * CARD_PADDING - 6 - CARD_MARGIN / 2,
             );
         } else {
             canvas = terminal_inset(canvas);
@@ -376,6 +377,43 @@ impl Pen {
             );
         } else {
             self.fill(r, c);
+        }
+    }
+    /// A framed box: square with a border, or rounded when soft.
+    fn boxed(&mut self, r: R, fill: &str, edge: &str) {
+        if self.soft {
+            let radius = if r.height > 80 {
+                14
+            } else {
+                10.min(r.height / 2)
+            };
+            self.rounded(r, fill, Some(edge), radius);
+        } else {
+            self.fill(r, fill);
+            self.border(r, edge);
+        }
+    }
+    /// A plain filled area, rounded when soft.
+    fn pad(&mut self, r: R, fill: &str) {
+        if self.soft {
+            self.rounded(r, fill, None, 8);
+        } else {
+            self.fill(r, fill);
+        }
+    }
+    /// A hard drop shadow; soft themes go without.
+    fn shadow(&mut self, r: R, c: &str) {
+        if !self.soft {
+            self.fill(r, c);
+        }
+    }
+    /// A selected row: filled with an accent bar, or a rounded pad when soft.
+    fn marked(&mut self, row: R, fill: &str, bar: R, accent: &str) {
+        if self.soft {
+            self.rounded(row, fill, None, 8);
+        } else {
+            self.fill(row, fill);
+            self.fill(bar, accent);
         }
     }
     fn clip(&self, r: R) -> Option<R> {
@@ -1836,9 +1874,8 @@ fn draw_git(p: &mut Pen, l: Layout, t: &Appearance, m: &Model<'_>) {
     let h = 680.min(l.height.saturating_sub(24));
     let r = R::new((l.width - w) / 2, (l.height - h) / 2, w, h);
     p.hit(R::new(0, 0, l.width, l.height), "git:close");
-    p.fill(R::new(r.x + 4, r.y + 5, w, h), &t.bg);
-    p.fill(r, &t.panel);
-    p.border(r, &t.border);
+    p.shadow(R::new(r.x + 4, r.y + 5, w, h), &t.bg);
+    p.boxed(r, &t.panel, &t.border);
     p.hit(r, "git:panel");
     let mut body = Pen::new(w, h, "transparent").themed(t);
     body.text(
@@ -2072,9 +2109,8 @@ fn draw_context_menu(p: &mut Pen, l: Layout, t: &Appearance, m: &ContextMenu) {
     let r = m.bounds(l.width, l.height);
     // Capture the full viewport so dismissal never clicks through into a session.
     p.hit(R::new(0, 0, l.width, l.height), "menu:dismiss");
-    p.fill(R::new(r.x + 4, r.y + 5, r.width, r.height), &t.bg);
-    p.fill(r, &t.panel);
-    p.border(r, &t.border);
+    p.shadow(R::new(r.x + 4, r.y + 5, r.width, r.height), &t.bg);
+    p.boxed(r, &t.panel, &t.border);
     p.hit(r, "menu:panel");
     p.text(
         R::new(r.x + 16, r.y + 12, r.width.saturating_sub(32), 18),
@@ -2109,8 +2145,12 @@ fn draw_context_menu(p: &mut Pen, l: Layout, t: &Appearance, m: &ContextMenu) {
         }
         let row = R::new(r.x + 6, y, r.width.saturating_sub(12), 32);
         if m.selected == Some(i) {
-            p.fill(row, &t.selection);
-            p.fill(R::new(row.x, row.y + 6, 2, 20), &t.accent);
+            p.marked(
+                row,
+                &t.selection,
+                R::new(row.x, row.y + 6, 2, 20),
+                &t.accent,
+            );
         }
         let hint_width = (item.hint.chars().count() as u16 * 7 + 12)
             .max(44)
@@ -2159,8 +2199,7 @@ fn draw_application_picker(
     let w = 940.min(l.width.saturating_sub(24));
     let h = 600.min(l.height.saturating_sub(20));
     let r = R::new((l.width - w) / 2, (l.height - h) / 2, w, h);
-    p.fill(r, &t.bg);
-    p.border(r, &t.accent);
+    p.boxed(r, &t.bg, if p.soft { &t.border } else { &t.accent });
     p.text(
         R::new(r.x + 20, r.y + 14, w.saturating_sub(70), 30),
         "Launch application",
@@ -2182,8 +2221,11 @@ fn draw_application_picker(
         w.saturating_sub(40)
     };
     let search = R::new(r.x + 20, r.y + 62, left, 34);
-    p.fill(search, &t.panel);
-    p.border(search, if apps.focused { &t.accent } else { &t.border });
+    p.boxed(
+        search,
+        &t.panel,
+        if apps.focused { &t.accent } else { &t.border },
+    );
     let text = if apps.focused {
         format!(
             "{}|{}",
@@ -2222,8 +2264,12 @@ fn draw_application_picker(
         }
         let rect = R::new(search.x, y, left, 40);
         if *index == apps.selected {
-            p.fill(rect, &t.selection);
-            p.fill(R::new(rect.x, rect.y + 5, 2, 30), &t.accent);
+            p.marked(
+                rect,
+                &t.selection,
+                R::new(rect.x, rect.y + 5, 2, 30),
+                &t.accent,
+            );
         }
         p.text(
             R::new(rect.x + 10, rect.y + 3, left.saturating_sub(20), 21),
@@ -2279,9 +2325,9 @@ fn draw_application_picker(
                 false,
             );
             let field = R::new(x, y + 25, width, 34);
-            p.fill(field, &t.panel);
-            p.border(
+            p.boxed(
                 field,
+                &t.panel,
                 if !apps.focused && i == m.selected {
                     &t.accent
                 } else {
@@ -2376,8 +2422,7 @@ fn draw_modal(p: &mut Pen, l: Layout, t: &Appearance, m: &Modal<'_>) {
     let w = 640.min(l.width.saturating_sub(24));
     let h = (135 + m.fields.len() as u16 * 68).min(l.height.saturating_sub(20));
     let r = R::new((l.width - w) / 2, (l.height - h) / 2, w, h);
-    p.fill(r, &t.bg);
-    p.border(r, &t.accent);
+    p.boxed(r, &t.bg, if p.soft { &t.border } else { &t.accent });
     p.text(
         R::new(r.x + 20, r.y + 14, w.saturating_sub(70), 31),
         m.title,
@@ -2414,9 +2459,9 @@ fn draw_modal(p: &mut Pen, l: Layout, t: &Appearance, m: &Modal<'_>) {
             false,
         );
         let field = R::new(r.x + 20, y + 23, w.saturating_sub(40), 34);
-        p.fill(field, &t.panel);
-        p.border(
+        p.boxed(
             field,
+            &t.panel,
             if i == m.selected {
                 &t.accent
             } else {
@@ -2478,8 +2523,7 @@ fn draw_sessions(p: &mut Pen, l: Layout, t: &Appearance, m: &SessionPicker) {
     let w = 760.min(l.width.saturating_sub(24));
     let h = 650.min(l.height.saturating_sub(24));
     let r = R::new((l.width - w) / 2, (l.height - h) / 2, w, h);
-    p.fill(r, &t.bg);
-    p.border(r, &t.accent);
+    p.boxed(r, &t.bg, if p.soft { &t.border } else { &t.accent });
     if w < 500 || h < 300 {
         draw_compact_sessions(p, l, t, m);
         return;
@@ -2515,7 +2559,7 @@ fn draw_sessions(p: &mut Pen, l: Layout, t: &Appearance, m: &SessionPicker) {
             false,
         );
     }
-    p.fill(
+    p.pad(
         R::new(r.x + 20, r.y + 58, w.saturating_sub(40), 34),
         &t.panel,
     );
@@ -2538,8 +2582,12 @@ fn draw_sessions(p: &mut Pen, l: Layout, t: &Appearance, m: &SessionPicker) {
         let y = r.y + 106 + (position - m.offset) as u16 * 52;
         let row = R::new(r.x + 20, y, w.saturating_sub(40), 48);
         if position == m.selected {
-            p.fill(row, &t.panel);
-            p.fill(R::new(row.x, row.y, 2, row.height), &t.accent);
+            p.marked(
+                row,
+                &t.panel,
+                R::new(row.x, row.y, 2, row.height),
+                &t.accent,
+            );
         }
         p.hit(row, format!("sessions:row:{index}"));
         p.text(
@@ -2723,8 +2771,7 @@ fn draw_compact_sessions(p: &mut Pen, l: Layout, t: &Appearance, m: &SessionPick
     let w = 760.min(l.width.saturating_sub(16));
     let h = 650.min(l.height.saturating_sub(16));
     let r = R::new((l.width - w) / 2, (l.height - h) / 2, w, h);
-    p.fill(r, &t.bg);
-    p.border(r, &t.accent);
+    p.boxed(r, &t.bg, if p.soft { &t.border } else { &t.accent });
     p.text(
         R::new(r.x + 10, r.y + 6, w.saturating_sub(50), 25),
         if m.external {
@@ -3504,9 +3551,8 @@ mod tests {
             assert_eq!(card.x, l.sidebar.width + CARD_MARGIN);
             assert_eq!(card.x + card.width + CARD_MARGIN, width);
             assert!(card.y > l.tabs.y + l.tabs.height);
-            // The bottom corners run under the footer, which squares them off.
-            assert!(card.y + card.height > l.footer.y);
-            assert!(card.y + card.height <= l.footer.y + l.footer.height);
+            // All four corners show: the card stops short of the footer.
+            assert_eq!(card.y + card.height + CARD_MARGIN / 2, l.footer.y);
         }
         // Too narrow for a card: keep the plain inset.
         let compact = Layout::styled(460, 420, Space::Terminals, true);
