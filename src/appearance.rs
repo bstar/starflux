@@ -302,6 +302,13 @@ impl Appearance {
     pub fn activity_color(&self, base: &str, strength: f64) -> String {
         self.activity_tint(base, &self.accent, strength)
     }
+    /// `a` moved `amount` of the way toward `b`.
+    pub fn blend(a: &str, b: &str, amount: f64) -> String {
+        match (Rgb::parse_hex(a), Rgb::parse_hex(b)) {
+            (Ok(a), Ok(b)) => mix(a, b, amount.clamp(0., 1.)).to_hex(),
+            _ => b.to_owned(),
+        }
+    }
     pub fn attention_color(&self, base: &str, strength: f64) -> String {
         self.activity_tint(base, &self.warning, strength)
     }

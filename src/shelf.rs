@@ -11,6 +11,9 @@ const TERMINAL_PADDING: u16 = 6;
 const CARD_MARGIN: u16 = 18;
 const CARD_PADDING: u16 = 12;
 const SOFT_TEXT_STEP: u16 = 1;
+/// Sidebar names and their detail lines in soft themes, before the step.
+const SOFT_NAME: u16 = 10;
+const SOFT_DETAIL: u16 = 9;
 static SOFT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// Lay out later windows for a soft theme or a square one.
 pub fn set_soft(soft: bool) {
@@ -458,7 +461,7 @@ impl Pen {
                 rect: r,
                 text,
                 color: c.into(),
-                // Inter reads small beside the mono face at the same size.
+                // The UI sans reads small beside the mono face at the same size.
                 size: if self.soft {
                     size + SOFT_TEXT_STEP
                 } else {
@@ -821,6 +824,43 @@ pub fn frame_title(agent_name: &str, agent_state: &str, host: &str) -> String {
 pub fn project_rows(height: u16) -> usize {
     usize::from(height.saturating_sub(198) / 34).max(1)
 }
+/// A 12 px ring with a 2 px stroke and one open quarter that turns, the
+/// soft themes' activity spinner. `turn` is the rotation, 0 to 1. Edge
+/// pixels take part coverage over `ground`, so the ring stays round.
+fn spinner(p: &mut Pen, at: [u16; 2], ink: &str, ground: &str, turn: f64) {
+    const SIZE: u16 = 12;
+    const SAMPLES: u16 = 4;
+    let (outer, inner) = (6., 4.);
+    let gap = turn * std::f64::consts::TAU;
+    for py in 0..SIZE {
+        for px in 0..SIZE {
+            let mut hits = 0;
+            for sy in 0..SAMPLES {
+                for sx in 0..SAMPLES {
+                    let x = f64::from(px) + (f64::from(sx) + 0.5) / f64::from(SAMPLES) - 6.;
+                    let y = f64::from(py) + (f64::from(sy) + 0.5) / f64::from(SAMPLES) - 6.;
+                    let r = x.hypot(y);
+                    if r > outer || r < inner {
+                        continue;
+                    }
+                    // The open quarter sits right of centre before turning.
+                    let a = (y.atan2(x) - gap).rem_euclid(std::f64::consts::TAU);
+                    if a < std::f64::consts::FRAC_PI_4 || a > 7. * std::f64::consts::FRAC_PI_4 {
+                        continue;
+                    }
+                    hits += 1;
+                }
+            }
+            if hits > 0 {
+                let coverage = f64::from(hits) / f64::from(SAMPLES * SAMPLES);
+                p.fill(
+                    R::new(at[0] + px, at[1] + py, 1, 1),
+                    &Appearance::blend(ground, ink, coverage),
+                );
+            }
+        }
+    }
+}
 fn activity_icon(
     p: &mut Pen,
     position: [u16; 2],
@@ -944,7 +984,7 @@ pub fn surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surface) 
         },
         &t.fg,
         if t.soft {
-            13
+            12
         } else if w >= 188 {
             11
         } else {
@@ -956,14 +996,14 @@ pub fn surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surface) 
         R::new(16, 26, w.saturating_sub(48), 16),
         "Sessions",
         &t.muted,
-        10,
+        if t.soft { 9 } else { 10 },
         false,
     );
     p.text(
         R::new(w / 2, 26, (w / 2).saturating_sub(24), 16),
         "Inbox",
         &t.muted,
-        10,
+        if t.soft { 9 } else { 10 },
         false,
     );
     p.hit(
@@ -974,14 +1014,14 @@ pub fn surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surface) 
         R::new(16, 63, w.saturating_sub(60), 22),
         "Projects",
         &t.fg,
-        11,
+        if t.soft { 10 } else { 11 },
         t.soft,
     );
     p.text(
         R::new(content_right.saturating_sub(28), 63, 28, 22),
         m.project_total.to_string(),
         &t.muted,
-        11,
+        if t.soft { 10 } else { 11 },
         false,
     );
     let rows = crate::categories::sidebar_capacity(
@@ -1060,10 +1100,10 @@ pub fn surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surface) 
             match name.rsplit_once(" (").filter(|_| p.soft) {
                 // Soft headers set the name in bold and its count muted.
                 Some((label, count)) => {
-                    p.text(title, label, ink, 12, true);
+                    p.text(title, label, ink, SOFT_NAME, true);
                     let x = starcore::terminal_graphics::text::ui_sans_width(
                         label,
-                        f32::from(12 + SOFT_TEXT_STEP),
+                        f32::from(SOFT_NAME + SOFT_TEXT_STEP),
                         true,
                     )
                     .ceil() as u16
@@ -1073,7 +1113,7 @@ pub fn surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surface) 
                             R::new(title.x + x, title.y, title.width - x, title.height),
                             count.replacen(')', "", 1),
                             &t.muted,
-                            12,
+                            SOFT_NAME,
                             false,
                         );
                     }
@@ -1094,7 +1134,7 @@ pub fn surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surface) 
                     project.host
                 },
                 if drop_target { &t.accent } else { &t.muted },
-                9,
+                if p.soft { SOFT_DETAIL } else { 9 },
                 false,
             );
             p.hit(
@@ -1166,6 +1206,25 @@ pub fn surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surface) 
                 16,
                 true,
             );
+        } else if p.soft && (working || background) {
+            // The design's spinner: accent while working; muted, dimmer and
+            // at half speed in the background. 24 ticks of 40 ms a turn.
+            let ground = if selected {
+                &sidebar.selection
+            } else {
+                &sidebar.background
+            };
+            let (ink, ticks) = if working {
+                (t.accent.clone(), 24.)
+            } else {
+                (Appearance::blend(ground, &t.muted, 0.8), 48.)
+            };
+            let turn = if m.reduced_motion {
+                0.
+            } else {
+                f64::from(m.wave_phase) / ticks
+            };
+            spinner(&mut p, [icon_x + 3, top + 10], &ink, ground, turn);
         } else if working {
             activity_icon(
                 &mut p,
@@ -1202,14 +1261,16 @@ pub fn surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surface) 
             // Fixed mono positions keep names still as the activity wave passes.
             // A broad crest travels back and forth across the actual name;
             // short names no longer spend most of a cycle outside the wave.
-            let bold = selected || working;
+            // Soft themes set every name in the semibold face.
+            let bold = selected || working || p.soft;
+            let size = if p.soft { SOFT_NAME } else { 12 };
             for (i, c) in project.name.char_indices() {
                 // Sans labels advance by the font's own widths.
                 let (offset, advance) = if p.soft {
                     let width = |s: &str| {
                         starcore::terminal_graphics::text::ui_sans_width(
                             s,
-                            f32::from(12 + SOFT_TEXT_STEP),
+                            f32::from(size + SOFT_TEXT_STEP),
                             bold,
                         )
                         .ceil() as u16
@@ -1239,7 +1300,7 @@ pub fn surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surface) 
                     ),
                     c.to_string(),
                     &color,
-                    12,
+                    size,
                     bold,
                 );
             }
@@ -1257,8 +1318,8 @@ pub fn surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surface) 
                 label,
                 project.name,
                 &t.activity_color(base, strength),
-                12,
-                selected || working,
+                if p.soft { SOFT_NAME } else { 12 },
+                selected || working || p.soft,
             );
         }
         let (detail, tone) = project_detail(project);
@@ -1270,7 +1331,7 @@ pub fn surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surface) 
                 Tone::Accent => &t.accent,
                 Tone::Muted => &t.muted,
             },
-            if p.soft { 10 } else { 9 },
+            if p.soft { SOFT_DETAIL } else { 9 },
             false,
         );
         // The entire row is the selection target, including its padding and
@@ -3135,6 +3196,32 @@ mod tests {
         for (w, h) in [(1, 1), (80, 40), (160, 120), (319, 239)] {
             minimum_surface(w, h, &theme).validate().unwrap();
         }
+    }
+    #[test]
+    fn the_spinner_is_a_ring_with_an_open_quarter_that_turns() {
+        let pen = |turn| {
+            let mut p = Pen {
+                surface: Surface::new(40, 40, "#ffffff".into()),
+                soft: true,
+            };
+            spinner(&mut p, [10, 10], "#000000", "#ffffff", turn);
+            p.surface
+                .nodes
+                .iter()
+                .filter_map(|n| match n {
+                    Primitive::Fill { rect, .. } => Some((rect.x - 10, rect.y - 10)),
+                    _ => None,
+                })
+                .collect::<std::collections::HashSet<_>>()
+        };
+        let still = pen(0.);
+        // Nothing at the centre; the ring's left and top are drawn.
+        assert!(!still.contains(&(6, 6)) && !still.contains(&(5, 5)));
+        assert!(still.contains(&(0, 6)) && still.contains(&(6, 0)));
+        // The open quarter is on the right, and a quarter turn moves it down.
+        assert!(!still.contains(&(11, 6)));
+        let turned = pen(0.25);
+        assert!(turned.contains(&(11, 6)) && !turned.contains(&(6, 11)));
     }
     #[test]
     fn soft_themes_round_buttons_and_set_labels_in_sans() {
