@@ -1253,7 +1253,7 @@ fn square_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surfac
         false,
     );
     p.mark(16, 10 + drop, if t.soft { &t.accent } else { &t.fg });
-    // The wordmark is set Bold, its slash raised to sit with the capitals.
+    // The wordmark is SemiBold, its slash raised to sit with the capitals.
     p.faced_text(
         R::new(34, 4 + drop, w.saturating_sub(50), 21),
         if t.soft {
@@ -1269,7 +1269,7 @@ fn square_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surfac
         } else {
             9
         },
-        TextFace::weight(TextFace::BOLD).with_caps(),
+        TextFace::weight(TextFace::SEMIBOLD).with_caps(),
     );
     // Small muted labels are set Medium so they hold up beside the names.
     p.faced_text(
