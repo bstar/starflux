@@ -933,7 +933,80 @@ fn move_surface(surface: &mut Surface, x: u16, width: u16) {
         hit.rect.x += x;
     }
 }
+/// The window's outer corners in soft themes, as STAR/MESSAGES rounds its
+/// frame: the curve shows the host terminal's own background.
+const WINDOW_RADIUS: u16 = 22;
 pub fn surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surface) {
+    let (mut chrome, foreground) = square_surfaces(l, t, m);
+    if t.soft {
+        round_window(&mut chrome, &t.term_bg, WINDOW_RADIUS);
+    }
+    (chrome, foreground)
+}
+/// The colour a surface's fills leave at a pixel, ignoring their radii.
+fn fill_color_at(surface: &Surface, x: u16, y: u16) -> String {
+    surface
+        .nodes
+        .iter()
+        .rev()
+        .find_map(|n| match n {
+            Primitive::Fill { rect, color, .. }
+                if x >= rect.x
+                    && y >= rect.y
+                    && x < rect.x + rect.width
+                    && y < rect.y + rect.height =>
+            {
+                Some(color.clone())
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|| surface.background.clone())
+}
+/// Cut the surface's four corners to a curve of `radius` over `outside`,
+/// blending the edge pixels so the curve stays smooth.
+fn round_window(surface: &mut Surface, outside: &str, radius: u16) {
+    let (w, h) = (surface.width, surface.height);
+    if radius == 0 || w < 2 * radius || h < 2 * radius {
+        return;
+    }
+    const SAMPLES: u16 = 4;
+    let r = f64::from(radius);
+    let mut caps = Vec::new();
+    for (cx, cy, left, top) in [
+        (0, 0, true, true),
+        (w - radius, 0, false, true),
+        (w - radius, h - radius, false, false),
+        (0, h - radius, true, false),
+    ] {
+        for dy in 0..radius {
+            for dx in 0..radius {
+                let mut outer = 0;
+                for sy in 0..SAMPLES {
+                    for sx in 0..SAMPLES {
+                        let fx = f64::from(dx) + (f64::from(sx) + 0.5) / f64::from(SAMPLES);
+                        let fy = f64::from(dy) + (f64::from(sy) + 0.5) / f64::from(SAMPLES);
+                        // Distance from the curve's centre, inside the corner.
+                        let ax = if left { r - fx } else { fx };
+                        let ay = if top { r - fy } else { fy };
+                        if ax.hypot(ay) > r {
+                            outer += 1;
+                        }
+                    }
+                }
+                if outer > 0 {
+                    let (x, y) = (cx + dx, cy + dy);
+                    let under = fill_color_at(surface, x, y);
+                    let amount = f64::from(outer) / f64::from(SAMPLES * SAMPLES);
+                    caps.push((x, y, Appearance::blend(&under, outside, amount)));
+                }
+            }
+        }
+    }
+    for (x, y, color) in caps {
+        surface.fill(R::new(x, y, 1, 1), &color, 0);
+    }
+}
+fn square_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surface) {
     if l.sidebar.width == 0 {
         return compact_surfaces(l, t, m);
     }
@@ -3196,6 +3269,18 @@ mod tests {
         for (w, h) in [(1, 1), (80, 40), (160, 120), (319, 239)] {
             minimum_surface(w, h, &theme).validate().unwrap();
         }
+    }
+    #[test]
+    fn soft_windows_round_their_outer_corners_onto_the_terminal_background() {
+        let mut surface = Surface::new(100, 80, "#ffffff".into());
+        surface.fill(R::new(0, 0, 100, 80), "#f0f4f9", 0);
+        round_window(&mut surface, "#011627", 22);
+        // The very corner is the terminal's; the middle and edges stay.
+        assert_eq!(fill_color_at(&surface, 0, 0), "#011627");
+        assert_eq!(fill_color_at(&surface, 99, 79), "#011627");
+        assert_eq!(fill_color_at(&surface, 50, 0), "#f0f4f9");
+        assert_eq!(fill_color_at(&surface, 0, 40), "#f0f4f9");
+        assert_eq!(fill_color_at(&surface, 11, 11), "#f0f4f9");
     }
     #[test]
     fn the_spinner_is_a_ring_with_an_open_quarter_that_turns() {
