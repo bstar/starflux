@@ -92,7 +92,9 @@ is saved.
 STAR/FLUX's own softer themes: Paper and Linen are light throughout, Harbor puts
 a navy terminal inside light chrome, and Dusk is a navy dark. Their files are in
 `themes/`; a theme's `[flux]` table can give the terminal its own background,
-text and sixteen colours.
+text and sixteen colours, and `shape = "soft"` draws pill buttons and tabs,
+rounded selections and sans-serif labels in place of square outlines and the
+monospace face. Terminals keep their own font.
 
 ## Several windows on one workspace
 

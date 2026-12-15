@@ -295,11 +295,50 @@ pub struct Model<'a> {
 }
 struct Pen {
     surface: Surface,
+    /// The theme asks for rounded shapes and sans-serif labels.
+    soft: bool,
 }
 impl Pen {
     fn new(w: u16, h: u16, bg: &str) -> Self {
         Self {
             surface: Surface::new(w, h, bg.into()).with_physical_text(),
+            soft: false,
+        }
+    }
+    fn themed(mut self, t: &Appearance) -> Self {
+        self.soft = t.soft;
+        self.surface.ui_sans = t.soft;
+        self
+    }
+    /// A rounded box with an optional one-pixel edge. The renderer strokes
+    /// borders two pixels wide, so the edge is an outer fill instead.
+    fn rounded(&mut self, r: R, fill: &str, edge: Option<&str>, radius: u16) {
+        let Some(r) = self.clip(r) else {
+            return;
+        };
+        match edge {
+            Some(edge) if r.width > 2 && r.height > 2 => {
+                self.surface.fill(r, edge, radius);
+                self.surface.fill(
+                    R::new(r.x + 1, r.y + 1, r.width - 2, r.height - 2),
+                    fill,
+                    radius.saturating_sub(1),
+                );
+            }
+            _ => self.surface.fill(r, fill, radius),
+        }
+    }
+    /// A row highlight: full width and square, or an inset rounded pad.
+    fn highlight(&mut self, r: R, c: &str) {
+        if self.soft {
+            self.rounded(
+                R::new(r.x + 8, r.y, r.width.saturating_sub(8), r.height),
+                c,
+                None,
+                8,
+            );
+        } else {
+            self.fill(r, c);
         }
     }
     fn clip(&self, r: R) -> Option<R> {
@@ -346,7 +385,7 @@ impl Pen {
                 color: c.into(),
                 size,
                 bold,
-                mono: true,
+                mono: !self.soft,
             })
         }
     }
@@ -382,8 +421,17 @@ impl Pen {
         t: &Appearance,
         selected: bool,
     ) {
-        self.fill(r, if selected { &t.selection } else { &t.panel });
-        self.border(r, if selected { &t.accent } else { &t.border });
+        if self.soft {
+            self.rounded(
+                r,
+                if selected { &t.selection } else { &t.raised },
+                Some(if selected { &t.accent } else { &t.border }),
+                r.height / 2,
+            );
+        } else {
+            self.fill(r, if selected { &t.selection } else { &t.panel });
+            self.border(r, if selected { &t.accent } else { &t.border });
+        }
         self.centered_text(
             R::new(
                 r.x + 2,
@@ -398,10 +446,50 @@ impl Pen {
         );
         self.hit(r, action)
     }
+    /// The one main action in a panel: filled with ink when the theme is soft.
+    fn primary(&mut self, r: R, text: &str, action: impl Into<String>, t: &Appearance) {
+        if !self.soft {
+            return self.button(r, text, action, t, false);
+        }
+        self.rounded(r, &t.fg, None, r.height / 2);
+        self.centered_text(
+            R::new(
+                r.x + 2,
+                r.y + 2,
+                r.width.saturating_sub(4),
+                r.height.saturating_sub(4),
+            ),
+            text,
+            &t.bg,
+            12,
+            false,
+        );
+        self.hit(r, action)
+    }
     fn tab(&mut self, r: R, text: &str, action: impl Into<String>, t: &Appearance, selected: bool) {
         // The active tab interrupts the shared baseline with a square, open-bottom
         // outline. All labels share the same centered text box and neutral ink.
         let ink = t.tab_color();
+        if self.soft {
+            let pill = R::new(
+                r.x + 2,
+                r.y + 3,
+                r.width.saturating_sub(4),
+                r.height.saturating_sub(6),
+            );
+            if selected {
+                self.rounded(pill, &t.raised, Some(&t.border), pill.height / 2);
+            }
+            self.centered_text(
+                pill,
+                text,
+                if selected { &t.fg } else { &t.muted },
+                12,
+                selected,
+            );
+            self.hit(r, action);
+            return;
+        }
         if selected {
             self.fill(r, &t.bg);
             self.fill(R::new(r.x, r.y, r.width, 1), &ink);
@@ -737,7 +825,10 @@ pub fn surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surface) 
     let (mut chrome, mut foreground) = body_surfaces(body, t, m);
     move_surface(&mut chrome, l.sidebar.width, l.width);
     move_surface(&mut foreground, l.sidebar.width, l.width);
-    let mut p = Pen { surface: chrome };
+    let mut p = Pen {
+        surface: chrome,
+        soft: t.soft,
+    };
     let w = l.sidebar.width;
     // Leave a stable gutter around the scrollbar, outside row decorations.
     let content_right = w.saturating_sub(20);
@@ -745,7 +836,9 @@ pub fn surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surface) 
     // Keep the drafting grid over the sidebar's own theme-specific background.
     p.fill(R::new(0, 0, w, l.height), &sidebar.background);
     let grid = R::new(0, 48, w.saturating_sub(1), l.height.saturating_sub(48));
-    if m.native_skins {
+    if t.soft {
+        // Soft themes keep the sidebar plain.
+    } else if m.native_skins {
         p.diagonal_grid(grid, &t.grid);
     } else {
         p.grid(grid, &t.grid);
@@ -837,7 +930,7 @@ pub fn surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surface) 
                 .project_drag
                 .is_some_and(|(source, gap)| !source.starts_with("category:") && gap == Some(n));
             if m.project_hover == Some(project.id) || drop_target {
-                p.fill(R::new(0, y, content_right, header_height), &sidebar.hover);
+                p.highlight(R::new(0, y, content_right, header_height), &sidebar.hover);
             }
             let collapsed = project.name.starts_with('▸');
             let name = project
@@ -903,14 +996,16 @@ pub fn surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surface) 
         }
         let selected = project.id == m.project;
         if m.project_hover == Some(project.id) {
-            p.fill(R::new(0, y, content_right, 34), &sidebar.hover);
+            p.highlight(R::new(0, y, content_right, 34), &sidebar.hover);
         }
         if m.project_drag.is_some_and(|(id, _)| id == project.id) {
             p.border(r, &t.border);
         }
         if selected {
-            p.fill(R::new(0, y, content_right, 34), &sidebar.selection);
-            p.fill(R::new(r.x, r.y, 2, r.height), &t.accent);
+            p.highlight(R::new(0, y, content_right, 34), &sidebar.selection);
+            if !p.soft {
+                p.fill(R::new(r.x, r.y, 2, r.height), &t.accent);
+            }
         }
         let working = project.working > 0;
         let background = !working && project.background > 0;
@@ -966,8 +1061,20 @@ pub fn surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surface) 
             // Fixed mono positions keep names still as the activity wave passes.
             // A broad crest travels back and forth across the actual name;
             // short names no longer spend most of a cycle outside the wave.
-            for (i, c) in project.name.chars().enumerate() {
-                let offset = (i as f64 * 7.2).round() as u16;
+            let bold = selected || working;
+            for (i, c) in project.name.char_indices() {
+                // Sans labels advance by the font's own widths.
+                let (offset, advance) = if p.soft {
+                    let width = |s: &str| {
+                        starcore::terminal_graphics::text::ui_sans_width(s, 12., bold).ceil() as u16
+                    };
+                    (
+                        width(&project.name[..i]),
+                        width(c.encode_utf8(&mut [0; 4])) + 2,
+                    )
+                } else {
+                    ((i as f64 * 7.2).round() as u16, 10)
+                };
                 if offset >= label.width {
                     break;
                 }
@@ -981,13 +1088,13 @@ pub fn surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surface) 
                     R::new(
                         label.x + offset,
                         label.y,
-                        10.min(label.width - offset),
+                        advance.min(label.width - offset),
                         label.height,
                     ),
                     c.to_string(),
                     &color,
                     12,
-                    selected || working,
+                    bold,
                 );
             }
         } else {
@@ -1070,12 +1177,11 @@ pub fn surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surface) 
         );
     }
     if l.height > 140 {
-        p.button(
+        p.primary(
             R::new(14, l.height - 66, w.saturating_sub(28), 30),
             "+ Add project",
             "project:new",
             t,
-            false,
         );
         p.text(
             R::new(14, l.height - 28, w.saturating_sub(24), 21),
@@ -1097,6 +1203,7 @@ pub fn surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surface) 
     }
     let mut fg = Pen {
         surface: foreground,
+        soft: t.soft,
     };
     if m.git_open {
         draw_git(&mut fg, l, t, m);
@@ -1113,8 +1220,8 @@ fn body_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surface)
     } else {
         m.space
     };
-    let mut p = Pen::new(l.width, l.height, &t.bg);
-    let mut fg = Pen::new(l.width, l.height, "transparent");
+    let mut p = Pen::new(l.width, l.height, &t.bg).themed(t);
+    let mut fg = Pen::new(l.width, l.height, "transparent").themed(t);
     p.grid(R::new(0, 84, l.width, l.height.saturating_sub(84)), &t.grid);
     p.fill(R::new(0, 0, l.width, 82), &t.panel);
     p.fill(R::new(0, 81, l.width, 1), &t.border);
@@ -1338,15 +1445,18 @@ fn body_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surface)
             tab_end += width;
         }
         let baseline_end = (tab_end + TAB_TAIL).min(l.width.saturating_sub(controls + 12));
-        p.fill(
-            R::new(
-                tab_left,
-                l.tabs.y + l.tabs.height - 1,
-                baseline_end.saturating_sub(tab_left),
-                1,
-            ),
-            &t.tab_color(),
-        );
+        // Soft tabs are pills and need no shared baseline.
+        if !p.soft {
+            p.fill(
+                R::new(
+                    tab_left,
+                    l.tabs.y + l.tabs.height - 1,
+                    baseline_end.saturating_sub(tab_left),
+                    1,
+                ),
+                &t.tab_color(),
+            );
+        }
         for (((id, _), label), width) in m.terminals.iter().zip(&labels).zip(widths).skip(start) {
             if x + width > tabs_right {
                 break;
@@ -1560,7 +1670,7 @@ fn draw_git(p: &mut Pen, l: Layout, t: &Appearance, m: &Model<'_>) {
     p.fill(r, &t.panel);
     p.border(r, &t.border);
     p.hit(r, "git:panel");
-    let mut body = Pen::new(w, h, "transparent");
+    let mut body = Pen::new(w, h, "transparent").themed(t);
     body.text(
         R::new(20, 14, w.saturating_sub(180), 28),
         "Working tree",
@@ -2349,8 +2459,8 @@ fn draw_sessions(p: &mut Pen, l: Layout, t: &Appearance, m: &SessionPicker) {
     );
 }
 fn compact_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surface) {
-    let mut p = Pen::new(l.width, l.height, &t.bg);
-    let mut fg = Pen::new(l.width, l.height, "transparent");
+    let mut p = Pen::new(l.width, l.height, &t.bg).themed(t);
+    let mut fg = Pen::new(l.width, l.height, "transparent").themed(t);
     p.fill(R::new(0, 0, l.width, 38), &t.panel);
     p.button(R::new(4, 5, 56, 27), "Menu", "workspace:menu", t, false);
     p.button(
@@ -2788,6 +2898,35 @@ mod tests {
         for (w, h) in [(1, 1), (80, 40), (160, 120), (319, 239)] {
             minimum_surface(w, h, &theme).validate().unwrap();
         }
+    }
+    #[test]
+    fn soft_themes_round_buttons_and_set_labels_in_sans() {
+        let draw = |id: &str| {
+            let theme = Appearance::load(id).unwrap();
+            let mut pen = Pen::new(400, 200, "transparent").themed(&theme);
+            pen.button(R::new(10, 10, 120, 30), "Refresh", "refresh", &theme, false);
+            pen.tab(
+                R::new(10, 60, 120, 34),
+                "Claude",
+                "terminal:1",
+                &theme,
+                true,
+            );
+            pen.surface.validate().unwrap();
+            let rounded = pen
+                .surface
+                .nodes
+                .iter()
+                .any(|n| matches!(n, Primitive::Fill { radius, .. } if *radius > 0));
+            let mono = pen
+                .surface
+                .nodes
+                .iter()
+                .any(|n| matches!(n, Primitive::Text { mono: true, .. }));
+            (rounded, mono, pen.surface.ui_sans)
+        };
+        assert_eq!(draw("paper"), (true, false, true));
+        assert_eq!(draw("kanagawa"), (false, true, false));
     }
     #[test]
     fn large_context_menu_bounds_do_not_overflow() {
