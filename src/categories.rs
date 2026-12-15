@@ -10,7 +10,10 @@ pub fn row_height(id: &str) -> u16 {
     if id.starts_with("category-end:") {
         12
     } else if id.starts_with("category:") {
-        HEADER_HEIGHT
+        HEADER_HEIGHT + if crate::shelf::soft() { 6 } else { 0 }
+    } else if crate::shelf::soft() {
+        // Soft themes give each project room to breathe.
+        44
     } else {
         34
     }

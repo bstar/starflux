@@ -16,6 +16,9 @@ static SOFT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(
 pub fn set_soft(soft: bool) {
     SOFT.store(soft, std::sync::atomic::Ordering::Relaxed)
 }
+pub fn soft() -> bool {
+    SOFT.load(std::sync::atomic::Ordering::Relaxed)
+}
 /// The card a soft terminal canvas sits in. Its bottom runs under the footer.
 fn terminal_card(canvas: R) -> R {
     R::new(
@@ -934,7 +937,7 @@ pub fn surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surface) 
         "Projects",
         &t.fg,
         11,
-        false,
+        t.soft,
     );
     p.text(
         R::new(content_right.saturating_sub(28), 63, 28, 22),
@@ -974,8 +977,9 @@ pub fn surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surface) 
             continue;
         }
         if let Some(id) = project.id.strip_prefix("category:") {
-            let padding = crate::categories::HEADER_PADDING;
-            let header_height = crate::categories::HEADER_HEIGHT;
+            let header_height = crate::categories::row_height(project.id);
+            let padding = crate::categories::HEADER_PADDING
+                + (header_height - crate::categories::HEADER_HEIGHT) / 2;
             let drop_target = m
                 .project_drag
                 .is_some_and(|(source, gap)| !source.starts_with("category:") && gap == Some(n));
@@ -1015,9 +1019,37 @@ pub fn surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surface) 
                     ink,
                 );
             }
-            p.text(title, name, ink, 12, false);
+            match name.rsplit_once(" (").filter(|_| p.soft) {
+                // Soft headers set the name in bold and its count muted.
+                Some((label, count)) => {
+                    p.text(title, label, ink, 12, true);
+                    let x = starcore::terminal_graphics::text::ui_sans_width(
+                        label,
+                        f32::from(12 + SOFT_TEXT_STEP),
+                        true,
+                    )
+                    .ceil() as u16
+                        + 7;
+                    if x < title.width {
+                        p.text(
+                            R::new(title.x + x, title.y, title.width - x, title.height),
+                            count.replacen(')', "", 1),
+                            &t.muted,
+                            12,
+                            false,
+                        );
+                    }
+                }
+                None => p.text(title, name, ink, 12, false),
+            }
+            let summary = if p.soft { 44 } else { 18 };
             p.text(
-                R::new(18, y + padding + 21, content_right.saturating_sub(18), 12),
+                R::new(
+                    summary,
+                    y + padding + 21,
+                    content_right.saturating_sub(summary),
+                    12,
+                ),
                 if drop_target {
                     "Drop project here"
                 } else {
@@ -1049,14 +1081,17 @@ pub fn surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surface) 
             continue;
         }
         let selected = project.id == m.project;
+        let row = crate::categories::row_height(project.id);
+        // Soft rows are taller: centre the two lines in them.
+        let top = y + (row - 34) / 2;
         if m.project_hover == Some(project.id) {
-            p.highlight(R::new(0, y, content_right, 34), &sidebar.hover);
+            p.highlight(R::new(0, y, content_right, row), &sidebar.hover);
         }
         if m.project_drag.is_some_and(|(id, _)| id == project.id) {
             p.border(r, &t.border);
         }
         if selected {
-            p.highlight(R::new(0, y, content_right, 34), &sidebar.selection);
+            p.highlight(R::new(0, y, content_right, row), &sidebar.selection);
             if !p.soft {
                 p.fill(R::new(r.x, r.y, 2, r.height), &t.accent);
             }
@@ -1066,7 +1101,7 @@ pub fn surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surface) 
         // Leave the activity mark its own column: before the name when soft.
         let label = R::new(
             44,
-            y + 2,
+            top + 2,
             content_right.saturating_sub(if (working || background) && !p.soft {
                 76
             } else {
@@ -1082,7 +1117,7 @@ pub fn surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surface) 
         if let Some(mark) = project_mark(project) {
             let r = R::new(
                 if p.soft { 20 } else { w.saturating_sub(33) },
-                y + 5,
+                top + 5,
                 14,
                 14,
             );
@@ -1096,7 +1131,7 @@ pub fn surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surface) 
         } else if working {
             activity_icon(
                 &mut p,
-                [icon_x, y + 7],
+                [icon_x, top + 7],
                 t,
                 ((if working || project.waiting > 0 {
                     m.wave_phase
@@ -1112,7 +1147,7 @@ pub fn surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surface) 
             // Dimmer and at half speed, so it reads apart from work.
             activity_icon(
                 &mut p,
-                [icon_x, y + 7],
+                [icon_x, top + 7],
                 t,
                 (m.wave_phase / 2 + n as u16 * 7) % 48,
                 m.reduced_motion,
@@ -1190,7 +1225,7 @@ pub fn surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surface) 
         }
         let (detail, tone) = project_detail(project);
         p.text(
-            R::new(44, y + 20, content_right.saturating_sub(44), 13),
+            R::new(44, top + 21, content_right.saturating_sub(44), 13),
             detail,
             match tone {
                 Tone::Warning => &t.warning,
@@ -1202,7 +1237,7 @@ pub fn surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surface) 
         );
         // The entire row is the selection target, including its padding and
         // activity mark. More specific controls are layered after this target.
-        p.hit(R::new(0, y, w, 34), format!("project:{}", project.id));
+        p.hit(R::new(0, y, w, row), format!("project:{}", project.id));
     }
     if let Some((_, Some(gap))) = m.project_drag
         && gap >= start
@@ -1243,11 +1278,21 @@ pub fn surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surface) 
         let thumb = (usize::from(track) * rows / m.projects.len()).max(18) as u16;
         let offset = (usize::from(track.saturating_sub(thumb)) * start
             / m.projects.len().saturating_sub(rows).max(1)) as u16;
-        p.fill(R::new(w.saturating_sub(10), 122, 2, track), &t.border);
-        p.fill(
-            R::new(w.saturating_sub(10), 122 + offset, 2, thumb),
-            &t.accent,
-        );
+        if t.soft {
+            // A quiet rounded thumb with no track.
+            p.rounded(
+                R::new(w.saturating_sub(11), 122 + offset, 4, thumb),
+                &t.border,
+                None,
+                2,
+            );
+        } else {
+            p.fill(R::new(w.saturating_sub(10), 122, 2, track), &t.border);
+            p.fill(
+                R::new(w.saturating_sub(10), 122 + offset, 2, thumb),
+                &t.accent,
+            );
+        }
     }
     if l.height > 140 {
         p.primary(
