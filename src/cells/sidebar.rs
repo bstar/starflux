@@ -1,4 +1,4 @@
-//! The project sidebar: brand, Sessions and Inbox, then the projects as
+//! The project sidebar: brand, Sessions, then the projects as
 //! two-line rows with their activity, as graphical draws them.
 use super::*;
 
@@ -92,21 +92,9 @@ impl Workspace {
             "▾",
             style.fg(color(&t.muted)),
         );
-        // Sessions and the attention inbox.
-        let half = inner / 2;
-        for (x, w, label, action) in [
-            (0, half, "Sessions".to_owned(), "sessions:open"),
-            (
-                half,
-                inner - half,
-                if self.attention_unread > 0 {
-                    format!("Inbox {}", self.attention_unread)
-                } else {
-                    "Inbox".into()
-                },
-                "attention:inbox",
-            ),
-        ] {
+        // Sessions, across the sidebar.
+        {
+            let (x, w, label, action) = (0, inner, "Sessions", "sessions:open");
             let r = Rect {
                 x,
                 y: 1,
@@ -120,7 +108,7 @@ impl Workspace {
                 muted
             };
             fill(b, r, style);
-            put(b, x + 1, 1, w.saturating_sub(1), &label, style);
+            put(b, x + 1, 1, w.saturating_sub(1), label, style);
         }
         put(
             b,

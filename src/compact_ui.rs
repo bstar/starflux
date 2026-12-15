@@ -101,7 +101,6 @@ impl Workspace {
                 let mut items = vec![
                     item("Projects…", "workspace:projects"),
                     item("Sessions…", "sessions:open"),
-                    item("Attention inbox…", "attention:inbox"),
                     item("Machines…", "machines:list"),
                     item("Plugins…", "plugins:list"),
                     item("Current project…", "workspace:project-menu"),

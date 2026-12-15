@@ -3966,7 +3966,6 @@ impl Workspace {
             ),
         ));
         items.push(item("Portfolios…", "", "categories:manage".into()));
-        items.push(item("Attention inbox", "", "attention:inbox".into()));
         let help_hint = self
             .keyboard
             .help()

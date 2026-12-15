@@ -1241,17 +1241,6 @@ fn square_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surfac
         false,
     );
     p.text(
-        R::new(w / 2, 26 + drop, (w / 2).saturating_sub(24), 16),
-        "Inbox",
-        &t.muted,
-        if t.soft { 9 } else { 10 },
-        false,
-    );
-    p.hit(
-        R::new(w / 2, 24 + drop, (w / 2).saturating_sub(8), 22),
-        "attention:inbox",
-    );
-    p.text(
         R::new(16, 63 + drop, w.saturating_sub(60), 22),
         "Projects",
         &t.fg,
