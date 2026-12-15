@@ -839,6 +839,20 @@ const GUIDE_X: u16 = 24;
 /// How far a soft portfolio's projects sit in from loose ones.
 const MEMBER_INDENT: u16 = 18;
 
+/// A seven-pixel triangle centred on (`x`, `mid`), pointing down when
+/// `open` and right when not: drawn in whole pixels, where a text glyph at
+/// label size shrinks to a speck.
+fn disclosure(p: &mut Pen, x: u16, mid: u16, open: bool, color: &str) {
+    for i in 0..4u16 {
+        let r = if open {
+            R::new(x - 3 + i, mid - 2 + i, 7 - 2 * i, 1)
+        } else {
+            R::new(x - 2 + i, mid - 3 + i, 1, 7 - 2 * i)
+        };
+        p.fill(r, color);
+    }
+}
+
 /// A soft portfolio heading, drawn as a folder in a tree: a disclosure
 /// triangle, a folder mark in the accent, the name at project size with its
 /// count muted, and at the right either how many projects need the user or
@@ -856,15 +870,7 @@ fn folder_heading(
 ) {
     let mid = y + height / 2;
     let collapsed = project.name.starts_with('▸');
-    // A seven-pixel triangle, pointing down when open.
-    for i in 0..4u16 {
-        let r = if collapsed {
-            R::new(GUIDE_X - 2 + i, mid - 3 + i, 1, 7 - 2 * i)
-        } else {
-            R::new(GUIDE_X - 3 + i, mid - 2 + i, 7 - 2 * i, 1)
-        };
-        p.fill(r, &t.muted);
-    }
+    disclosure(p, GUIDE_X, mid, !collapsed, &t.muted);
     // The folder is line art: a one-pixel outline of its tab and body in a
     // quiet ink, hollow on the sidebar's own ground.
     let line = Appearance::blend(ground, &t.fg, 0.55);
@@ -1216,13 +1222,14 @@ fn square_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surfac
         R::new(0, 0, w.saturating_sub(1), 48 + drop),
         "sessions:open",
     );
-    p.text(
-        R::new(w.saturating_sub(26), 26 + drop, 18, 16),
-        "▾",
-        &t.muted,
-        12,
-        false,
-    );
+    // The session switcher opens below: a drawn triangle says so, just
+    // after the label on soft themes, as a pop-up button sets it.
+    let arrow_x = if t.soft {
+        16 + face_width("Sessions", 9, TextFace::weight(TextFace::MEDIUM)).ceil() as u16 + 8
+    } else {
+        w.saturating_sub(20)
+    };
+    disclosure(&mut p, arrow_x, 34 + drop, true, &t.muted);
     p.mark(16, 10 + drop, if t.soft { &t.accent } else { &t.fg });
     // The wordmark is SemiBold, its slash raised to sit with the capitals.
     p.faced_text(
