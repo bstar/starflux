@@ -3612,7 +3612,7 @@ dependencies = [
 [[package]]
 name = "starcore"
 version = "0.27.0"
-source = "git+https://github.com/bstar/starcore?rev=4330f6944d55e2b46520b401b04e3b38ea4ecdf2#4330f6944d55e2b46520b401b04e3b38ea4ecdf2"
+source = "git+https://github.com/bstar/starcore?rev=beb9dd44f26b43ef1620dc5d69aaa157ad240f70#beb9dd44f26b43ef1620dc5d69aaa157ad240f70"
 dependencies = [
  "anyhow",
  "base64",
@@ -3634,6 +3634,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "swash",
  "tempfile",
  "tiny-skia",
  "toml 0.9.12+spec-1.1.0",
