@@ -1863,6 +1863,8 @@ impl Workspace {
             terminal.set_palette(&self.appearance);
         }
         let colors = self.appearance.kitty_colors();
+        // Claude agents on this theme follow it.
+        let _ = crate::claude_theme::install(&self.appearance);
         std::thread::spawn(move || {
             if let Ok(root) = root()
                 && let Ok(entries) = fs::read_dir(root)

@@ -14,6 +14,7 @@ mod backend_snapshot;
 mod blueprint;
 mod bridge_handoff;
 mod categories;
+mod claude_theme;
 mod clipboard_image;
 mod cold_start;
 mod compositor;

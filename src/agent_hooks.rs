@@ -36,7 +36,11 @@ const ASKING_TOOLS: &str = "AskUserQuestion|ExitPlanMode";
 /// agent launches unchanged and its status comes from its screen.
 pub fn with_local_session_hook(argv: Vec<String>) -> Vec<String> {
     match crate::plugin_panes::launcher() {
-        Ok(path) => with_session_hook(argv, &path.to_string_lossy()),
+        Ok(path) => with_session_hook(
+            argv,
+            &path.to_string_lossy(),
+            crate::claude_theme::current().as_deref(),
+        ),
         Err(_) => argv,
     }
 }
@@ -49,7 +53,9 @@ const KEPT_OPTIONS: [&str; 4] = [
     "--fallback-model",
 ];
 
-pub fn with_session_hook(argv: Vec<String>, starflux: &str) -> Vec<String> {
+/// `theme` is the Claude theme to select (see [`crate::claude_theme`]); the
+/// user's own theme stays when there is none.
+pub fn with_session_hook(argv: Vec<String>, starflux: &str, theme: Option<&str>) -> Vec<String> {
     if std::env::var("STARFLUX_AGENT_HOOKS").is_ok_and(|value| value == "0") {
         return argv;
     }
@@ -102,7 +108,11 @@ pub fn with_session_hook(argv: Vec<String>, starflux: &str) -> Vec<String> {
     let asking = serde_json::json!([{"matcher": ASKING_TOOLS, "hooks": group[0]["hooks"].clone()}]);
     hooks.insert("PreToolUse".into(), asking.clone());
     hooks.insert("PostToolUse".into(), asking);
-    let settings = serde_json::json!({ "hooks": hooks }).to_string();
+    let mut settings = serde_json::json!({ "hooks": hooks });
+    if let Some(theme) = theme {
+        settings["theme"] = theme.into();
+    }
+    let settings = settings.to_string();
     let mut launched = argv;
     launched.splice(index + 1..index + 1, ["--settings".to_string(), settings]);
     launched
@@ -121,6 +131,7 @@ mod tests {
         let launched = with_session_hook(
             argv("env A=1 /usr/bin/claude --model opus --permission-mode=plan hello"),
             "/opt/starflux",
+            Some("custom:starflux-paper"),
         );
         assert_eq!(
             &launched[..4],
@@ -131,6 +142,7 @@ mod tests {
             &argv("--model opus --permission-mode=plan hello")[..]
         );
         let settings: serde_json::Value = serde_json::from_str(&launched[4]).unwrap();
+        assert_eq!(settings["theme"], "custom:starflux-paper");
         for event in super::EVENTS {
             assert_eq!(settings["hooks"][event], settings["hooks"]["SessionStart"]);
         }
@@ -162,7 +174,10 @@ mod tests {
             "claude --settings {}",
             "claude --settings={}",
         ] {
-            assert_eq!(with_session_hook(argv(command), "starflux"), argv(command));
+            assert_eq!(
+                with_session_hook(argv(command), "starflux", Some("custom:x")),
+                argv(command)
+            );
         }
     }
 }

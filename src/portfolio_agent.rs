@@ -190,6 +190,7 @@ mod tests {
         let argv = crate::agent_hooks::with_session_hook(
             command(Cli::Claude, root, &root.join("AGENTS.md"), &dirs),
             "/home/someone-with-a-long-name/projects/star/starflux/target/release/starflux",
+            Some("custom:starflux-system"),
         );
         assert!(argv.iter().any(|a| a == "--settings"));
         assert!(
