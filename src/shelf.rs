@@ -1471,11 +1471,18 @@ fn square_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surfac
         if m.project_drag.is_some_and(|(id, _)| id == project.id) {
             p.border(r, &t.border);
         }
-        if selected {
+        if selected && p.soft {
+            // Soft themes mark the selection with a short accent bar alone,
+            // leaving the row on the sidebar's own ground.
+            p.rounded(
+                R::new(band.x + 14, y + 10, 3, row.saturating_sub(20)),
+                &t.accent,
+                None,
+                1,
+            );
+        } else if selected {
             p.highlight(band, &sidebar.selection);
-            if !p.soft {
-                p.fill(R::new(r.x, r.y, 2, r.height), &t.accent);
-            }
+            p.fill(R::new(r.x, r.y, 2, r.height), &t.accent);
         }
         let working = project.working > 0;
         let background = !working && project.background > 0;
@@ -1518,11 +1525,7 @@ fn square_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surfac
         } else if p.soft && (working || background) {
             // The design's spinner: accent while working; muted, dimmer and
             // at half speed in the background. 24 ticks of 40 ms a turn.
-            let ground = if selected {
-                &sidebar.selection
-            } else {
-                &sidebar.background
-            };
+            let ground = &sidebar.background;
             let (ink, ticks) = if working {
                 (t.accent.clone(), 24.)
             } else {
@@ -1561,7 +1564,8 @@ fn square_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surfac
                 false,
             );
         }
-        let base = if selected || working {
+        // Beside its bar a soft selection keeps the ordinary ink.
+        let base = if working || (selected && !p.soft) {
             &t.accent
         } else {
             &t.fg
