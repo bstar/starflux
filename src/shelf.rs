@@ -1246,7 +1246,8 @@ fn square_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surfac
         }
     };
     if t.soft {
-        // A quiet dot texture under the list, where the peer draws artwork;
+        // A quiet dot texture under the list, half as strong on a dark
+        // ground, where it shows more, drawn where the peer has artwork;
         // a renderer without it keeps the sidebar plain.
         if m.native_skins {
             p.dot_grid(
@@ -1256,7 +1257,7 @@ fn square_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surfac
                     w.saturating_sub(1),
                     l.height.saturating_sub(SIDEBAR_BAND + 1),
                 ),
-                &lift(0.16),
+                &lift(if dark { 0.08 } else { 0.16 }),
             );
         }
     } else if m.native_skins {
