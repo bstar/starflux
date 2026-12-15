@@ -957,7 +957,7 @@ impl Workspace {
         .sidebar
         .width;
         let rows = self.project_page_size.max(1);
-        let bottom = 122
+        let bottom = u32::from(crate::categories::list_top())
             + category_rows
                 .iter()
                 .skip(self.project_offset)

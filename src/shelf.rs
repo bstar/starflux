@@ -991,7 +991,7 @@ pub fn surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surface) 
     );
     let start = m.project_offset.min(m.projects.len().saturating_sub(rows));
     for (n, project) in m.projects.iter().enumerate().skip(start).take(rows) {
-        let y = 122
+        let y = crate::categories::list_top()
             + m.projects[start..n]
                 .iter()
                 .map(|p| crate::categories::row_height(p.id))
@@ -1301,10 +1301,11 @@ pub fn surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surface) 
         p.fill(
             R::new(
                 12,
-                122 + m.projects[start..gap]
-                    .iter()
-                    .map(|p| crate::categories::row_height(p.id))
-                    .sum::<u16>(),
+                crate::categories::list_top()
+                    + m.projects[start..gap]
+                        .iter()
+                        .map(|p| crate::categories::row_height(p.id))
+                        .sum::<u16>(),
                 w.saturating_sub(28),
                 2,
             ),
@@ -1312,22 +1313,41 @@ pub fn surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surface) 
         );
     }
     if m.projects.len() > rows {
-        let track = (rows as u16 * 34).min(l.height.saturating_sub(198));
+        let track =
+            (rows as u16 * 34).min(l.height.saturating_sub(crate::categories::list_top() + 76));
         let thumb = (usize::from(track) * rows / m.projects.len()).max(18) as u16;
         let offset = (usize::from(track.saturating_sub(thumb)) * start
             / m.projects.len().saturating_sub(rows).max(1)) as u16;
         if t.soft {
             // A quiet rounded thumb with no track.
             p.rounded(
-                R::new(w.saturating_sub(11), 122 + offset, 4, thumb),
+                R::new(
+                    w.saturating_sub(11),
+                    crate::categories::list_top() + offset,
+                    4,
+                    thumb,
+                ),
                 &t.border,
                 None,
                 2,
             );
         } else {
-            p.fill(R::new(w.saturating_sub(10), 122, 2, track), &t.border);
             p.fill(
-                R::new(w.saturating_sub(10), 122 + offset, 2, thumb),
+                R::new(
+                    w.saturating_sub(10),
+                    crate::categories::list_top(),
+                    2,
+                    track,
+                ),
+                &t.border,
+            );
+            p.fill(
+                R::new(
+                    w.saturating_sub(10),
+                    crate::categories::list_top() + offset,
+                    2,
+                    thumb,
+                ),
                 &t.accent,
             );
         }

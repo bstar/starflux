@@ -18,12 +18,17 @@ pub fn row_height(id: &str) -> u16 {
         34
     }
 }
+/// Where the project list starts in the sidebar. Soft themes set it close
+/// under the "Projects" heading.
+pub fn list_top() -> u16 {
+    if crate::shelf::soft() { 96 } else { 122 }
+}
 pub fn sidebar_capacity(height: u16, offset: usize, ids: &[&str]) -> usize {
     let mut used = 0u16;
     let mut count = 0;
     for id in ids.iter().skip(offset) {
         let next = used.saturating_add(row_height(id));
-        if count > 0 && next > height.saturating_sub(198) {
+        if count > 0 && next > height.saturating_sub(list_top() + 76) {
             break;
         }
         used = next;
@@ -41,7 +46,7 @@ pub fn sidebar_max_offset(height: u16, ids: &[&str]) -> usize {
 }
 /// Category headers and padding own their complete drop area.
 pub fn drop_index_sized(offset: usize, y: u32, rows: &[(bool, u16)]) -> usize {
-    let mut local = y.saturating_sub(122);
+    let mut local = y.saturating_sub(u32::from(list_top()));
     for (i, (header, height)) in rows.iter().enumerate().skip(offset) {
         if local < u32::from(*height) {
             return if *header || local < u32::from(*height) / 2 {
