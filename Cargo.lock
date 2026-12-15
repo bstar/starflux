@@ -3612,7 +3612,7 @@ dependencies = [
 [[package]]
 name = "starcore"
 version = "0.27.0"
-source = "git+https://github.com/bstar/starcore?rev=4c02689bc3cef334488378cebba7e59612a8fa61#4c02689bc3cef334488378cebba7e59612a8fa61"
+source = "git+https://github.com/bstar/starcore?rev=b2a857c81207942dbd45678d1866604329ce230a#b2a857c81207942dbd45678d1866604329ce230a"
 dependencies = [
  "anyhow",
  "base64",
