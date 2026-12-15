@@ -10,6 +10,7 @@ const TERMINAL_PADDING: u16 = 6;
 /// Soft themes set the terminal in a card on an open stage.
 const CARD_MARGIN: u16 = 18;
 const CARD_PADDING: u16 = 12;
+const SOFT_TEXT_STEP: u16 = 1;
 static SOFT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// Lay out later windows for a soft theme or a square one.
 pub fn set_soft(soft: bool) {
@@ -416,7 +417,12 @@ impl Pen {
                 rect: r,
                 text,
                 color: c.into(),
-                size,
+                // Inter reads small beside the mono face at the same size.
+                size: if self.soft {
+                    size + SOFT_TEXT_STEP
+                } else {
+                    size
+                },
                 bold,
                 mono: !self.soft,
             })
@@ -1128,7 +1134,12 @@ pub fn surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surface) 
                 // Sans labels advance by the font's own widths.
                 let (offset, advance) = if p.soft {
                     let width = |s: &str| {
-                        starcore::terminal_graphics::text::ui_sans_width(s, 12., bold).ceil() as u16
+                        starcore::terminal_graphics::text::ui_sans_width(
+                            s,
+                            f32::from(12 + SOFT_TEXT_STEP),
+                            bold,
+                        )
+                        .ceil() as u16
                     };
                     (
                         width(&project.name[..i]),
@@ -1743,7 +1754,12 @@ fn git_chips(p: &mut Pen, l: Layout, t: &Appearance, summary: &str, ink: &str) {
     for (i, part) in summary.split(" · ").enumerate() {
         let lead = if i == 0 { 16 } else { 9 };
         let w = lead
-            + starcore::terminal_graphics::text::ui_sans_width(part, 11., false).ceil() as u16
+            + starcore::terminal_graphics::text::ui_sans_width(
+                part,
+                f32::from(11 + SOFT_TEXT_STEP),
+                false,
+            )
+            .ceil() as u16
             + 10;
         if x + w > right {
             break;
