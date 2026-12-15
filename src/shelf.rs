@@ -1,6 +1,6 @@
 //! App Shelf: single pixel borders, drafting grid, project spaces and app cards.
 use crate::{appearance::Appearance, project_state::Space};
-use starcore::native_surface::{HitRegion, PixelRect as R, Primitive, Surface};
+use starcore::native_surface::{HitRegion, PixelRect as R, Primitive, Surface, TextFace};
 
 const TAB_HEIGHT: u16 = 31;
 /// Soft tabs are 32px pills inside a 3px margin.
@@ -495,6 +495,21 @@ impl Pen {
             })
         }
     }
+    /// Text set in a [`TextFace`] where the UI sans draws it; the mono
+    /// face of classic themes keeps the plain weight.
+    fn faced_text(&mut self, r: R, text: impl Into<String>, c: &str, size: u16, face: TextFace) {
+        let node = self.surface.nodes.len();
+        self.text(
+            r,
+            text,
+            c,
+            size,
+            face.resolved_weight(false) >= TextFace::SEMIBOLD,
+        );
+        if self.soft && self.surface.nodes.len() > node {
+            self.surface.face(face);
+        }
+    }
     fn centered_text(&mut self, r: R, text: impl Into<String>, color: &str, size: u16, bold: bool) {
         let node = self.surface.nodes.len();
         self.text(r, text, color, size, bold);
@@ -892,12 +907,12 @@ fn folder_heading(
     .ceil() as u16
         + 7;
     if x < title.width {
-        p.text(
+        p.faced_text(
             R::new(title.x + x, title.y, title.width - x, title.height),
             count,
             &t.muted,
             SOFT_NAME,
-            false,
+            TextFace::tabular(),
         );
     }
     match pill {
@@ -1216,7 +1231,8 @@ fn square_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surfac
         false,
     );
     p.mark(16, 10 + drop, if t.soft { &t.accent } else { &t.fg });
-    p.text(
+    // The wordmark is set Bold, its slash raised to sit with the capitals.
+    p.faced_text(
         R::new(34, 4 + drop, w.saturating_sub(50), 21),
         if t.soft {
             "STAR/FLUX"
@@ -1231,14 +1247,15 @@ fn square_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surfac
         } else {
             9
         },
-        true,
+        TextFace::weight(TextFace::BOLD).with_caps(),
     );
-    p.text(
+    // Small muted labels are set Medium so they hold up beside the names.
+    p.faced_text(
         R::new(16, 26 + drop, w.saturating_sub(48), 16),
         "Sessions",
         &t.muted,
         if t.soft { 9 } else { 10 },
-        false,
+        TextFace::weight(TextFace::MEDIUM),
     );
     p.text(
         R::new(16, 63 + drop, w.saturating_sub(60), 22),
@@ -1247,12 +1264,12 @@ fn square_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surfac
         if t.soft { 10 } else { 11 },
         t.soft,
     );
-    p.text(
+    p.faced_text(
         R::new(content_right.saturating_sub(28), 63 + drop, 28, 22),
         m.project_total.to_string(),
         &t.muted,
         if t.soft { 10 } else { 11 },
-        false,
+        TextFace::tabular(),
     );
     let rows = crate::categories::sidebar_capacity(
         l.height,
@@ -1559,7 +1576,7 @@ fn square_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surfac
             );
         }
         let (detail, tone) = project_detail(project);
-        p.text(
+        p.faced_text(
             R::new(
                 44 + indent,
                 top + 21,
@@ -1573,7 +1590,7 @@ fn square_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surfac
                 Tone::Muted => &t.muted,
             },
             if p.soft { SOFT_DETAIL } else { 9 },
-            false,
+            TextFace::weight(TextFace::MEDIUM).with_tabular(),
         );
         // The entire row is the selection target, including its padding and
         // activity mark. More specific controls are layered after this target.
