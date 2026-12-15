@@ -31,6 +31,23 @@ fn terminal_card(canvas: R) -> R {
         canvas.height + 2 * CARD_PADDING,
     )
 }
+/// The project header's height: soft themes give it the design's air.
+fn header_height(soft: bool) -> u16 {
+    if soft { 94 } else { 82 }
+}
+/// The terminal toolbar's height, under the header.
+fn bar_height(soft: bool) -> u16 {
+    if soft { 50 } else { 37 }
+}
+/// A soft pill button sized to its label, as the design draws them.
+fn pill_width(label: &str) -> u16 {
+    if matches!(label, "−" | "+") {
+        return 42;
+    }
+    starcore::terminal_graphics::text::ui_sans_width(label, f32::from(12 + SOFT_TEXT_STEP), false)
+        .ceil() as u16
+        + 34
+}
 fn terminal_inset(bounds: R) -> R {
     let x = TERMINAL_PADDING.min(bounds.width.saturating_sub(1) / 2);
     let y = TERMINAL_PADDING.min(bounds.height.saturating_sub(1) / 2);
@@ -132,20 +149,24 @@ impl Layout {
     fn body(width: u16, height: u16, space: Space, soft: bool) -> Self {
         let x = 0;
         let w = width.max(1);
-        let y = 82.min(height.saturating_sub(100));
+        let y = header_height(soft).min(height.saturating_sub(100));
+        let bar = bar_height(soft);
         let shelf_h = 0;
         let bottom = height.saturating_sub(28 + shelf_h);
         let frame = R::new(x, y, w, bottom.saturating_sub(y).max(1));
-        let tab_h = if space != Space::Apps {
-            34 + TAB_TOP_PADDING
-        } else {
+        let tab_h = if space == Space::Apps {
             0
+        } else if soft {
+            // Pills 15px under the toolbar, as the design spaces them.
+            TAB_HEIGHT + 12
+        } else {
+            34 + TAB_TOP_PADDING
         };
         let mut canvas = R::new(
             x,
-            y + 37 + tab_h,
+            y + bar + tab_h,
             w,
-            frame.height.saturating_sub(37 + tab_h).max(1),
+            frame.height.saturating_sub(bar + tab_h).max(1),
         );
         if space == Space::Apps {
             canvas = crate::app_view::canvas(canvas);
@@ -153,10 +174,10 @@ impl Layout {
         {
             canvas = R::new(
                 canvas.x + CARD_MARGIN + CARD_PADDING,
-                canvas.y + 6 + CARD_PADDING,
+                canvas.y + 10 + CARD_PADDING,
                 canvas.width - 2 * (CARD_MARGIN + CARD_PADDING),
-                // A gap above the tabs and one above the footer.
-                canvas.height - 2 * CARD_PADDING - 6 - CARD_MARGIN / 2,
+                // A gap under the tabs and one above the footer.
+                canvas.height - 2 * CARD_PADDING - 10 - CARD_MARGIN / 2,
             );
         } else {
             canvas = terminal_inset(canvas);
@@ -168,7 +189,7 @@ impl Layout {
             frame,
             canvas,
             shelf: R::new(x, bottom.saturating_add(10), w, shelf_h.saturating_sub(12)),
-            tabs: R::new(x, y + 37, w, tab_h),
+            tabs: R::new(x, y + bar, w, tab_h),
             footer: R::new(0, height.saturating_sub(28), width, 28),
         }
     }
@@ -1540,14 +1561,35 @@ fn body_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surface)
     }
     // Soft themes keep the header and toolbar on the window itself.
     let bar = if t.soft { &t.bg } else { &t.panel };
-    p.fill(R::new(0, 0, l.width, 82), bar);
-    p.fill(R::new(0, 81, l.width, 1), &t.border);
-    let theme_w = if l.width > 850 { 150 } else { 100 };
-    let refresh_w = if l.width > 720 { 104 } else { 0 };
+    let head = header_height(t.soft);
+    p.fill(R::new(0, 0, l.width, head), bar);
+    p.fill(R::new(0, head - 1, l.width, 1), &t.border);
+    let theme_w = if t.soft {
+        pill_width(m.theme)
+    } else if l.width > 850 {
+        150
+    } else {
+        100
+    };
+    let refresh_w = if l.width > 720 {
+        if t.soft {
+            pill_width("Refresh") + 8
+        } else {
+            104
+        }
+    } else {
+        0
+    };
+    // Soft headers sit lower, with taller pills, to match the design.
+    let (title_y, path_y, button_y, button_h) = if t.soft {
+        (14, 43, 13, 34)
+    } else {
+        (10, 37, 10, 26)
+    };
     p.text(
         R::new(
             20,
-            10,
+            title_y,
             l.width.saturating_sub(theme_w + 205 + refresh_w),
             26,
         ),
@@ -1557,26 +1599,48 @@ fn body_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surface)
         true,
     );
     p.hit(
-        R::new(16, 8, l.width.saturating_sub(theme_w + 185 + refresh_w), 28),
+        R::new(
+            16,
+            title_y - 2,
+            l.width.saturating_sub(theme_w + 185 + refresh_w),
+            28,
+        ),
         format!("project:{}", m.project),
     );
     p.text(
-        R::new(20, 37, l.width.saturating_sub(210), 17),
+        R::new(20, path_y, l.width.saturating_sub(210), 17),
         m.directory,
         &t.muted,
         11,
         false,
     );
+    let edge = if t.soft { 18 } else { 14 };
     p.button(
-        R::new(l.width.saturating_sub(theme_w + 14), 10, theme_w, 26),
+        R::new(
+            l.width.saturating_sub(theme_w + edge),
+            button_y,
+            theme_w,
+            button_h,
+        ),
         m.theme,
         "theme:next",
         t,
         false,
     );
     if m.app_view && l.width > 600 {
+        let audio_x = if t.soft {
+            l.width
+                .saturating_sub(theme_w + edge + refresh_w + 8 + pill_width(m.audio_label))
+        } else {
+            l.width.saturating_sub(theme_w + 144)
+        };
+        let audio_w = if t.soft {
+            pill_width(m.audio_label)
+        } else {
+            122
+        };
         p.button(
-            R::new(l.width.saturating_sub(theme_w + 144), 10, 122, 26),
+            R::new(audio_x, button_y, audio_w, button_h),
             m.audio_label,
             "audio:toggle",
             t,
@@ -1584,13 +1648,17 @@ fn body_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surface)
         );
     }
     if refresh_w > 0 {
-        p.button(
-            R::new(l.width.saturating_sub(theme_w + 248), 10, 96, 26),
-            "Refresh",
-            "ui:refresh",
-            t,
-            false,
-        );
+        let refresh = if t.soft {
+            R::new(
+                l.width.saturating_sub(theme_w + edge + refresh_w),
+                button_y,
+                refresh_w - 8,
+                button_h,
+            )
+        } else {
+            R::new(l.width.saturating_sub(theme_w + 248), 10, 96, 26)
+        };
+        p.button(refresh, "Refresh", "ui:refresh", t, false);
     }
     let git_summary = m
         .git
@@ -1613,14 +1681,20 @@ fn body_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surface)
         );
     }
     p.hit(
-        R::new(16, 56, l.width.saturating_sub(32), 24),
+        R::new(
+            16,
+            if t.soft { 62 } else { 56 },
+            l.width.saturating_sub(32),
+            24,
+        ),
         "git:details",
     );
+    let toolbar = bar_height(t.soft);
     p.fill(l.frame, &t.bg);
-    p.fill(R::new(l.frame.x, l.frame.y, l.frame.width, 37), bar);
+    p.fill(R::new(l.frame.x, l.frame.y, l.frame.width, toolbar), bar);
     if t.soft {
         p.fill(
-            R::new(l.frame.x, l.frame.y + 36, l.frame.width, 1),
+            R::new(l.frame.x, l.frame.y + toolbar - 1, l.frame.width, 1),
             &t.border,
         );
         if space != Space::Apps && l.canvas.width + 2 * CARD_PADDING < l.frame.width {
@@ -1635,8 +1709,8 @@ fn body_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surface)
     if space != Space::Apps {
         p.text(
             R::new(
-                l.frame.x + 12,
-                l.frame.y + 9,
+                l.frame.x + if t.soft { 18 } else { 12 },
+                l.frame.y + if t.soft { 14 } else { 9 },
                 l.frame
                     .width
                     .saturating_sub(if m.app_view { 554 } else { 438 }),
@@ -1682,7 +1756,10 @@ fn body_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surface)
             );
         }
     }
-    if m.app_view && space != Space::Apps && l.frame.width >= 554 {
+    if t.soft && space != Space::Apps {
+        soft_toolbar(&mut p, l, t, m);
+    }
+    if !t.soft && m.app_view && space != Space::Apps && l.frame.width >= 554 {
         p.button(
             R::new(l.width.saturating_sub(530), l.frame.y + 6, 106, 26),
             "App Space",
@@ -1691,7 +1768,7 @@ fn body_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surface)
             false,
         );
     }
-    if space != Space::Apps {
+    if !t.soft && space != Space::Apps {
         let x = l.width.saturating_sub(414);
         let y = l.frame.y + 6;
         p.button(
@@ -1717,21 +1794,23 @@ fn body_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surface)
         );
     }
     if space != Space::Apps {
-        let y = l.frame.y + 6;
-        p.button(
-            R::new(l.width.saturating_sub(160), y, 74, 26),
-            "+ Tab",
-            "terminal:new",
-            t,
-            false,
-        );
-        p.button(
-            R::new(l.width.saturating_sub(80), y, 68, 26),
-            if m.split { "Unsplit" } else { "Split" },
-            "terminal:split",
-            t,
-            false,
-        );
+        if !t.soft {
+            let y = l.frame.y + 6;
+            p.button(
+                R::new(l.width.saturating_sub(160), y, 74, 26),
+                "+ Tab",
+                "terminal:new",
+                t,
+                false,
+            );
+            p.button(
+                R::new(l.width.saturating_sub(80), y, 68, 26),
+                if m.split { "Unsplit" } else { "Split" },
+                "terminal:split",
+                t,
+                false,
+            );
+        }
         let tab_left = l.tabs.x;
         let mut x = tab_left + TAB_LEAD;
         let mut controls = if m.split { 110 } else { 0 };
@@ -1988,6 +2067,31 @@ fn body_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surface)
     (p.surface, fg.surface)
 }
 /// The Git summary as a row of pills, the first marked with its tone.
+/// The terminal toolbar's buttons in a soft theme: label-sized pills laid
+/// out from the right edge with even gaps.
+fn soft_toolbar(p: &mut Pen, l: Layout, t: &Appearance, m: &Model<'_>) {
+    let y = l.frame.y + 8;
+    let mut right = l.width.saturating_sub(18);
+    let mut buttons = vec![
+        (if m.split { "Unsplit" } else { "Split" }, "terminal:split"),
+        ("+ Tab", "terminal:new"),
+        ("+", "terminal:font:increase"),
+        (m.terminal_font_size.as_str(), "terminal:font:select"),
+        ("−", "terminal:font:decrease"),
+    ];
+    if m.app_view && l.frame.width >= 554 {
+        buttons.push(("App Space", "view:apps"));
+    }
+    for (label, action) in buttons {
+        let w = pill_width(label);
+        if right < l.frame.x + w + 200 {
+            break;
+        }
+        right -= w;
+        p.button(R::new(right, y, w, 34), label, action, t, false);
+        right -= 8;
+    }
+}
 fn git_chips(p: &mut Pen, l: Layout, t: &Appearance, summary: &str, ink: &str) {
     let mut x = 20;
     let right = l.width.saturating_sub(20);
@@ -2004,13 +2108,13 @@ fn git_chips(p: &mut Pen, l: Layout, t: &Appearance, summary: &str, ink: &str) {
         if x + w > right {
             break;
         }
-        let r = R::new(x, 56, w, 20);
+        let r = R::new(x, 63, w, 20);
         p.rounded(r, &t.raised, Some(&t.border), 10);
         if i == 0 {
-            p.rounded(R::new(x + 8, 63, 6, 6), ink, None, 3);
+            p.rounded(R::new(x + 8, 70, 6, 6), ink, None, 3);
         }
         p.text(
-            R::new(x + lead, 58, w - lead, 16),
+            R::new(x + lead, 65, w - lead, 16),
             part,
             if i == 0 { ink } else { &t.muted },
             11,
