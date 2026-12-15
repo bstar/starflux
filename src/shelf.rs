@@ -41,8 +41,8 @@ fn header_height(soft: bool) -> u16 {
 fn bar_height(soft: bool) -> u16 {
     if soft { 50 } else { 37 }
 }
-/// Soft themes on a light ground set their text a weight heavier: dark
-/// letters on a light page read thinner than the same letters reversed.
+/// Soft themes on a light ground set plain text in Medium: dark letters on
+/// a light page read thinner than the same letters reversed.
 fn heavy(t: &Appearance) -> bool {
     t.soft
         && starcore::theme::color::Rgb::parse_hex(&t.bg).is_ok_and(|bg| {
@@ -51,13 +51,13 @@ fn heavy(t: &Appearance) -> bool {
             bg.contrast(black) > bg.contrast(white)
         })
 }
-/// The face plain and bold text take: Medium and Bold where `heavy`,
-/// otherwise the node's own Regular and SemiBold.
+/// The face plain and bold text take: plain text is Medium where `heavy`;
+/// bold text keeps SemiBold.
 fn base_face(bold: bool, heavy: bool) -> TextFace {
-    match (heavy, bold) {
-        (false, _) => TextFace::default(),
-        (true, false) => TextFace::weight(TextFace::MEDIUM),
-        (true, true) => TextFace::weight(TextFace::BOLD),
+    if heavy && !bold {
+        TextFace::weight(TextFace::MEDIUM)
+    } else {
+        TextFace::default()
     }
 }
 /// The width of soft text as [`Pen::text`] draws it.
@@ -387,7 +387,7 @@ struct Pen {
     surface: Surface,
     /// The theme asks for rounded shapes and sans-serif labels.
     soft: bool,
-    /// Soft text on a light ground, set a weight heavier.
+    /// Soft text on a light ground: plain text is set in Medium.
     heavy: bool,
 }
 impl Pen {
@@ -540,12 +540,6 @@ impl Pen {
             face.resolved_weight(false) >= TextFace::SEMIBOLD,
         );
         if self.soft && self.surface.nodes.len() > node {
-            // A heavy pen sets every face a step heavier, up to Bold.
-            let face = if self.heavy {
-                face.with_weight((face.resolved_weight(false) + 100).min(TextFace::BOLD))
-            } else {
-                face
-            };
             self.surface.face(face);
         }
     }
