@@ -1,0 +1,28 @@
+# Linen — warm paper tones and a deep teal, more notebook than console.
+
+[meta]
+name = "Linen"
+id = "linen"
+author = "STAR"
+variant = "light"
+
+[base16]
+base00 = "#fbf9f6"
+base01 = "#f3efe8"
+base02 = "#e1efeb"
+base03 = "#8a8177"
+base04 = "#6f675e"
+base05 = "#24201c"
+base06 = "#3a342e"
+base07 = "#24201c"
+base08 = "#c0392b"
+base09 = "#b45309"
+base0A = "#a8650c"
+base0B = "#3f7f3a"
+base0C = "#1f6f9b"
+base0D = "#0f766e"
+base0E = "#8e4ea0"
+base0F = "#9c4221"
+
+[flux]
+shape = "soft"

@@ -1,7 +1,48 @@
 //! Blueprint's semantic palette, matching the HTML treatment's byte-space mixes.
-use anyhow::{Context, Result, bail};
-use serde::Serialize;
-use starcore::theme::{Theme, ThemeFile, Variant, color::Rgb};
+use anyhow::{Context, Result, bail, ensure};
+use serde::{Deserialize, Serialize};
+use starcore::theme::{Builtin, Theme, ThemeFile, Variant, color::Rgb};
+
+/// STAR/FLUX's own palettes. They carry a `[flux]` table, which only this
+/// application reads, so they live here rather than among STAR/CORE's shared
+/// themes.
+pub const FLUX_THEMES: &[Builtin] = &[
+    Builtin {
+        id: "paper",
+        toml: include_str!("../themes/paper.toml"),
+    },
+    Builtin {
+        id: "harbor",
+        toml: include_str!("../themes/harbor.toml"),
+    },
+    Builtin {
+        id: "linen",
+        toml: include_str!("../themes/linen.toml"),
+    },
+    Builtin {
+        id: "dusk",
+        toml: include_str!("../themes/dusk.toml"),
+    },
+];
+/// Every built-in palette, STAR/FLUX's own first.
+pub fn builtins() -> impl Iterator<Item = &'static Builtin> {
+    FLUX_THEMES.iter().chain(starcore::theme::BUILTINS)
+}
+/// A theme file's `[flux]` table.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct FluxTable {
+    /// "soft" rounds the shelf's corners and sets its labels in the UI sans.
+    shape: Option<String>,
+    terminal: Option<TerminalTable>,
+}
+/// Terminal colours that differ from the chrome's.
+#[derive(Deserialize)]
+struct TerminalTable {
+    bg: String,
+    fg: String,
+    ansi: Vec<String>,
+}
 
 pub fn default_theme() -> String {
     "system".into()
@@ -22,6 +63,13 @@ pub struct Appearance {
     pub warning: String,
     pub error: String,
     pub grid: String,
+    /// Rounded shelf shapes and sans-serif labels.
+    pub soft: bool,
+    /// The terminal's own palette; the chrome's unless the theme sets one.
+    pub term_bg: String,
+    pub term_fg: String,
+    pub term_selection: String,
+    pub term_cursor: String,
     pub ansi: Vec<String>,
 }
 pub struct SidebarPalette {
@@ -92,7 +140,7 @@ impl Appearance {
                         .unwrap()
                         .toml,
                 )?)
-        } else if let Some(b) = starcore::theme::BUILTINS.iter().find(|b| b.id == id) {
+        } else if let Some(b) = builtins().find(|b| b.id == id) {
             ThemeFile::parse(b.toml)?
         } else {
             bail!("Unknown theme '{id}'. Run starflux --themes for available palettes")
@@ -142,7 +190,7 @@ impl Appearance {
                 core.fg,
             ]
         };
-        Ok(Self {
+        let mut theme = Self {
             id: id.into(),
             name: if id == "system" {
                 format!("System / {}", core.name)
@@ -186,7 +234,50 @@ impl Appearance {
                     c.to_hex()
                 })
                 .collect(),
-        })
+            soft: false,
+            term_bg: bg.to_hex(),
+            term_fg: fg.to_hex(),
+            term_selection: String::new(),
+            term_cursor: accent.to_hex(),
+        };
+        theme.term_selection = theme.selection.clone();
+        let flux: FluxTable = file
+            .table("flux")
+            .context("Read the theme's [flux] table")?;
+        theme.soft = flux.shape.as_deref() == Some("soft");
+        if let Some(terminal) = flux.terminal {
+            let parse = |c: &str| {
+                Rgb::parse_hex(c)
+                    .ok()
+                    .with_context(|| format!("Bad colour {c}"))
+            };
+            let term_bg = parse(&terminal.bg)?;
+            ensure!(
+                terminal.ansi.len() == 16,
+                "A terminal palette has 16 colours"
+            );
+            let ansi = terminal
+                .ansi
+                .iter()
+                .map(|c| parse(c))
+                .collect::<Result<Vec<_>>>()?;
+            let term_fg = readable(parse(&terminal.fg)?, &[term_bg], 4.5);
+            theme.term_bg = term_bg.to_hex();
+            theme.term_fg = term_fg.to_hex();
+            theme.term_cursor = ansi[12].to_hex();
+            theme.term_selection = mix(term_bg, ansi[12], 0.28).to_hex();
+            theme.ansi = ansi
+                .into_iter()
+                .enumerate()
+                .map(|(i, c)| match i {
+                    0 => term_bg,
+                    7 | 15 => c,
+                    _ => readable(c, &[term_bg], 4.5),
+                })
+                .map(|c| c.to_hex())
+                .collect();
+        }
+        Ok(theme)
     }
     pub fn tab_color(&self) -> String {
         let bg = Rgb::parse_hex(&self.bg).unwrap();
@@ -218,12 +309,12 @@ impl Appearance {
     }
     pub fn kitty_colors(&self) -> Vec<String> {
         let mut colors = vec![
-            format!("background={}", self.bg),
-            format!("foreground={}", self.fg),
-            format!("cursor={}", self.accent),
-            format!("cursor_text_color={}", self.bg),
-            format!("selection_background={}", self.selection),
-            format!("selection_foreground={}", self.fg),
+            format!("background={}", self.term_bg),
+            format!("foreground={}", self.term_fg),
+            format!("cursor={}", self.term_cursor),
+            format!("cursor_text_color={}", self.term_bg),
+            format!("selection_background={}", self.term_selection),
+            format!("selection_foreground={}", self.term_fg),
         ];
         colors.extend(
             self.ansi
@@ -235,7 +326,7 @@ impl Appearance {
     }
     pub fn cycle(&self) -> Result<Self> {
         let list = std::iter::once("system")
-            .chain(starcore::theme::BUILTINS.iter().map(|theme| theme.id))
+            .chain(builtins().map(|theme| theme.id))
             .collect::<Vec<_>>();
         let at = list.iter().position(|id| *id == self.id).unwrap_or(0);
         Self::load(list[(at + 1) % list.len()]).context("Load next theme")
@@ -246,7 +337,7 @@ mod tests {
     use super::*;
     #[test]
     fn every_palette_has_readable_semantic_text() {
-        for b in starcore::theme::BUILTINS {
+        for b in builtins() {
             let t = Appearance::load(b.id).unwrap();
             for surface in [&t.bg, &t.panel, &t.raised] {
                 for text in [&t.fg, &t.muted, &t.accent, &t.success, &t.warning, &t.error] {
@@ -273,6 +364,22 @@ mod tests {
             }
             assert_eq!(t.ansi.len(), 16);
         }
+    }
+    #[test]
+    fn a_theme_can_give_its_terminal_its_own_palette() {
+        let harbor = Appearance::load("harbor").unwrap();
+        assert_eq!(harbor.term_bg, "#0b1e30");
+        assert_ne!(harbor.term_bg, harbor.bg);
+        assert!(harbor.soft);
+        let term = Rgb::parse_hex(&harbor.term_bg).unwrap();
+        for c in harbor.ansi.iter().skip(1).chain([&harbor.term_fg]) {
+            assert!(Rgb::parse_hex(c).unwrap().contrast(term) >= 4.49, "{c}");
+        }
+        let kanagawa = Appearance::load("kanagawa").unwrap();
+        assert!(!kanagawa.soft);
+        assert_eq!(kanagawa.term_bg, kanagawa.bg);
+        assert_eq!(kanagawa.term_fg, kanagawa.fg);
+        assert_eq!(kanagawa.term_selection, kanagawa.selection);
     }
     #[test]
     fn kanagawa_matches_gallery_tokens() {

@@ -1,0 +1,28 @@
+# Dusk — a soft navy dark rather than black, with light blue for activity.
+
+[meta]
+name = "Dusk"
+id = "dusk"
+author = "STAR"
+variant = "dark"
+
+[base16]
+base00 = "#0f1d2b"
+base01 = "#0b1724"
+base02 = "#1a3150"
+base03 = "#7f92a8"
+base04 = "#8b9bb0"
+base05 = "#e6edf5"
+base06 = "#f1f5f9"
+base07 = "#ffffff"
+base08 = "#f07178"
+base09 = "#f78c6c"
+base0A = "#ecc48d"
+base0B = "#6ee7b7"
+base0C = "#5fd7e8"
+base0D = "#7aa7ff"
+base0E = "#c792ea"
+base0F = "#ff8a92"
+
+[flux]
+shape = "soft"

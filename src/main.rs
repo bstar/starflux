@@ -737,7 +737,7 @@ fn run() -> Result<()> {
     }
     if a.themes {
         println!("system\tFollow the desktop palette (Kanagawa fallback)");
-        for builtin in starcore::theme::BUILTINS {
+        for builtin in appearance::builtins() {
             let theme = appearance::Appearance::load(builtin.id)?;
             println!("{}\t{}", builtin.id, theme.name);
         }

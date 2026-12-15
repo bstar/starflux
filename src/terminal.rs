@@ -516,7 +516,7 @@ impl Terminal {
     }
     pub fn set_palette(&mut self, theme: &crate::appearance::Appearance) {
         self.native_dirty = true;
-        self.parser.callbacks_mut().palette = Some([theme.fg.clone(), theme.bg.clone()]);
+        self.parser.callbacks_mut().palette = Some([theme.term_fg.clone(), theme.term_bg.clone()]);
         #[cfg(target_os = "linux")]
         if let Some(native) = &self.native {
             native.set_palette(theme);
@@ -866,11 +866,11 @@ impl Terminal {
                     run.columns += columns;
                     run.text.push_str(&text);
                 } else {
-                    let fg = rgb(color(cell.fgcolor(), &theme.fg, theme));
+                    let fg = rgb(color(cell.fgcolor(), &theme.term_fg, theme));
                     let bg = rgb(if selected {
-                        theme.selection.clone()
+                        theme.term_selection.clone()
                     } else {
-                        color(cell.bgcolor(), &theme.bg, theme)
+                        color(cell.bgcolor(), &theme.term_bg, theme)
                     });
                     runs.push(Run {
                         text: text.into_owned(),
@@ -1406,13 +1406,13 @@ impl Terminal {
                     continue;
                 }
                 let selected = self.selected(row, col);
-                let fg = color(cell.fgcolor(), &theme.fg, theme)
+                let fg = color(cell.fgcolor(), &theme.term_fg, theme)
                     .parse::<Color>()
                     .unwrap_or(Color::Reset);
                 let bg = if selected {
-                    theme.selection.clone()
+                    theme.term_selection.clone()
                 } else {
-                    color(cell.bgcolor(), &theme.bg, theme)
+                    color(cell.bgcolor(), &theme.term_bg, theme)
                 }
                 .parse::<Color>()
                 .unwrap_or(Color::Reset);
@@ -1454,7 +1454,7 @@ impl Terminal {
     ) {
         let screen = self.display_screen();
         let (rows, cols) = screen.size();
-        let mut surface = self.surface(rect.width, rect.height, &theme.bg);
+        let mut surface = self.surface(rect.width, rect.height, &theme.term_bg);
         for row in 0..rows {
             let mut col = 0;
             while col < cols {
@@ -1498,16 +1498,16 @@ impl Terminal {
                 if r.width == 0 || r.height == 0 {
                     continue;
                 }
-                let mut fg = color(style.0, &theme.fg, theme);
-                let mut bg = color(style.1, &theme.bg, theme);
+                let mut fg = color(style.0, &theme.term_fg, theme);
+                let mut bg = color(style.1, &theme.term_bg, theme);
                 if style.3 {
                     std::mem::swap(&mut fg, &mut bg);
                 }
                 if style.5 {
-                    bg = theme.selection.clone();
-                    fg = theme.fg.clone();
+                    bg = theme.term_selection.clone();
+                    fg = theme.term_fg.clone();
                 }
-                if bg != theme.bg {
+                if bg != theme.term_bg {
                     surface.fill(r, &bg, 0);
                 }
                 if !text.trim().is_empty() {
@@ -1541,7 +1541,7 @@ impl Terminal {
             if x + self.cell_size()[0] <= rect.width && y + self.cell_size()[1] <= rect.height {
                 surface.nodes.push(Primitive::Border {
                     rect: R::new(x, y, self.cell_size()[0], self.cell_size()[1]),
-                    color: theme.accent.clone(),
+                    color: theme.term_cursor.clone(),
                     radius: 0,
                 });
             }

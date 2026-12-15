@@ -205,10 +205,14 @@ fn palette(theme: &crate::appearance::Appearance) -> Palette {
         })
     };
     Palette {
-        foreground: rgb(&theme.fg),
-        background: rgb(&theme.bg),
+        foreground: rgb(&theme.term_fg),
+        background: rgb(&theme.term_bg),
         ansi: std::array::from_fn(|i| {
-            rgb(theme.ansi.get(i).map(String::as_str).unwrap_or(&theme.fg))
+            rgb(theme
+                .ansi
+                .get(i)
+                .map(String::as_str)
+                .unwrap_or(&theme.term_fg))
         }),
     }
 }

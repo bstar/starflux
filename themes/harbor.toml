@@ -1,0 +1,38 @@
+# Harbor — Paper's light chrome around a deep navy terminal, so long sessions
+# stay easy on the eyes while navigation feels open.
+
+[meta]
+name = "Harbor"
+id = "harbor"
+author = "STAR"
+variant = "light"
+
+[base16]
+base00 = "#fcfdfe"
+base01 = "#f0f4f9"
+base02 = "#e3ebfb"
+base03 = "#7a8696"
+base04 = "#5e6877"
+base05 = "#011627"
+base06 = "#0b1e30"
+base07 = "#011627"
+base08 = "#d92d20"
+base09 = "#c2650a"
+base0A = "#b45309"
+base0B = "#047857"
+base0C = "#0e7490"
+base0D = "#2563eb"
+base0E = "#7c3aed"
+base0F = "#9f1239"
+
+# STAR/FLUX draws its terminals in this palette instead of the chrome's.
+[flux]
+shape = "soft"
+
+[flux.terminal]
+bg = "#0b1e30"
+fg = "#d6deeb"
+ansi = [
+  "#0b1e30", "#f07178", "#7fdbca", "#ecc48d", "#82aaff", "#c792ea", "#5fd7e8", "#d6deeb",
+  "#7f92a8", "#ff8a92", "#a1eedd", "#f4d6a8", "#a5c3ff", "#dbb3f2", "#8ae6f2", "#ffffff",
+]
