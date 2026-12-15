@@ -5707,7 +5707,8 @@ impl Workspace {
                     _ => {}
                 }
             }
-            if self.modal.is_none()
+            // A menu can open over a dialog too: the session dropdown's "…".
+            if (self.modal.is_none() || self.context_menu.is_some())
                 && let Input::Pointer {
                     action,
                     button,

@@ -147,6 +147,59 @@ impl Workspace {
             }
         }
     }
+    /// The menu of one session in the dropdown, beside its row: open,
+    /// rename, delete and the default, as the keys give them.
+    fn session_menu(&mut self, index: usize) -> Result<()> {
+        let (width, height) = (self.viewport.width as u16, self.viewport.height as u16);
+        let modal = self
+            .modal
+            .as_mut()
+            .context("Open the session manager first")?;
+        let picker = modal
+            .sessions
+            .as_mut()
+            .context("Open the session manager first")?;
+        let indices = picker.matches(modal.fields[0].1.text());
+        let position = indices
+            .iter()
+            .position(|i| *i == index)
+            .context("Session is not in the filtered list")?;
+        let entry = picker
+            .items
+            .get(index)
+            .context("Session no longer exists")?
+            .clone();
+        picker.selected = position;
+        let shown = position - picker.offset.min(position);
+        let row = crate::shelf::SessionDropdown::new(width, height, picker.external, indices.len())
+            .row(shown);
+        let item = |label: &str, hint: &str, action: &str| crate::shelf::MenuItem {
+            label: label.into(),
+            hint: hint.into(),
+            action: action.into(),
+        };
+        self.context_menu = Some(crate::shelf::ContextMenu {
+            position: [row.x + row.width - 8, row.y + 8],
+            title: entry.name,
+            subtitle: format!("{} · {}", entry.source, entry.detail),
+            items: vec![
+                item("Open", "Enter", "sessions:choose"),
+                item("Rename…", "F2", "sessions:rename"),
+                item("Delete…", "Del", "sessions:delete"),
+                item(
+                    if entry.is_default {
+                        "Clear default"
+                    } else {
+                        "Make default"
+                    },
+                    "",
+                    "sessions:default",
+                ),
+            ],
+            selected: Some(0),
+        });
+        Ok(())
+    }
     pub(super) fn session_action(&mut self, action: &str) -> Result<bool> {
         match action {
             "sessions:open" => {
@@ -171,11 +224,15 @@ impl Workspace {
             }
             _ => {}
         }
+        if let Some(index) = action.strip_prefix("sessions:more:") {
+            return self.session_menu(index.parse()?).map(|()| true);
+        }
         if action == "sessions:choose"
             || action == "sessions:delete"
             || action == "sessions:rename"
             || action == "sessions:default"
             || action.starts_with("sessions:row:")
+            || action.starts_with("sessions:pick:")
         {
             let modal = self
                 .modal
@@ -189,18 +246,24 @@ impl Workspace {
                 return Ok(true);
             }
             let indices = picker.matches(modal.fields[0].1.text());
-            let index = if let Some(index) = action.strip_prefix("sessions:row:") {
+            let index = if let Some(index) = action
+                .strip_prefix("sessions:row:")
+                .or_else(|| action.strip_prefix("sessions:pick:"))
+            {
                 index.parse::<usize>()?
             } else {
                 *indices
                     .get(picker.selected.min(indices.len().saturating_sub(1)))
                     .context("No session selected")?
             };
-            if action.starts_with("sessions:row:") {
+            if action.starts_with("sessions:row:") || action.starts_with("sessions:pick:") {
                 picker.selected = indices
                     .iter()
                     .position(|i| *i == index)
                     .context("Session is not in the filtered list")?;
+            }
+            // A row selects in the dialog; in the dropdown a pick opens.
+            if action.starts_with("sessions:row:") {
                 return Ok(true);
             }
             let entry = picker

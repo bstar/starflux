@@ -52,6 +52,9 @@ pub fn session_rows(width: u16, height: u16, cells: bool) -> usize {
         } else {
             usize::from(height.saturating_sub(9) / 2)
         }
+    } else if width >= 600 {
+        // Wide enough for the sidebar: the dropdown under "Sessions".
+        crate::shelf::SessionDropdown::capacity(height)
     } else if width < 524 || height < 324 {
         usize::from(650.min(height.saturating_sub(16)).saturating_sub(128) / 28)
     } else {

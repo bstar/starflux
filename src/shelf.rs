@@ -1702,6 +1702,9 @@ fn square_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surfac
         surface: foreground,
         soft: t.soft,
     };
+    if let Some(sessions) = m.modal.as_ref().and_then(|m| m.sessions.as_ref()) {
+        draw_session_dropdown(&mut fg, l, t, sessions);
+    }
     if m.git_open {
         draw_git(&mut fg, l, t, m);
     }
@@ -2229,7 +2232,9 @@ fn body_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surface)
             false,
         );
     }
-    if let Some(modal) = &m.modal {
+    // The session manager drops from the sidebar instead; see
+    // `square_surfaces`.
+    if let Some(modal) = m.modal.as_ref().filter(|m| m.sessions.is_none()) {
         draw_modal(&mut fg, l, t, modal)
     }
     (p.surface, fg.surface)
@@ -3098,6 +3103,259 @@ fn draw_sessions(p: &mut Pen, l: Layout, t: &Appearance, m: &SessionPicker) {
         false,
     );
 }
+/// Height of a session in the dropdown: its name over its detail.
+const SESSION_ROW: u16 = 44;
+/// Inner padding of the session dropdown.
+const SESSION_PAD: u16 = 6;
+/// Height of the dropdown's chrome around its rows when it is tallest:
+/// padding, the import heading, search, the rule, two actions and the footer.
+const SESSION_CHROME: u16 = 2 * SESSION_PAD + 30 + 38 + 9 + 60 + 22;
+
+/// Where the session dropdown falls from the "Sessions" label, and where
+/// its parts sit, so drawing and pointing agree.
+pub struct SessionDropdown {
+    pub panel: R,
+    heading: Option<R>,
+    search: R,
+    list: R,
+    actions: R,
+    footer: R,
+}
+impl SessionDropdown {
+    fn top() -> u16 {
+        if soft() { 58 } else { 48 }
+    }
+    /// The most sessions shown at once in a window `height` pixels tall.
+    pub fn capacity(height: u16) -> usize {
+        usize::from(height.saturating_sub(Self::top() + SESSION_CHROME + 12) / SESSION_ROW)
+            .clamp(1, 8)
+    }
+    pub fn new(width: u16, height: u16, external: bool, rows: usize) -> Self {
+        let shown = rows.clamp(1, Self::capacity(height)) as u16;
+        let (x, top) = (10, Self::top());
+        let w = 360.min(width.saturating_sub(20));
+        let inner = w.saturating_sub(2 * SESSION_PAD);
+        let mut y = top + SESSION_PAD;
+        let mut take = |h: u16, after: u16| {
+            let r = R::new(x + SESSION_PAD, y, inner, h);
+            y += h + after;
+            r
+        };
+        let heading = external.then(|| take(30, 0));
+        let search = take(32, 6);
+        let list = take(shown * SESSION_ROW, 9);
+        let actions = take(60, 0);
+        // The footer counts the sessions and gives the keys, so an empty
+        // list, which shows its status in place, has none.
+        let footer = take(if rows == 0 { 0 } else { 22 }, SESSION_PAD);
+        Self {
+            panel: R::new(x, top, w, y - top),
+            heading,
+            search,
+            list,
+            actions,
+            footer,
+        }
+    }
+    /// The `n`th visible session row.
+    pub fn row(&self, n: usize) -> R {
+        R::new(
+            self.list.x,
+            self.list.y + n as u16 * SESSION_ROW,
+            self.list.width,
+            SESSION_ROW,
+        )
+    }
+}
+
+/// The session manager as a dropdown under the sidebar's "Sessions"
+/// label: search, the sessions themselves (a click opens one, "…" manages
+/// it), then new and import.
+fn draw_session_dropdown(p: &mut Pen, l: Layout, t: &Appearance, m: &SessionPicker) {
+    let d = SessionDropdown::new(l.width, l.height, m.external, m.rows.len());
+    let r = d.panel;
+    // Capture the whole window, so a click outside closes the dropdown
+    // rather than reaching a session.
+    p.hit(R::new(0, 0, l.width, l.height), "modal:cancel");
+    if p.soft {
+        let shade = Appearance::blend(&t.bg, "#000000", 0.14);
+        p.rounded(
+            R::new(r.x.saturating_sub(1), r.y + 1, r.width + 2, r.height + 2),
+            &shade,
+            None,
+            11,
+        );
+        p.rounded(r, &t.raised, Some(&t.border), 10);
+    } else {
+        p.shadow(R::new(r.x + 4, r.y + 5, r.width, r.height), &t.bg);
+        p.boxed(r, &t.panel, &t.accent);
+    }
+    p.hit(r, "menu:panel");
+    if let Some(h) = d.heading {
+        p.faced_text(
+            R::new(h.x + 10, h.y + 6, h.width.saturating_sub(20), 20),
+            "Import a session",
+            &t.fg,
+            12,
+            TextFace::weight(TextFace::SEMIBOLD),
+        );
+    }
+    let field = d.search;
+    if p.soft {
+        p.rounded(field, &t.bg, Some(&t.border), 8);
+    } else {
+        p.fill(field, &t.bg);
+        p.border(field, &t.border);
+    }
+    let (text, ink) = if m.query.is_empty() {
+        ("Search sessions".to_string(), &t.muted)
+    } else {
+        (
+            crate::responsive::edit_window(
+                &m.query,
+                m.cursor,
+                usize::from(field.width.saturating_sub(24) / 7),
+            ),
+            &t.fg,
+        )
+    };
+    p.text(
+        R::new(
+            field.x + 10,
+            field.y + 7,
+            field.width.saturating_sub(20),
+            20,
+        ),
+        text,
+        ink,
+        12,
+        false,
+    );
+    let capacity = SessionDropdown::capacity(l.height);
+    if m.rows.is_empty() {
+        let row = d.row(0);
+        p.text(
+            R::new(row.x + 10, row.y + 13, row.width.saturating_sub(20), 20),
+            &m.status,
+            &t.muted,
+            11,
+            false,
+        );
+    }
+    for (position, (index, name, detail)) in m.rows.iter().enumerate().skip(m.offset).take(capacity)
+    {
+        let row = d.row(position - m.offset);
+        if position == m.selected {
+            if p.soft {
+                p.rounded(row, &t.selection, None, 8);
+            } else {
+                p.marked(
+                    row,
+                    &t.selection,
+                    R::new(row.x, row.y, 2, row.height),
+                    &t.accent,
+                );
+            }
+        }
+        p.hit(row, format!("sessions:pick:{index}"));
+        // The open session is marked with a dot in the accent.
+        let name = match name.strip_prefix("● ") {
+            Some(name) => {
+                if p.soft {
+                    p.rounded(R::new(row.x + 10, row.y + 13, 6, 6), &t.accent, None, 3);
+                } else {
+                    p.fill(R::new(row.x + 10, row.y + 13, 5, 5), &t.accent);
+                }
+                name
+            }
+            None => name.as_str(),
+        };
+        let more = if m.external { 0 } else { 30 };
+        let text_w = row.width.saturating_sub(24 + more + 6);
+        p.faced_text(
+            R::new(row.x + 24, row.y + 5, text_w, 20),
+            name,
+            &t.fg,
+            12,
+            TextFace::weight(TextFace::MEDIUM),
+        );
+        p.text(
+            R::new(row.x + 24, row.y + 24, text_w, 16),
+            detail,
+            &t.muted,
+            10,
+            false,
+        );
+        if !m.external {
+            let button = R::new(row.x + row.width - 30, row.y + 10, 24, 24);
+            for dot in 0..3 {
+                p.fill(
+                    R::new(button.x + 7 + dot * 5, button.y + 11, 2, 2),
+                    &t.muted,
+                );
+            }
+            p.hit(button, format!("sessions:more:{index}"));
+        }
+    }
+    let a = d.actions;
+    p.fill(
+        R::new(
+            r.x + 12,
+            a.y.saturating_sub(5),
+            r.width.saturating_sub(24),
+            1,
+        ),
+        &t.border,
+    );
+    let actions = if m.external {
+        [
+            ("New session…", "sessions:new"),
+            ("Saved sessions", "sessions:open"),
+        ]
+    } else {
+        [
+            ("New session…", "sessions:new"),
+            ("Import a session…", "sessions:import"),
+        ]
+    };
+    for (i, (label, action)) in actions.into_iter().enumerate() {
+        let row = R::new(a.x, a.y + i as u16 * 30, a.width, 30);
+        p.text(
+            R::new(row.x + 10, row.y + 6, row.width.saturating_sub(20), 20),
+            label,
+            &t.fg,
+            12,
+            false,
+        );
+        p.hit(row, action);
+    }
+    // With no rows, the status already stands in the list.
+    let f = d.footer;
+    if !m.rows.is_empty() {
+        p.text(
+            R::new(f.x + 10, f.y + 3, f.width.saturating_sub(20), 18),
+            &m.status,
+            &t.muted,
+            10,
+            false,
+        );
+    }
+    if !m.external && !m.rows.is_empty() {
+        let hint = "Enter open · F2 rename · Del delete";
+        let w = if p.soft {
+            sans_width(hint, 10, false).ceil() as u16
+        } else {
+            hint.chars().count() as u16 * 6
+        };
+        p.text(
+            R::new(f.x + f.width.saturating_sub(w + 10), f.y + 3, w + 2, 18),
+            hint,
+            &t.muted,
+            10,
+            false,
+        );
+    }
+}
 fn compact_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surface) {
     let mut p = Pen::new(l.width, l.height, &t.bg).themed(t);
     let mut fg = Pen::new(l.width, l.height, "transparent").themed(t);
@@ -3390,6 +3648,21 @@ pub fn minimum_surface(width: u16, height: u16, t: &Appearance) -> Surface {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn session_dropdown_fits_the_window() {
+        for (width, height) in [(600, 360), (1200, 800), (2400, 1600)] {
+            let capacity = SessionDropdown::capacity(height);
+            assert!((1..=8).contains(&capacity));
+            for (external, rows) in [(false, 0), (false, 40), (true, 3)] {
+                let d = SessionDropdown::new(width, height, external, rows);
+                assert!(d.panel.x + d.panel.width <= width);
+                assert!(d.panel.y + d.panel.height <= height, "{width}x{height}");
+                let last = d.row(rows.clamp(1, capacity) - 1);
+                assert!(last.y + last.height <= d.actions.y);
+                assert_eq!(d.heading.is_some(), external);
+            }
+        }
+    }
     fn tab(
         failed: usize,
         working: usize,
