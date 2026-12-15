@@ -14,8 +14,8 @@ const CARD_MARGIN: u16 = 18;
 const CARD_PADDING: u16 = 12;
 const SOFT_TEXT_STEP: u16 = 1;
 /// Sidebar names and their detail lines in soft themes, before the step.
-const SOFT_NAME: u16 = 10;
-const SOFT_DETAIL: u16 = 10;
+const SOFT_NAME: u16 = 12;
+const SOFT_DETAIL: u16 = 11;
 static SOFT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// Lay out later windows for a soft theme or a square one.
 pub fn set_soft(soft: bool) {
@@ -1416,7 +1416,7 @@ fn square_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surfac
         // Leave the activity mark its own column: before the name when soft.
         let label = R::new(
             44 + indent,
-            top + 2,
+            if p.soft { top + 3 } else { top + 2 },
             content_right.saturating_sub(
                 if (working || background) && !p.soft {
                     76
@@ -1574,9 +1574,9 @@ fn square_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surfac
         p.faced_text(
             R::new(
                 44 + indent,
-                top + 21,
+                if p.soft { top + 24 } else { top + 21 },
                 content_right.saturating_sub(44 + indent),
-                13,
+                if p.soft { 15 } else { 13 },
             ),
             detail,
             match tone {
