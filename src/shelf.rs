@@ -804,6 +804,45 @@ pub fn project_mark(project: &ProjectTab<'_>) -> Option<&'static str> {
         None
     }
 }
+/// Tracking for portfolio labels, in pixels between letters.
+const LABEL_TRACKING: u16 = 1;
+
+/// Sets a soft portfolio label letter by letter with open tracking, and
+/// returns its width.
+fn tracked_label(p: &mut Pen, r: R, label: &str, ink: &str) -> u16 {
+    let size = SOFT_NAME - 1;
+    let width = |s: &str| {
+        starcore::terminal_graphics::text::ui_sans_width(s, f32::from(size + SOFT_TEXT_STEP), true)
+            .ceil() as u16
+    };
+    let mut x = 0;
+    for c in label.chars() {
+        let glyph = c.encode_utf8(&mut [0; 4]).to_string();
+        let advance = width(&glyph);
+        if x >= r.width {
+            break;
+        }
+        p.text(
+            R::new(r.x + x, r.y + 1, r.width - x, r.height),
+            glyph,
+            ink,
+            size,
+            true,
+        );
+        x += advance + LABEL_TRACKING;
+    }
+    x.saturating_sub(LABEL_TRACKING)
+}
+
+/// Whether row `n` is a project inside an open portfolio.
+fn in_portfolio(m: &Model<'_>, n: usize) -> bool {
+    m.projects[..n]
+        .iter()
+        .rev()
+        .find(|p| p.id.starts_with("category:") || p.id.starts_with("category-end:"))
+        .is_some_and(|p| p.id.starts_with("category:"))
+}
+
 /// Strength of the activity wave over letter `index` of a working project's
 /// name, so names in both presentations shimmer the same way.
 pub fn name_wave(index: usize, length: usize, phase: u16, row: usize, reduced: bool) -> f64 {
@@ -1172,6 +1211,19 @@ fn square_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surfac
             if m.project_hover == Some(project.id) || drop_target {
                 p.highlight(R::new(0, y, content_right, header_height), &sidebar.hover);
             }
+            if p.soft {
+                p.rounded(
+                    R::new(
+                        10,
+                        y + 4,
+                        content_right.saturating_sub(10),
+                        header_height - 8,
+                    ),
+                    &t.raised,
+                    Some(&t.border),
+                    8,
+                );
+            }
             let collapsed = project.name.starts_with('▸');
             let name = project
                 .name
@@ -1191,7 +1243,7 @@ fn square_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surfac
             let inset = (size - glyph) / 2;
             let disclosure = R::new(20, title.y + (title.height - size) / 2, size, size);
             if p.soft {
-                p.rounded(disclosure, &sidebar.background, Some(&t.muted), 5);
+                p.rounded(disclosure, &t.raised, Some(&t.muted), 3);
             } else {
                 p.border(disclosure, &t.muted);
             }
@@ -1205,17 +1257,22 @@ fn square_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surfac
                     ink,
                 );
             }
+            if p.soft {
+                // Each portfolio opens on a raised card of its own, and a
+                // guide runs from the disclosure down beside its projects.
+                if !collapsed {
+                    let top = y + header_height - 4;
+                    p.fill(
+                        R::new(25, top, 1, (y + header_height).saturating_sub(top)),
+                        &t.border,
+                    );
+                }
+            }
             match name.rsplit_once(" (").filter(|_| p.soft) {
-                // Soft headers set the name in bold and its count muted.
+                // Soft headers set the name as a tracked capital label, apart
+                // from the project names beneath it, and its count muted.
                 Some((label, count)) => {
-                    p.text(title, label, ink, SOFT_NAME, true);
-                    let x = starcore::terminal_graphics::text::ui_sans_width(
-                        label,
-                        f32::from(SOFT_NAME + SOFT_TEXT_STEP),
-                        true,
-                    )
-                    .ceil() as u16
-                        + 7;
+                    let x = tracked_label(&mut p, title, &label.to_uppercase(), ink) + 8;
                     if x < title.width {
                         p.text(
                             R::new(title.x + x, title.y, title.width - x, title.height),
@@ -1268,6 +1325,9 @@ fn square_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surfac
         }
         let selected = project.id == m.project;
         let row = crate::categories::row_height(project.id);
+        if p.soft && in_portfolio(m, n) {
+            p.fill(R::new(25, y, 1, row), &t.border);
+        }
         // Soft rows are taller: centre the two lines in them.
         let top = y + (row - 34) / 2;
         if m.project_hover == Some(project.id) {
