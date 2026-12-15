@@ -13,7 +13,7 @@ const CARD_PADDING: u16 = 12;
 const SOFT_TEXT_STEP: u16 = 1;
 /// Sidebar names and their detail lines in soft themes, before the step.
 const SOFT_NAME: u16 = 10;
-const SOFT_DETAIL: u16 = 9;
+const SOFT_DETAIL: u16 = 10;
 static SOFT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// Lay out later windows for a soft theme or a square one.
 pub fn set_soft(soft: bool) {
