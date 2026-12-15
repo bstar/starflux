@@ -10,7 +10,9 @@ teammates are listed on the status line or as "still running" on a finished
 turn. Between turns, background shells or monitors on the status line report
 `background`: the project row says "running in background" and its mark turns
 dimmer and at half the speed of work, so a server that runs for days does not
-look like work in progress.
+look like work in progress. The status line can still name a shell after it
+has exited, so `background` also needs a live child of the agent outside its
+process group, which is where its background shells run.
 A plan approval or question dialog, with the cursor on a numbered choice,
 reports needs input and marks the project with "?". A fresh report of a finished
 turn does not override a screen that shows activity or a prompt; the inspector

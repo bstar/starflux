@@ -658,6 +658,7 @@ fn dispatch(request: Value) -> Result<Value> {
                     } else {
                         "stopped"
                     });
+                    let mut agent = None;
                     if info["alive"] == true {
                         let observed = source_broker::process::inspect(&source)?;
                         info["command"] = json!(observed.command);
@@ -666,16 +667,24 @@ fn dispatch(request: Value) -> Result<Value> {
                         info["agent_pid"] = json!(observed.agent.as_ref().map(|a| a.pid));
                         info["agent_start_ticks"] =
                             json!(observed.agent.as_ref().map(|a| a.start_ticks));
+                        agent = observed.agent;
                     }
                     info["output_fingerprint"] =
                         json!(format!("native:{}:{}", source.id, info["revision"]));
                     if info["agent"].is_string() || request["include_screen"] == true {
                         let screen = connection
                             .call(source_broker::Action::Screen { source, history: 0 })?;
-                        if info["agent"].is_string() {
-                            info["state"] = json!(crate::activity::screen_state(
-                                screen["text"].as_str().unwrap_or_default()
-                            ));
+                        if let Some(agent) = &agent {
+                            let state = crate::activity::screen_state(
+                                screen["text"].as_str().unwrap_or_default(),
+                            );
+                            info["state"] = json!(if state == "background"
+                                && !source_broker::process::has_background_job(agent)
+                            {
+                                "idle"
+                            } else {
+                                state
+                            });
                         }
                         info["saved_screen"] = screen["screen"].clone();
                     }

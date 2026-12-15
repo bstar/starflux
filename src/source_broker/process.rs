@@ -127,3 +127,60 @@ pub fn inspect(reference: &Reference) -> Result<Observation> {
         agent,
     })
 }
+/// Whether the agent still has a background job: a live child that left the
+/// agent's process group, as its background shells and monitors do. An agent's
+/// screen keeps naming a job it started until it next redraws, so the screen
+/// alone cannot say the job has ended.
+pub fn has_background_job(agent: &Agent) -> bool {
+    let Ok(stat) = fs::read_to_string(format!("/proc/{}/stat", agent.pid)) else {
+        return false;
+    };
+    let Some(group) = stat_fields(&stat).and_then(|f| f.get(2).and_then(|s| s.parse().ok())) else {
+        return false;
+    };
+    if start_ticks(agent.pid).ok() != Some(agent.start_ticks) {
+        return false;
+    }
+    let Ok(tasks) = fs::read_dir(format!("/proc/{}/task", agent.pid)) else {
+        return false;
+    };
+    tasks
+        .flatten()
+        .take(256)
+        .filter_map(|task| fs::read_to_string(task.path().join("children")).ok())
+        .flat_map(|children| {
+            children
+                .split_whitespace()
+                .filter_map(|s| s.parse::<u32>().ok())
+                .take(64)
+                .collect::<Vec<_>>()
+        })
+        .any(|child| {
+            fs::read_to_string(format!("/proc/{child}/stat"))
+                .is_ok_and(|stat| detached_job(&stat, group))
+        })
+}
+fn stat_fields(stat: &str) -> Option<Vec<&str>> {
+    Some(stat.rsplit_once(')')?.1.split_whitespace().collect())
+}
+fn detached_job(stat: &str, agent_group: u32) -> bool {
+    stat_fields(stat).is_some_and(|f| {
+        !matches!(f.first(), Some(&"Z" | &"X" | &"x"))
+            && f.get(2)
+                .and_then(|s| s.parse::<u32>().ok())
+                .is_some_and(|g| g != agent_group)
+    })
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn only_live_children_outside_the_agent_group_are_background_jobs() {
+        let shell = "539699 (bash) S 3661575 539699 539699 0 -1 4194560 0";
+        let zombie = "3661577 (omarchy-agent-a) Z 3661575 3661575 53887 34816 3661575 0";
+        let helper = "4000 (mcp server) S 3661575 3661575 53887 34816 3661575 0";
+        assert!(detached_job(shell, 3661575));
+        assert!(!detached_job(zombie, 3661575));
+        assert!(!detached_job(helper, 3661575));
+    }
+}
