@@ -93,6 +93,27 @@ pub fn screen_state(text: &str) -> &'static str {
         state => state,
     }
 }
+/// Claude Code keeps a spinner at the start of the terminal title for its
+/// whole turn: braille dots, or `◐◓◑◒` from 2.1.228; an idle title starts
+/// with `✳`. Unlike the busy line, the title does not drop out while the
+/// screen redraws between tool calls.
+pub fn title_working(title: &str) -> bool {
+    let mut chars = title.trim_start().chars();
+    chars
+        .next()
+        .is_some_and(|c| matches!(c, '\u{2800}'..='\u{28ff}' | '◐' | '◓' | '◑' | '◒'))
+        && chars.next().is_none_or(char::is_whitespace)
+}
+/// The screen's state with the title's: a spinning title marks a turn in
+/// progress even when the busy line is not on screen, while a question or an
+/// approval the screen shows still comes first.
+pub fn titled_state(screen: &'static str, title: &str) -> &'static str {
+    if matches!(screen, "idle" | "background") && title_working(title) {
+        "working"
+    } else {
+        screen
+    }
+}
 /// Background shells and monitors on Claude Code's status line, below its
 /// input box: `⏵⏵ bypass permissions on · 1 shell, 1 monitor · ↓ to manage`.
 /// Finished-turn lines (`· 1 monitor still running`) stay in the transcript
@@ -504,6 +525,24 @@ pub fn inspect(projects: &[Config]) -> BTreeMap<String, Activity> {
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_spinning_title_keeps_a_turn_working_between_redraws() {
+        for title in ["⠋ Fix the sidebar", "◐ Fix the sidebar", "  ⠙ task", "◒"] {
+            assert!(title_working(title), "{title}");
+            assert_eq!(titled_state("idle", title), "working");
+            assert_eq!(titled_state("background", title), "working");
+        }
+        for title in ["✳ Fix the sidebar", "", "task ⠋", "⠋task", "Claude Code"] {
+            assert!(!title_working(title), "{title}");
+            assert_eq!(titled_state("idle", title), "idle");
+        }
+        assert_eq!(titled_state("needs_input", "⠋ task"), "needs_input");
+        assert_eq!(
+            titled_state("waiting_for_approval", "◐ task"),
+            "waiting_for_approval"
+        );
+    }
+
     use super::*;
     #[test]
     fn claude_code_busy_lines_are_working() {

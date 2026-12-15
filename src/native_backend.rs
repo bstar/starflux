@@ -672,12 +672,49 @@ fn dispatch(request: Value) -> Result<Value> {
                     info["output_fingerprint"] =
                         json!(format!("native:{}:{}", source.id, info["revision"]));
                     if info["agent"].is_string() || request["include_screen"] == true {
-                        let screen = connection
-                            .call(source_broker::Action::Screen { source, history: 0 })?;
+                        let mut screen = connection.call(source_broker::Action::Screen {
+                            source: source.clone(),
+                            history: 0,
+                        })?;
                         if let Some(agent) = &agent {
-                            let state = crate::activity::screen_state(
-                                screen["text"].as_str().unwrap_or_default(),
-                            );
+                            let titled = |screen: &Value, info: &Value| {
+                                crate::activity::titled_state(
+                                    crate::activity::screen_state(
+                                        screen["text"].as_str().unwrap_or_default(),
+                                    ),
+                                    info["terminal_metadata"]["title"]
+                                        .as_str()
+                                        .unwrap_or_default(),
+                                )
+                            };
+                            let mut state = titled(&screen, &info);
+                            // A turn ends only when the screen agrees a few reads
+                            // running: between tool calls Claude Code redraws
+                            // briefly without its busy line.
+                            if matches!(state, "idle" | "background")
+                                && working_sources().contains(&source.id)
+                            {
+                                for _ in 0..IDLE_CONFIRMATIONS {
+                                    std::thread::sleep(IDLE_RECHECK);
+                                    screen = connection.call(source_broker::Action::Screen {
+                                        source: source.clone(),
+                                        history: 0,
+                                    })?;
+                                    let latest =
+                                        connection.call(source_broker::Action::Inspect {
+                                            source: source.clone(),
+                                        })?;
+                                    state = titled(&screen, &latest);
+                                    if state == "working" {
+                                        break;
+                                    }
+                                }
+                            }
+                            if state == "working" {
+                                working_sources().insert(source.id.clone());
+                            } else {
+                                working_sources().remove(&source.id);
+                            }
                             info["state"] = json!(if state == "background"
                                 && !source_broker::process::has_background_job(agent)
                             {
@@ -1711,6 +1748,19 @@ pub fn run_query(encoded: &str) -> Result<()> {
 #[cfg(not(target_os = "linux"))]
 pub fn run_query(_: &str) -> Result<()> {
     anyhow::bail!("Native source owner requires Linux")
+}
+
+/// Further screen reads before a working agent is shown idle, and the wait
+/// between them.
+const IDLE_CONFIRMATIONS: usize = 2;
+const IDLE_RECHECK: std::time::Duration = std::time::Duration::from_millis(100);
+/// Native sources whose last inspection found a turn in progress.
+fn working_sources() -> std::sync::MutexGuard<'static, std::collections::BTreeSet<String>> {
+    static WORKING: std::sync::Mutex<std::collections::BTreeSet<String>> =
+        std::sync::Mutex::new(std::collections::BTreeSet::new());
+    WORKING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 #[cfg(test)]
