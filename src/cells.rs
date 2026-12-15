@@ -187,12 +187,17 @@ impl Workspace {
         if self.cells {
             pixels(self.viewport, self.cell_layout().canvas)
         } else {
-            crate::shelf::Layout::new(
+            let canvas = crate::shelf::Layout::new(
                 self.viewport.width as u16,
                 self.viewport.height as u16,
                 self.state.space,
             )
-            .canvas
+            .canvas;
+            if self.state.space == Space::Apps {
+                canvas
+            } else {
+                snap_to_cells(canvas, self.viewport)
+            }
         }
     }
     pub(super) fn cell_pane_geometry(&self) -> crate::panes::Layout {
@@ -428,8 +433,41 @@ impl Workspace {
     }
 }
 
+/// Shrink a pixel rectangle to the whole cells inside it. Terminals draw
+/// whole cells; every part of the presentation must agree on their edges.
+pub(crate) fn snap_to_cells(r: PixelRect, v: Viewport) -> PixelRect {
+    let cols = u32::from(v.columns.max(1));
+    let rows = u32::from(v.rows.max(1));
+    let (w, h) = (v.width.max(1), v.height.max(1));
+    let x = (u32::from(r.x) * cols).div_ceil(w);
+    let y = (u32::from(r.y) * rows).div_ceil(h);
+    let right = ((u32::from(r.x) + u32::from(r.width)) * cols / w).max(x + 1);
+    let bottom = ((u32::from(r.y) + u32::from(r.height)) * rows / h).max(y + 1);
+    let px = |n: u32, size: u32, count: u32| (n * size / count) as u16;
+    PixelRect::new(
+        px(x, w, cols),
+        px(y, h, rows),
+        px(right, w, cols) - px(x, w, cols),
+        px(bottom, h, rows) - px(y, h, rows),
+    )
+}
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn snapped_canvases_cover_only_whole_cells() {
+        let v = Viewport {
+            columns: 216,
+            rows: 130,
+            width: 1512,
+            height: 2080,
+            ..Default::default()
+        };
+        let r = super::snap_to_cells(PixelRect::new(282, 175, 1200, 1856), v);
+        assert_eq!([r.x % 7, r.y % 16, r.width % 7, r.height % 16], [0; 4]);
+        assert!(r.x >= 282 && r.y >= 175);
+        assert!(r.x + r.width <= 1482 && r.y + r.height <= 2031);
+        assert!(r.x - 282 < 7 && 1482 - (r.x + r.width) < 7);
+    }
     use super::*;
     fn viewport(columns: u16, rows: u16) -> Viewport {
         Viewport {

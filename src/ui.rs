@@ -5051,7 +5051,9 @@ impl Workspace {
             return scene;
         }
         let layout = crate::shelf::Layout::new(v.width as u16, v.height as u16, self.state.space);
-        let content = layout.canvas;
+        // Terminal content sits on whole cells, so its edges match the
+        // native terminal cells and leave no part-cell gap.
+        let content = self.presentation_canvas();
         let direct = self.desktop.is_none() && self.state.space != Space::Apps;
         let width = if self.state.space != Space::Apps {
             u32::from(content.width)
