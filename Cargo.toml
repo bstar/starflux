@@ -13,7 +13,7 @@ exclude = ["vendor/vt100"]
 resolver = "2"
 
 [workspace.dependencies]
-starcore = { git = "https://github.com/bstar/starcore", rev = "84a7ff53c4e4e53bc396087946969726c95ef8b8", version = "0.27", default-features = false, features = ["terminal-graphics", "media"] }
+starcore = { git = "https://github.com/bstar/starcore", rev = "9ce21e260d91499f8f244fc7efbefadcd550c985", version = "0.27", default-features = false, features = ["terminal-graphics", "media"] }
 
 [features]
 default = ["lossless-canvas", "gpu-renderer"]
