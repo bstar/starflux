@@ -131,7 +131,7 @@ mod tests {
         let launched = with_session_hook(
             argv("env A=1 /usr/bin/claude --model opus --permission-mode=plan hello"),
             "/opt/starflux",
-            Some("custom:starflux-paper"),
+            Some("custom:starflux-harbor"),
         );
         assert_eq!(
             &launched[..4],
@@ -142,7 +142,7 @@ mod tests {
             &argv("--model opus --permission-mode=plan hello")[..]
         );
         let settings: serde_json::Value = serde_json::from_str(&launched[4]).unwrap();
-        assert_eq!(settings["theme"], "custom:starflux-paper");
+        assert_eq!(settings["theme"], "custom:starflux-harbor");
         for event in super::EVENTS {
             assert_eq!(settings["hooks"][event], settings["hooks"]["SessionStart"]);
         }

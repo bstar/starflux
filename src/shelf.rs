@@ -3595,7 +3595,7 @@ mod tests {
                 .any(|n| matches!(n, Primitive::Text { mono: true, .. }));
             (rounded, mono, pen.surface.ui_sans)
         };
-        assert_eq!(draw("paper"), (true, false, true));
+        assert_eq!(draw("harbor"), (true, false, true));
         assert_eq!(draw("kanagawa"), (false, true, false));
     }
     #[test]

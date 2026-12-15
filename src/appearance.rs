@@ -8,10 +8,6 @@ use starcore::theme::{Builtin, Theme, ThemeFile, Variant, color::Rgb};
 /// themes.
 pub const FLUX_THEMES: &[Builtin] = &[
     Builtin {
-        id: "paper",
-        toml: include_str!("../themes/paper.toml"),
-    },
-    Builtin {
         id: "harbor",
         toml: include_str!("../themes/harbor.toml"),
     },
@@ -42,6 +38,15 @@ struct TerminalTable {
     bg: String,
     fg: String,
     ansi: Vec<String>,
+}
+
+/// A retired palette's successor, so settings that name it keep working:
+/// Paper's chrome was Harbor's with a slightly different navy terminal.
+fn retired(id: &str) -> &str {
+    match id {
+        "paper" => "harbor",
+        id => id,
+    }
 }
 
 pub fn default_theme() -> String {
@@ -133,6 +138,7 @@ impl Appearance {
         }
     }
     pub fn load(id: &str) -> Result<Self> {
+        let id = retired(id);
         let file = if id == "system" {
             starcore::theme::system::theme()
                 .map(|(file, _)| file)
@@ -353,6 +359,11 @@ impl Appearance {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn paper_settings_open_harbor() {
+        assert_eq!(Appearance::load("paper").unwrap().id, "harbor");
+        assert!(builtins().all(|b| b.id != "paper"));
+    }
     #[test]
     fn every_palette_has_readable_semantic_text() {
         for b in builtins() {

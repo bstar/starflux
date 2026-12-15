@@ -179,19 +179,19 @@ mod tests {
             }
         }
         // Soft themes set a dark terminal card on a light page.
-        let paper = document(&Appearance::load("paper").unwrap());
-        assert_eq!(paper["base"], "dark");
+        let harbor = document(&Appearance::load("harbor").unwrap());
+        assert_eq!(harbor["base"], "dark");
     }
 
     #[test]
     fn a_theme_file_is_written_once_and_named_for_its_theme() {
         let dir = tempfile::tempdir().unwrap();
-        let t = Appearance::load("paper").unwrap();
-        assert_eq!(slug(&t), "starflux-paper");
-        write_into(dir.path(), "starflux-paper", &t).unwrap();
-        let path = dir.path().join("starflux-paper.json");
+        let t = Appearance::load("harbor").unwrap();
+        assert_eq!(slug(&t), "starflux-harbor");
+        write_into(dir.path(), "starflux-harbor", &t).unwrap();
+        let path = dir.path().join("starflux-harbor.json");
         let written = std::fs::metadata(&path).unwrap().modified().unwrap();
-        write_into(dir.path(), "starflux-paper", &t).unwrap();
+        write_into(dir.path(), "starflux-harbor", &t).unwrap();
         assert_eq!(
             std::fs::metadata(&path).unwrap().modified().unwrap(),
             written
