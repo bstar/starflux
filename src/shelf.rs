@@ -1330,7 +1330,10 @@ fn square_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surfac
         } else {
             &t.fg
         };
-        if project.name.is_ascii() {
+        // Soft names are shaped whole, with the font's own kerning and
+        // fractional advances; only a working name, whose letters each take
+        // the wave's colour, is set letter by letter.
+        if project.name.is_ascii() && (!p.soft || project.working > 0) {
             // Fixed mono positions keep names still as the activity wave passes.
             // A broad crest travels back and forth across the actual name;
             // short names no longer spend most of a cycle outside the wave.
