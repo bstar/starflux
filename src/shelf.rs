@@ -652,52 +652,77 @@ impl Pen {
         self.hit(r, action);
     }
     fn diagonal_grid(&mut self, bounds: R, color: &str) {
+        const PERIOD: u16 = 34; // 24px perpendicular spacing, rotated by 45°.
+        let period = u32::from(PERIOD);
+        if !self.tiled(bounds, color, "diagonal", [PERIOD, PERIOD], |x, y| {
+            (x + y).is_multiple_of(period) || (x + period - y).is_multiple_of(period)
+        }) {
+            self.grid(bounds, color);
+        }
+    }
+    /// The soft sidebar's texture: two-pixel dots every 16 pixels, each row
+    /// set half a step over from the last. Returns whether it was drawn.
+    fn dot_grid(&mut self, bounds: R, color: &str) -> bool {
+        self.tiled(bounds, color, "dots", [16, 32], |x, y| {
+            let dot =
+                |left: u32, top: u32| (left..left + 2).contains(&x) && (top..top + 2).contains(&y);
+            dot(2, 6) || dot(10, 22)
+        })
+    }
+    /// Fill `bounds` with one tile repeated at whole pixels, drawn once in
+    /// `color` where `ink` holds and clear elsewhere, so a pattern costs one
+    /// sprite however large it is. Returns false if the tile can't be made.
+    fn tiled(
+        &mut self,
+        bounds: R,
+        color: &str,
+        kind: &str,
+        [width, height]: [u16; 2],
+        ink: impl Fn(u32, u32) -> bool,
+    ) -> bool {
         use std::{
             collections::VecDeque,
             sync::{Mutex, OnceLock},
         };
         type Tiles = VecDeque<(String, String, String)>;
         static TILES: OnceLock<Mutex<Tiles>> = OnceLock::new();
-        const PERIOD: u16 = 34; // 24px perpendicular spacing, rotated by 45°.
         let Some(bounds) = self.clip(bounds) else {
-            return;
+            return true;
         };
+        let key = format!("{kind}:{color}");
         let tile = (|| {
             let mut tiles = TILES.get_or_init(Mutex::default).lock().ok()?;
-            if let Some((_, id, png)) = tiles.iter().find(|(ink, _, _)| ink == color) {
+            if let Some((_, id, png)) = tiles.iter().find(|(k, _, _)| *k == key) {
                 return Some((id.clone(), png.clone()));
             }
-            let ink = starcore::theme::color::Rgb::parse_hex(color).ok()?;
-            let image =
-                starcore::image::RgbaImage::from_fn(PERIOD.into(), PERIOD.into(), |x, y| {
-                    if (x + y).is_multiple_of(u32::from(PERIOD))
-                        || (x + u32::from(PERIOD) - y).is_multiple_of(u32::from(PERIOD))
-                    {
-                        starcore::image::Rgba([ink.r, ink.g, ink.b, 255])
-                    } else {
-                        starcore::image::Rgba([0, 0, 0, 0])
-                    }
-                });
+            let c = starcore::theme::color::Rgb::parse_hex(color).ok()?;
+            let image = starcore::image::RgbaImage::from_fn(width.into(), height.into(), |x, y| {
+                if ink(x, y) {
+                    starcore::image::Rgba([c.r, c.g, c.b, 255])
+                } else {
+                    starcore::image::Rgba([0, 0, 0, 0])
+                }
+            });
             let (id, png) = starcore::terminal_graphics::assets::encode_skin(&image).ok()?;
             if tiles.len() == 32 {
                 tiles.pop_front();
             }
-            tiles.push_back((color.into(), id.clone(), png.clone()));
+            tiles.push_back((key, id.clone(), png.clone()));
             Some((id, png))
         })();
         let Some((asset, png)) = tile else {
-            self.grid(bounds, color);
-            return;
+            return false;
         };
         self.surface.assets.insert(asset.clone(), Some(png));
         self.surface.nodes.push(Primitive::Sprite {
             rect: bounds,
             asset,
-            source: R::new(0, 0, PERIOD, PERIOD),
+            source: R::new(0, 0, width, height),
             // Zero corner insets select unscaled, integer-pixel repetition.
             insets: Some([0; 4]),
             tint: None,
         });
+        true
     }
     fn grid(&mut self, r: R, c: &str) {
         for x in (r.x..r.x + r.width).step_by(24) {
@@ -1180,6 +1205,8 @@ fn round_window(surface: &mut Surface, outside: &str, radius: u16) {
         surface.fill(R::new(x, y, 1, 1), &color, 0);
     }
 }
+/// Height of the soft sidebar's header band, the brand and sessions.
+const SIDEBAR_BAND: u16 = 58;
 fn square_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surface) {
     if l.sidebar.width == 0 {
         return compact_surfaces(l, t, m);
@@ -1204,8 +1231,34 @@ fn square_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surfac
     // Keep the drafting grid over the sidebar's own theme-specific background.
     p.fill(R::new(0, 0, w, l.height), &sidebar.background);
     let grid = R::new(0, 48, w.saturating_sub(1), l.height.saturating_sub(48));
+    // Soft themes lift the light ground toward the ink and the dark one
+    // toward white, by `amount`, for the header band and the dots.
+    let dark = {
+        use starcore::theme::color::Rgb;
+        Rgb::parse_hex(&sidebar.background)
+            .is_ok_and(|c| c.contrast(Rgb::new(255, 255, 255)) > c.contrast(Rgb::new(0, 0, 0)))
+    };
+    let lift = |amount: f64| {
+        if dark {
+            Appearance::blend(&sidebar.background, "#ffffff", amount * 0.75)
+        } else {
+            Appearance::blend(&sidebar.background, &t.fg, amount)
+        }
+    };
     if t.soft {
-        // Soft themes keep the sidebar plain.
+        // A quiet dot texture under the list, where the peer draws artwork;
+        // a renderer without it keeps the sidebar plain.
+        if m.native_skins {
+            p.dot_grid(
+                R::new(
+                    0,
+                    SIDEBAR_BAND + 1,
+                    w.saturating_sub(1),
+                    l.height.saturating_sub(SIDEBAR_BAND + 1),
+                ),
+                &lift(0.16),
+            );
+        }
     } else if m.native_skins {
         p.diagonal_grid(grid, &t.grid);
     } else {
@@ -1214,10 +1267,16 @@ fn square_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surfac
     p.fill(R::new(w.saturating_sub(1), 0, 1, l.height), &t.border);
     // Soft themes leave the design's air above the brand.
     let drop = if t.soft { 10 } else { 0 };
-    p.fill(
-        R::new(0, 0, w.saturating_sub(1), 48 + drop),
-        &sidebar.background,
-    );
+    if t.soft {
+        // The brand and session switcher sit on a band of their own.
+        p.fill(
+            R::new(0, 0, w.saturating_sub(1), SIDEBAR_BAND),
+            &lift(0.045),
+        );
+        p.fill(R::new(0, SIDEBAR_BAND, w.saturating_sub(1), 1), &t.border);
+    } else {
+        p.fill(R::new(0, 0, w.saturating_sub(1), 48), &sidebar.background);
+    }
     p.hit(
         R::new(0, 0, w.saturating_sub(1), 48 + drop),
         "sessions:open",
