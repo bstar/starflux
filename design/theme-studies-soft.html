@@ -1,0 +1,363 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>STAR/FLUX — Soft theme studies</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root {
+    --sans: "Inter", "Inter Variable", system-ui, -apple-system, "Segoe UI", sans-serif;
+    --mono: "JetBrains Mono", "JetBrainsMono Nerd Font", "JetBrainsMono NF", ui-monospace, monospace;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: #eef1f5; color: #011627; font: 15px/1.5 var(--sans);
+  }
+  .page { max-width: 1320px; margin: 0 auto; padding: 48px 32px 96px; }
+  h1 { font-size: 34px; letter-spacing: -0.03em; font-weight: 600; margin: 0 0 8px; }
+  .lede { color: #4b5563; max-width: 760px; margin: 0 0 28px; }
+  .controls { display: flex; gap: 12px; flex-wrap: wrap; align-items: center; margin-bottom: 40px; }
+  .seg { display: inline-flex; background: #fff; border: 1px solid #e5e7eb; border-radius: 999px; padding: 4px; }
+  .seg button {
+    border: 0; background: transparent; font: 14px var(--sans); color: #4b5563;
+    padding: 7px 16px; border-radius: 999px; cursor: pointer;
+  }
+  .seg button[aria-pressed="true"] { background: #011627; color: #fff; }
+  .hint { color: #5e6877; font-size: 13px; }
+
+  section.study { margin: 0 0 72px; }
+  .study-head { display: flex; align-items: baseline; gap: 14px; margin-bottom: 6px; }
+  .study-head h2 { margin: 0; font-size: 22px; letter-spacing: -0.02em; font-weight: 600; }
+  .study-head .tag {
+    font-size: 12px; padding: 2px 10px; border-radius: 999px; background: #fff; border: 1px solid #e5e7eb; color: #4b5563;
+  }
+  .study p.why { color: #4b5563; margin: 0 0 18px; max-width: 820px; }
+  .frame {
+    border-radius: 14px; overflow: hidden;
+    box-shadow: 0 24px 60px -24px rgba(15,23,42,.28), 0 0 0 1px rgba(1,22,39,.06);
+  }
+  .tokens { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
+  .tok {
+    display: flex; align-items: center; gap: 8px; background: #fff; border: 1px solid #e5e7eb;
+    border-radius: 10px; padding: 6px 10px 6px 6px; font: 12px var(--mono); color: #374151;
+  }
+  .tok i { width: 22px; height: 22px; border-radius: 6px; display: block; box-shadow: inset 0 0 0 1px rgba(0,0,0,.08); }
+  .tok b { font: 600 12px var(--sans); color: #011627; }
+  .ansi { display: flex; gap: 3px; margin-top: 10px; align-items: center; font: 12px var(--sans); color: #5e6877; }
+  .ansi i { width: 18px; height: 18px; border-radius: 4px; display: block; box-shadow: inset 0 0 0 1px rgba(0,0,0,.08); }
+  .notes { margin-top: 14px; font-size: 13px; color: #4b5563; }
+  .notes li { margin: 2px 0; }
+
+  /* ---------- The app mockup: every colour comes from the variation ---------- */
+  .app {
+    --r: 0px; --pill: 0px; --chrome: var(--mono);
+    display: grid; grid-template-columns: 250px 1fr; height: 760px;
+    background: var(--bg); color: var(--fg); font: 13px/1.35 var(--chrome);
+  }
+  .app.soft { --r: 10px; --pill: 999px; --chrome: var(--sans); }
+  .side {
+    background: var(--side); border-right: 1px solid var(--border);
+    display: flex; flex-direction: column; min-height: 0; position: relative;
+  }
+  .side::before {
+    content: ""; position: absolute; inset: 0; pointer-events: none;
+    background-image: repeating-linear-gradient(135deg, var(--grid) 0 1px, transparent 1px 22px);
+  }
+  .app.soft .side::before {
+    background-image: radial-gradient(var(--grid) 1px, transparent 1.4px);
+    background-size: 14px 14px;
+    -webkit-mask-image: linear-gradient(180deg, #000 0, transparent 220px);
+            mask-image: linear-gradient(180deg, #000 0, transparent 220px);
+  }
+  .side > * { position: relative; }
+  .brand { padding: 14px 16px 4px; font: 600 12px var(--mono); letter-spacing: .32em; }
+  .app.soft .brand { font: 600 15px var(--sans); letter-spacing: -0.03em; }
+  .brand .mk { color: var(--accent); letter-spacing: 0; margin-right: 6px; }
+  .subnav { display: flex; justify-content: space-between; padding: 2px 16px 10px; color: var(--muted); font-size: 11px; }
+  .app.soft .subnav { font-size: 12px; }
+  .projhead { display: flex; justify-content: space-between; padding: 10px 16px 6px; font-weight: 600; }
+  .projhead span { color: var(--muted); font-weight: 400; }
+  .list { flex: 1; overflow: hidden; padding: 0 10px; }
+  .group { display: flex; align-items: center; gap: 8px; padding: 12px 6px 0; font-weight: 600; }
+  .group .tw {
+    width: 12px; height: 12px; border: 1px solid var(--muted); font-size: 9px; line-height: 10px; text-align: center; color: var(--muted);
+    border-radius: calc(var(--r) / 3);
+  }
+  .group .more { margin-left: auto; color: var(--muted); }
+  .gsum { color: var(--muted); font-size: 10.5px; padding: 2px 6px 6px 26px; }
+  .app.soft .gsum { font-size: 11.5px; }
+  .row {
+    display: grid; grid-template-columns: 18px 1fr auto; align-items: center; gap: 6px;
+    padding: 5px 8px 5px 8px; margin: 1px 0; border-left: 2px solid transparent; border-radius: 0;
+  }
+  .app.soft .row { border-left: 0; border-radius: var(--r); padding-left: 10px; }
+  .row:hover { background: var(--hover); }
+  .row.sel { background: var(--selection); border-left-color: var(--accent); }
+  .row.sel .nm { color: var(--accent); }
+  .row .nm { font-weight: 500; }
+  .row .nm { grid-column: 2; grid-row: 1; }
+  .row .dt { grid-column: 2; grid-row: 2; color: var(--muted); font-size: 10.5px; }
+  .app.soft .row .dt { font-size: 11.5px; }
+  .row .ic { grid-column: 1; grid-row: 1 / span 2; display: grid; place-items: center; height: 100%; }
+  .row .tail { grid-column: 3; grid-row: 1 / span 2; color: var(--muted); font-size: 11px; }
+  .spin { width: 12px; height: 12px; border-radius: 50%; border: 2px solid var(--accent); border-right-color: transparent; animation: sp 0.9s linear infinite; }
+  .spin.bg { border-color: var(--muted); border-right-color: transparent; animation-duration: 1.8s; opacity: .8; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; }
+  .ask {
+    width: 16px; height: 16px; border-radius: 50%; background: var(--warning); color: var(--bg);
+    font: 700 11px/16px var(--sans); text-align: center;
+  }
+  @keyframes sp { to { transform: rotate(360deg); } }
+  @media (prefers-reduced-motion: reduce) { .spin { animation: none; } }
+  .add {
+    margin: 10px 14px 6px; padding: 8px; text-align: center; border: 1px solid var(--border); border-radius: var(--r);
+    background: var(--raised);
+  }
+  .app.soft .add { border-radius: var(--pill); background: var(--ink-btn); color: var(--ink-btn-fg); border-color: var(--ink-btn); }
+  .foot { padding: 6px 16px 12px; color: var(--muted); font-size: 10.5px; }
+
+  .main { display: grid; grid-template-rows: auto auto 1fr auto; min-width: 0; min-height: 0; }
+  .hdr { display: flex; align-items: flex-start; gap: 10px; padding: 14px 18px 10px; background: var(--panel); border-bottom: 1px solid var(--border); }
+  .hdr .t { flex: 1; }
+  .hdr h3 { margin: 0; font: 600 19px var(--chrome); letter-spacing: -0.01em; }
+  .app.soft .hdr h3 { font-size: 21px; letter-spacing: -0.025em; }
+  .hdr .path { color: var(--muted); font-size: 11.5px; margin-top: 3px; }
+  .hdr .git { margin-top: 6px; display: flex; gap: 6px; flex-wrap: wrap; }
+  .chip { font-size: 11px; padding: 2px 8px; border: 1px solid var(--border); color: var(--muted); border-radius: calc(var(--r) / 2); background: var(--raised); }
+  .app.soft .chip { border-radius: var(--pill); }
+  .chip.ok { color: var(--success); }
+  .chip .d { display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--success); margin-right: 6px; vertical-align: 1px; }
+  .btn {
+    padding: 6px 14px; border: 1px solid var(--border); background: var(--raised); color: var(--fg);
+    border-radius: var(--r); white-space: nowrap; font-size: 12.5px;
+  }
+  .app.soft .btn { border-radius: var(--pill); padding: 7px 16px; }
+  .btn.primary { background: var(--ink-btn); color: var(--ink-btn-fg); border-color: var(--ink-btn); }
+  .bar { display: flex; align-items: center; gap: 8px; padding: 8px 18px; background: var(--panel); border-bottom: 1px solid var(--border); }
+  .bar .ttl { flex: 1; font-weight: 500; }
+  .bar .ttl span { color: var(--muted); font-weight: 400; }
+  .stage { padding: 0; min-height: 0; display: flex; flex-direction: column; background: var(--bg); }
+  .app.soft .stage { padding: 14px 18px 0; }
+  .tabs { display: flex; gap: 2px; padding: 8px 18px 0; border-bottom: 1px solid var(--border); }
+  .app.soft .tabs { padding: 0 0 10px; border-bottom: 0; gap: 6px; }
+  .tab { padding: 7px 20px; color: var(--muted); border: 1px solid transparent; border-bottom: 0; }
+  .tab.on { color: var(--fg); border-color: var(--border); background: var(--term); margin-bottom: -1px; }
+  .app.soft .tab { border-radius: var(--pill); border: 1px solid transparent; padding: 6px 16px; }
+  .app.soft .tab.on { background: var(--raised); border-color: var(--border); margin: 0; box-shadow: 0 1px 2px rgba(1,22,39,.06); color: var(--fg); }
+  .app.soft .tab .live { display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); margin-right: 8px; vertical-align: 1px; }
+  .tab .live { display: none; }
+  .term {
+    flex: 1; min-height: 0; background: var(--term); color: var(--tfg);
+    font: 12.5px/1.55 var(--mono); padding: 14px 18px; overflow: hidden; white-space: pre;
+  }
+  .app.soft .term {
+    border-radius: calc(var(--r) + 2px) calc(var(--r) + 2px) 0 0; border: 1px solid var(--term-edge); border-bottom: 0;
+    box-shadow: 0 20px 60px -24px rgba(15,23,42,.22);
+  }
+  .status {
+    display: flex; justify-content: space-between; padding: 7px 18px; border-top: 1px solid var(--border);
+    background: var(--panel); color: var(--muted); font-size: 11.5px;
+  }
+  .status .live { color: var(--success); }
+  .status .live::before { content: ""; display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--success); margin-right: 6px; vertical-align: 1px; }
+
+  /* Terminal text uses the variation's ANSI colours. */
+  .k0 { color: var(--a0); } .k1 { color: var(--a1); } .k2 { color: var(--a2); } .k3 { color: var(--a3); }
+  .k4 { color: var(--a4); } .k5 { color: var(--a5); } .k6 { color: var(--a6); } .k8 { color: var(--a8); }
+  .dim { color: var(--tmuted); }
+  .addl { background: var(--add-bg); color: var(--a2); display: inline-block; width: 100%; }
+  .dell { background: var(--del-bg); color: var(--a1); display: inline-block; width: 100%; }
+  .rule { display: block; border-top: 1px solid var(--tmuted); opacity: .45; height: 0; margin: 9px 0; }
+  .welcome { display: inline-block; border: 1px solid var(--tmuted); border-radius: 4px; padding: 2px 12px; }
+  .b { font-weight: 700; }
+</style>
+</head>
+<body>
+<div class="page">
+  <h1>Soft theme studies</h1>
+  <p class="lede">
+    Four palettes for a calmer, more welcoming STAR/FLUX: a pale page, ink-coloured text, one clear blue (or teal) for
+    activity, and green kept for things that are healthy. Each palette also covers the terminal, because the
+    chat area is drawn in the theme's terminal colours.
+  </p>
+  <div class="controls">
+    <div class="seg" role="group" aria-label="Shapes">
+      <button data-shape="square" aria-pressed="false">Today's shapes</button>
+      <button data-shape="soft" aria-pressed="true">Softened shapes</button>
+    </div>
+    <span class="hint">“Today's shapes” is what a palette alone gives. “Softened shapes” adds rounded corners, pill buttons, a sans-serif interface font and an inset terminal card, which need work in the renderer.</span>
+  </div>
+  <div id="studies"></div>
+</div>
+
+<template id="mock">
+  <div class="app soft">
+    <aside class="side">
+      <div class="brand"><span class="mk">≻_</span>STAR/FLUX</div>
+      <div class="subnav"><span>Sessions</span><span>Inbox · 2</span></div>
+      <div class="projhead">Projects <span>35</span></div>
+      <div class="list">
+        <div class="row"><span class="ic"><span class="spin"></span></span><span class="nm">STAR/WM</span><span class="tail">2m</span><span class="dt">local · working</span></div>
+        <div class="group"><span class="tw">−</span>GAME/DEV <span style="color:var(--muted);font-weight:400">8</span><span class="more">···</span></div>
+        <div class="gsum">1 working · 1 needs you · 6 idle</div>
+        <div class="row"><span class="ic"><span class="ask">?</span></span><span class="nm">PIRATE_COVE</span><span class="tail"></span><span class="dt">local · needs input</span></div>
+        <div class="row"><span class="ic"><span class="spin bg"></span></span><span class="nm">NHLRESTORE</span><span class="tail"></span><span class="dt">local · running in background</span></div>
+        <div class="row"><span class="ic"><span class="spin"></span></span><span class="nm">SRVL</span><span class="tail">41s</span><span class="dt">local · working</span></div>
+        <div class="row"><span class="ic"></span><span class="nm">bill-towner</span><span class="tail"></span><span class="dt">local</span></div>
+        <div class="row"><span class="ic"><span class="dot" style="background:var(--error)"></span></span><span class="nm">zendocon-decompile</span><span class="tail"></span><span class="dt">local · exited</span></div>
+        <div class="group"><span class="tw">−</span>DOS <span style="color:var(--muted);font-weight:400">5</span><span class="more">···</span></div>
+        <div class="gsum">0 working · 0 need you · 5 idle</div>
+        <div class="row"><span class="ic"></span><span class="nm">PCPlus</span><span class="tail"></span><span class="dt">local</span></div>
+        <div class="row"><span class="ic"></span><span class="nm">ENIGMA</span><span class="tail"></span><span class="dt">local</span></div>
+        <div class="row sel"><span class="ic"><span class="dot" style="background:var(--success)"></span></span><span class="nm">MITSR</span><span class="tail"></span><span class="dt">local · idle</span></div>
+        <div class="row"><span class="ic"></span><span class="nm">LOCSHELL</span><span class="tail"></span><span class="dt">nas.local</span></div>
+      </div>
+      <div class="add">+ Add project</div>
+      <div class="foot">35 projects · 14 shown</div>
+    </aside>
+    <main class="main">
+      <div class="hdr">
+        <div class="t">
+          <h3>MITSR</h3>
+          <div class="path">~/projects/DOS</div>
+          <div class="git"><span class="chip ok"><span class="d"></span>main · clean</span><span class="chip">↑ 0 ↓ 0</span><span class="chip">3 terminals</span></div>
+        </div>
+        <span class="btn">Refresh</span>
+        <span class="btn primary">Open in editor</span>
+      </div>
+      <div class="bar">
+        <span class="ttl">Project terminals <span>/ local</span></span>
+        <span class="btn">−</span><span class="btn">Monospace 13</span><span class="btn">+</span>
+        <span class="btn">+ Tab</span><span class="btn">Split</span>
+      </div>
+      <div class="stage">
+        <div class="tabs">
+          <span class="tab on"><span class="live"></span>Claude</span><span class="tab">Terminal 2</span><span class="tab">Build</span>
+        </div>
+<div class="term"><span class="welcome"><span class="k5 b">✻</span> <span class="b">Welcome back!</span>   <span class="dim">cwd: ~/projects/DOS/MITSR</span></span>
+
+<span class="dim">&gt;</span> the boot menu flickers when you press F8, can you look?
+
+<span class="tfg">●</span> I'll check how the menu redraws on a key press.
+
+<span class="k2">●</span> <span class="b">Read</span>(src/bootmenu.asm)
+  <span class="dim">⎿  Read 214 lines</span>
+
+<span class="k2">●</span> <span class="b">Update</span>(src/bootmenu.asm)
+  <span class="dim">⎿  Updated src/bootmenu.asm with 2 additions and 1 removal</span>
+     <span class="dim">88</span>    call  wait_retrace
+     <span class="dim">89</span> <span class="dell">-  call  clear_screen                                           </span>
+     <span class="dim">89</span> <span class="addl">+  call  draw_menu_frame                                        </span>
+     <span class="dim">90</span> <span class="addl">+  call  draw_menu_items                                        </span>
+
+<span class="k2">●</span> <span class="b">Bash</span>(make test)
+  <span class="dim">⎿</span>  <span class="k2">PASS</span> boot menu redraw <span class="dim">(3 tests)</span>
+
+<span class="tfg">●</span> The menu now redraws only its frame and items, so F8 no longer
+  clears the whole screen first.
+
+<span class="k5">✻</span> <span class="k5">Verifying the fix…</span> <span class="dim">(14s · ↓ 1.2k tokens · esc to interrupt)</span>
+
+<span class="rule"></span><span class="k4">❯</span> <span class="dim">▏</span><span class="rule"></span>  <span class="dim">⏵⏵ accept edits on · 1 shell · ↓ to manage</span></div>
+      </div>
+      <div class="status"><span class="live">3 sessions connected</span><span>Ctrl+Esc / release</span></div>
+    </main>
+  </div>
+</template>
+
+<script>
+const STUDIES = [
+  {
+    id: "paper", name: "Paper", tag: "light · closest to the reference",
+    why: "White page, cool grey-blue sidebar, near-black ink and a single strong blue. The terminal is light too, so the whole window reads as one calm sheet. Black buttons are kept for the one main action on a screen.",
+    t: {
+      bg: "#fcfdfe", side: "#f0f4f9", panel: "#fcfdfe", raised: "#ffffff", fg: "#011627", muted: "#5e6877",
+      border: "#e5e7eb", accent: "#2563eb", selection: "#e3ebfb", hover: "#e9eef5", success: "#059669",
+      warning: "#c2650a", error: "#dc2626", grid: "rgba(1,22,39,.07)", "ink-btn": "#011627", "ink-btn-fg": "#ffffff",
+      term: "#ffffff", "term-edge": "#e5e7eb", tfg: "#011627", tmuted: "#7a8696",
+      "add-bg": "#e7f6ef", "del-bg": "#fdecec",
+      ansi: ["#011627","#d92d20","#047857","#b45309","#2563eb","#7c3aed","#0e7490","#4b5563",
+             "#7a8696","#ef4444","#059669","#d97706","#3b82f6","#8b5cf6","#0891b2","#011627"],
+    },
+  },
+  {
+    id: "harbor", name: "Harbor", tag: "light chrome · navy terminal",
+    why: "Paper's chrome around a deep navy terminal card, so long agent sessions stay easy on the eyes while the sidebar and header feel open and friendly. It needs a terminal background separate from the window background; today's themes share one.",
+    t: {
+      bg: "#fcfdfe", side: "#f0f4f9", panel: "#fcfdfe", raised: "#ffffff", fg: "#011627", muted: "#5e6877",
+      border: "#e5e7eb", accent: "#2563eb", selection: "#e3ebfb", hover: "#e9eef5", success: "#059669",
+      warning: "#c2650a", error: "#dc2626", grid: "rgba(1,22,39,.07)", "ink-btn": "#011627", "ink-btn-fg": "#ffffff",
+      term: "#0b1e30", "term-edge": "#0b1e30", tfg: "#d6deeb", tmuted: "#7f92a8",
+      "add-bg": "#0f3a35", "del-bg": "#3b1d2a",
+      ansi: ["#0b1e30","#f07178","#7fdbca","#ecc48d","#82aaff","#c792ea","#5fd7e8","#d6deeb",
+             "#7f92a8","#ff8a92","#a1eedd","#f4d6a8","#a5c3ff","#dbb3f2","#8ae6f2","#ffffff"],
+    },
+  },
+  {
+    id: "linen", name: "Linen", tag: "warm light",
+    why: "The same quiet layout in warmer paper tones, with a deep teal for activity. It's the least technical-looking of the four, aimed at feeling like a notebook rather than a console.",
+    t: {
+      bg: "#fbf9f6", side: "#f3efe8", panel: "#fbf9f6", raised: "#ffffff", fg: "#24201c", muted: "#6f675e",
+      border: "#e6dfd4", accent: "#0f766e", selection: "#e1efeb", hover: "#ede8df", success: "#3f7f3a",
+      warning: "#b45309", error: "#c0392b", grid: "rgba(60,45,30,.07)", "ink-btn": "#24201c", "ink-btn-fg": "#fbf9f6",
+      term: "#fffdf9", "term-edge": "#e6dfd4", tfg: "#24201c", tmuted: "#8a8177",
+      "add-bg": "#eaf3e4", "del-bg": "#f8e6e1",
+      ansi: ["#24201c","#c0392b","#3f7f3a","#a8650c","#1f6f9b","#8e4ea0","#0f766e","#5b544c",
+             "#8a8177","#d9534f","#52994b","#c77d17","#2f86b8","#a865ba","#14958a","#24201c"],
+    },
+  },
+  {
+    id: "dusk", name: "Dusk", tag: "soft dark",
+    why: "For evenings: the reference's navy rather than black, lighter blue accents and roomier rows. It stays inviting without the bright page.",
+    t: {
+      bg: "#0f1d2b", side: "#0b1724", panel: "#0f1d2b", raised: "#162839", fg: "#e6edf5", muted: "#8b9bb0",
+      border: "#1f3245", accent: "#7aa7ff", selection: "#1a3150", hover: "#132536", success: "#34d399",
+      warning: "#fbbf24", error: "#f87171", grid: "rgba(214,222,235,.05)", "ink-btn": "#e6edf5", "ink-btn-fg": "#0b1724",
+      term: "#0b1e30", "term-edge": "#1f3245", tfg: "#d6deeb", tmuted: "#7f92a8",
+      "add-bg": "#0f3a35", "del-bg": "#3b1d2a",
+      ansi: ["#0b1e30","#f07178","#7fdbca","#ecc48d","#82aaff","#c792ea","#5fd7e8","#d6deeb",
+             "#7f92a8","#ff8a92","#a1eedd","#f4d6a8","#a5c3ff","#dbb3f2","#8ae6f2","#ffffff"],
+    },
+  },
+];
+
+const host = document.getElementById("studies");
+const mock = document.getElementById("mock");
+const NAMES = { bg: "window", side: "sidebar", raised: "raised", fg: "text", muted: "muted", border: "border",
+  accent: "accent", selection: "selection", success: "success", warning: "warning", error: "error", term: "terminal" };
+
+for (const s of STUDIES) {
+  const sec = document.createElement("section");
+  sec.className = "study";
+  sec.innerHTML = `<div class="study-head"><h2>${s.name}</h2><span class="tag">${s.tag}</span></div><p class="why">${s.why}</p>`;
+  const frame = document.createElement("div");
+  frame.className = "frame";
+  const app = mock.content.firstElementChild.cloneNode(true);
+  for (const [k, v] of Object.entries(s.t)) if (k !== "ansi") app.style.setProperty(`--${k}`, v);
+  s.t.ansi.forEach((c, i) => app.style.setProperty(`--a${i}`, c));
+  frame.append(app);
+  sec.append(frame);
+  const toks = document.createElement("div");
+  toks.className = "tokens";
+  for (const [k, label] of Object.entries(NAMES)) {
+    toks.insertAdjacentHTML("beforeend", `<span class="tok"><i style="background:${s.t[k]}"></i><b>${label}</b>${s.t[k]}</span>`);
+  }
+  sec.append(toks);
+  const ansi = document.createElement("div");
+  ansi.className = "ansi";
+  ansi.innerHTML = "Terminal colours&nbsp;" + s.t.ansi.map(c => `<i title="${c}" style="background:${c}"></i>`).join("");
+  sec.append(ansi);
+  host.append(sec);
+}
+
+for (const b of document.querySelectorAll("[data-shape]")) {
+  b.addEventListener("click", () => {
+    const soft = b.dataset.shape === "soft";
+    document.querySelectorAll("[data-shape]").forEach(x => x.setAttribute("aria-pressed", String(x === b)));
+    document.querySelectorAll(".app").forEach(a => a.classList.toggle("soft", soft));
+  });
+}
+if (location.hash === "#square") document.querySelector('[data-shape="square"]').click();
+</script>
+</body>
+</html>
