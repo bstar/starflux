@@ -26,3 +26,12 @@ base0F = "#9c4221"
 
 [flux]
 shape = "soft"
+
+# A warm charcoal terminal: dark-themed agents read well on it.
+[flux.terminal]
+bg = "#211d19"
+fg = "#e8e0d4"
+ansi = [
+  "#211d19", "#e46f5f", "#9cc17a", "#e3b778", "#7fa6d6", "#c59ad6", "#6fbdb0", "#e8e0d4",
+  "#8a8177", "#f08a7b", "#b5d696", "#f0cd96", "#9dbde6", "#d8b3e6", "#8fd3c6", "#fffdf9",
+]
