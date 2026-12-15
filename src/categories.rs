@@ -10,7 +10,12 @@ pub fn row_height(id: &str) -> u16 {
     if id.starts_with("category-end:") {
         12
     } else if id.starts_with("category:") {
-        HEADER_HEIGHT + if crate::shelf::soft() { 6 } else { 0 }
+        // A soft portfolio is one line, a folder in the tree.
+        if crate::shelf::soft() {
+            36
+        } else {
+            HEADER_HEIGHT
+        }
     } else if crate::shelf::soft() {
         // Soft themes give each project room to breathe.
         44

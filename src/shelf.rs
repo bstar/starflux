@@ -804,34 +804,128 @@ pub fn project_mark(project: &ProjectTab<'_>) -> Option<&'static str> {
         None
     }
 }
-/// Tracking for portfolio labels, in pixels between letters.
-const LABEL_TRACKING: u16 = 1;
+/// The guide beside a soft portfolio's projects, under its disclosure.
+const GUIDE_X: u16 = 24;
+/// How far a soft portfolio's projects sit in from loose ones.
+const MEMBER_INDENT: u16 = 18;
 
-/// Sets a soft portfolio label letter by letter with open tracking, and
-/// returns its width.
-fn tracked_label(p: &mut Pen, r: R, label: &str, ink: &str) -> u16 {
-    let size = SOFT_NAME - 1;
-    let width = |s: &str| {
-        starcore::terminal_graphics::text::ui_sans_width(s, f32::from(size + SOFT_TEXT_STEP), true)
-            .ceil() as u16
-    };
-    let mut x = 0;
-    for c in label.chars() {
-        let glyph = c.encode_utf8(&mut [0; 4]).to_string();
-        let advance = width(&glyph);
-        if x >= r.width {
-            break;
-        }
-        p.text(
-            R::new(r.x + x, r.y + 1, r.width - x, r.height),
-            glyph,
-            ink,
-            size,
-            true,
-        );
-        x += advance + LABEL_TRACKING;
+/// A soft portfolio heading, drawn as a folder in a tree: a disclosure
+/// triangle, a folder mark in the accent, the name at project size with its
+/// count muted, and at the right either how many projects need the user or
+/// the details menu. The guide its projects hang from starts under it.
+#[allow(clippy::too_many_arguments)]
+fn folder_heading(
+    p: &mut Pen,
+    t: &Appearance,
+    ground: &str,
+    project: &ProjectTab<'_>,
+    y: u16,
+    height: u16,
+    right: u16,
+    drop_target: bool,
+) {
+    let mid = y + height / 2;
+    let collapsed = project.name.starts_with('▸');
+    // A seven-pixel triangle, pointing down when open.
+    for i in 0..4u16 {
+        let r = if collapsed {
+            R::new(GUIDE_X - 2 + i, mid - 3 + i, 1, 7 - 2 * i)
+        } else {
+            R::new(GUIDE_X - 3 + i, mid - 2 + i, 7 - 2 * i, 1)
+        };
+        p.fill(r, &t.muted);
     }
-    x.saturating_sub(LABEL_TRACKING)
+    // On a dark sidebar the folder catches moonlight: a pale, silvery accent
+    // with a brighter rim along its top edge.
+    let dark = starcore::theme::color::Rgb::parse_hex(ground).is_ok_and(|c| c.luminance() < 0.2);
+    let folder = if dark {
+        let moon = Appearance::blend(&t.accent, "#eef4ff", 0.5);
+        Appearance::blend(ground, &moon, 0.75)
+    } else {
+        Appearance::blend(ground, &t.accent, 0.3)
+    };
+    p.rounded(R::new(34, mid - 7, 8, 4), &folder, None, 1);
+    p.rounded(R::new(34, mid - 5, 17, 12), &folder, None, 3);
+    if dark {
+        let rim = Appearance::blend(&folder, "#ffffff", 0.65);
+        p.fill(R::new(36, mid - 5, 13, 1), &rim);
+    }
+    if !collapsed {
+        p.fill(
+            R::new(GUIDE_X, mid + 9, 1, (y + height).saturating_sub(mid + 9)),
+            &t.border,
+        );
+    }
+    let name = project
+        .name
+        .strip_prefix("▸ ")
+        .or_else(|| project.name.strip_prefix("▾ "))
+        .unwrap_or(project.name);
+    let (label, count) = name
+        .rsplit_once(" (")
+        .map_or((name, String::new()), |(label, count)| {
+            (label, count.replacen(')', "", 1))
+        });
+    let pill = if drop_target {
+        Some(("Drop here".to_string(), &t.accent))
+    } else if project.failed > 0 {
+        Some((format!("{} needs you", project.failed), &t.warning))
+    } else {
+        None
+    };
+    let pill_width = pill.as_ref().map_or(22, |(text, _)| {
+        starcore::terminal_graphics::text::ui_sans_width(
+            text,
+            f32::from(SOFT_DETAIL - 1 + SOFT_TEXT_STEP),
+            false,
+        )
+        .ceil() as u16
+            + 14
+    });
+    let title = R::new(60, mid - 9, right.saturating_sub(60 + pill_width + 8), 18);
+    p.text(title, label, &t.fg, SOFT_NAME, true);
+    let x = starcore::terminal_graphics::text::ui_sans_width(
+        label,
+        f32::from(SOFT_NAME + SOFT_TEXT_STEP),
+        true,
+    )
+    .ceil() as u16
+        + 7;
+    if x < title.width {
+        p.text(
+            R::new(title.x + x, title.y, title.width - x, title.height),
+            count,
+            &t.muted,
+            SOFT_NAME,
+            false,
+        );
+    }
+    match pill {
+        Some((text, ink)) => {
+            let r = R::new(
+                right.saturating_sub(pill_width + 4),
+                mid - 8,
+                pill_width,
+                17,
+            );
+            p.rounded(r, &t.raised, Some(&t.border), 8);
+            p.text(
+                R::new(r.x + 7, r.y + 1, r.width - 7, 15),
+                text,
+                ink,
+                SOFT_DETAIL - 1,
+                false,
+            );
+        }
+        None => {
+            for dot in 0..3 {
+                p.fill(
+                    R::new(right.saturating_sub(19) + dot * 5, mid, 2, 2),
+                    &t.muted,
+                );
+            }
+        }
+    }
 }
 
 /// Whether row `n` is a project inside an open portfolio.
@@ -1204,7 +1298,7 @@ fn square_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surfac
         if let Some(id) = project.id.strip_prefix("category:") {
             let header_height = crate::categories::row_height(project.id);
             let padding = crate::categories::HEADER_PADDING
-                + (header_height - crate::categories::HEADER_HEIGHT) / 2;
+                + header_height.saturating_sub(crate::categories::HEADER_HEIGHT) / 2;
             let drop_target = m
                 .project_drag
                 .is_some_and(|(source, gap)| !source.starts_with("category:") && gap == Some(n));
@@ -1212,17 +1306,25 @@ fn square_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surfac
                 p.highlight(R::new(0, y, content_right, header_height), &sidebar.hover);
             }
             if p.soft {
-                p.rounded(
-                    R::new(
-                        10,
-                        y + 4,
-                        content_right.saturating_sub(10),
-                        header_height - 8,
-                    ),
-                    &t.raised,
-                    Some(&t.border),
-                    8,
+                folder_heading(
+                    &mut p,
+                    t,
+                    &sidebar.background,
+                    project,
+                    y,
+                    header_height,
+                    content_right,
+                    drop_target,
                 );
+                p.hit(
+                    R::new(0, y, w, header_height),
+                    format!("categories:toggle:{id}"),
+                );
+                p.hit(
+                    R::new(content_right.saturating_sub(28), y, 28, header_height),
+                    format!("categories:details:{id}"),
+                );
+                continue;
             }
             let collapsed = project.name.starts_with('▸');
             let name = project
@@ -1242,11 +1344,7 @@ fn square_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surfac
             let center = size / 2;
             let inset = (size - glyph) / 2;
             let disclosure = R::new(20, title.y + (title.height - size) / 2, size, size);
-            if p.soft {
-                p.rounded(disclosure, &t.raised, Some(&t.muted), 3);
-            } else {
-                p.border(disclosure, &t.muted);
-            }
+            p.border(disclosure, &t.muted);
             p.fill(
                 R::new(disclosure.x + inset, disclosure.y + center, glyph, 1),
                 ink,
@@ -1257,49 +1355,16 @@ fn square_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surfac
                     ink,
                 );
             }
-            if p.soft {
-                // Each portfolio opens on a raised card of its own, and a
-                // guide runs from the disclosure down beside its projects.
-                if !collapsed {
-                    let top = y + header_height - 4;
-                    p.fill(
-                        R::new(25, top, 1, (y + header_height).saturating_sub(top)),
-                        &t.border,
-                    );
-                }
-            }
-            match name.rsplit_once(" (").filter(|_| p.soft) {
-                // Soft headers set the name as a tracked capital label, apart
-                // from the project names beneath it, and its count muted.
-                Some((label, count)) => {
-                    let x = tracked_label(&mut p, title, &label.to_uppercase(), ink) + 8;
-                    if x < title.width {
-                        p.text(
-                            R::new(title.x + x, title.y, title.width - x, title.height),
-                            count.replacen(')', "", 1),
-                            &t.muted,
-                            SOFT_NAME,
-                            false,
-                        );
-                    }
-                }
-                None => p.text(title, name, ink, 12, false),
-            }
-            let summary = if p.soft { 44 } else { 18 };
+            p.text(title, name, ink, 12, false);
             p.text(
-                R::new(
-                    summary,
-                    y + padding + 21,
-                    content_right.saturating_sub(summary),
-                    12,
-                ),
+                R::new(18, y + padding + 21, content_right.saturating_sub(18), 12),
                 if drop_target {
                     "Drop project here"
                 } else {
                     project.host
                 },
                 if drop_target { &t.accent } else { &t.muted },
-                if p.soft { SOFT_DETAIL } else { 9 },
+                9,
                 false,
             );
             p.hit(
@@ -1325,19 +1390,24 @@ fn square_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surfac
         }
         let selected = project.id == m.project;
         let row = crate::categories::row_height(project.id);
-        if p.soft && in_portfolio(m, n) {
-            p.fill(R::new(25, y, 1, row), &t.border);
-        }
+        // A portfolio's projects sit indented beside its guide, as in a tree.
+        let indent = if p.soft && in_portfolio(m, n) {
+            p.fill(R::new(GUIDE_X, y, 1, row), &t.border);
+            MEMBER_INDENT
+        } else {
+            0
+        };
+        let band = R::new(indent, y, content_right.saturating_sub(indent), row);
         // Soft rows are taller: centre the two lines in them.
         let top = y + (row - 34) / 2;
         if m.project_hover == Some(project.id) {
-            p.highlight(R::new(0, y, content_right, row), &sidebar.hover);
+            p.highlight(band, &sidebar.hover);
         }
         if m.project_drag.is_some_and(|(id, _)| id == project.id) {
             p.border(r, &t.border);
         }
         if selected {
-            p.highlight(R::new(0, y, content_right, row), &sidebar.selection);
+            p.highlight(band, &sidebar.selection);
             if !p.soft {
                 p.fill(R::new(r.x, r.y, 2, r.height), &t.accent);
             }
@@ -1346,23 +1416,29 @@ fn square_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surfac
         let background = !working && project.background > 0;
         // Leave the activity mark its own column: before the name when soft.
         let label = R::new(
-            44,
+            44 + indent,
             top + 2,
-            content_right.saturating_sub(if (working || background) && !p.soft {
-                76
-            } else {
-                64
-            }),
+            content_right.saturating_sub(
+                if (working || background) && !p.soft {
+                    76
+                } else {
+                    64
+                } + indent,
+            ),
             19,
         );
         let icon_x = if p.soft {
-            18
+            18 + indent
         } else {
             content_right.saturating_sub(28)
         };
         if let Some(mark) = project_mark(project) {
             let r = R::new(
-                if p.soft { 20 } else { w.saturating_sub(33) },
+                if p.soft {
+                    20 + indent
+                } else {
+                    w.saturating_sub(33)
+                },
                 top + 5,
                 14,
                 14,
@@ -1495,7 +1571,12 @@ fn square_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surfac
         }
         let (detail, tone) = project_detail(project);
         p.text(
-            R::new(44, top + 21, content_right.saturating_sub(44), 13),
+            R::new(
+                44 + indent,
+                top + 21,
+                content_right.saturating_sub(44 + indent),
+                13,
+            ),
             detail,
             match tone {
                 Tone::Warning => &t.warning,
