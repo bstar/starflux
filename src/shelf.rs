@@ -439,9 +439,9 @@ impl Pen {
     fn boxed(&mut self, r: R, fill: &str, edge: &str) {
         if self.soft {
             let radius = if r.height > 80 {
-                14
+                8
             } else {
-                10.min(r.height / 2)
+                6.min(r.height / 2)
             };
             self.rounded(r, fill, Some(edge), radius);
         } else {
@@ -1137,7 +1137,7 @@ fn move_surface(surface: &mut Surface, x: u16, width: u16) {
 }
 /// The window's outer corners in soft themes, as STAR/MESSAGES rounds its
 /// frame: the curve shows the host terminal's own background.
-const WINDOW_RADIUS: u16 = 22;
+const WINDOW_RADIUS: u16 = 12;
 pub fn surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surface) {
     let (mut chrome, foreground) = square_surfaces(l, t, m);
     if t.soft {
@@ -1882,7 +1882,7 @@ fn body_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surface)
         );
         if space != Space::Apps && l.canvas.width + 2 * CARD_PADDING < l.frame.width {
             let card = terminal_card(l.canvas);
-            p.rounded(card, &t.term_bg, Some(&t.term_edge), 12);
+            p.rounded(card, &t.term_bg, Some(&t.term_edge), 8);
         }
     }
     let title = match space {
