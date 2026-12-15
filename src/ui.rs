@@ -447,6 +447,7 @@ impl Workspace {
             })
             .unwrap_or(config);
         let appearance = crate::settings::Settings::appearance()?;
+        crate::shelf::set_soft(appearance.soft);
         let state = ProjectState::load_view(&config, &controller_id)?;
         state.save(&config)?;
         let mut projects = project_state::catalog(&config);
@@ -1840,6 +1841,7 @@ impl Workspace {
             }
         }
         self.appearance = crate::settings::Settings::appearance()?;
+        crate::shelf::set_soft(self.appearance.soft);
         self.ensure_sessions();
         self.reconnect_saved_apps();
         self.layout();
@@ -1850,7 +1852,13 @@ impl Workspace {
         Ok(())
     }
     fn apply_theme(&mut self, theme: crate::appearance::Appearance) {
+        let reshape = theme.soft != self.appearance.soft;
         self.appearance = theme;
+        crate::shelf::set_soft(self.appearance.soft);
+        if reshape {
+            // Soft themes set the terminal in a card, which changes its size.
+            self.layout();
+        }
         for terminal in self.terminals.values_mut() {
             terminal.set_palette(&self.appearance);
         }

@@ -70,6 +70,9 @@ pub struct Appearance {
     pub term_fg: String,
     pub term_selection: String,
     pub term_cursor: String,
+    /// The edge of a soft terminal card: none to see when the card stands
+    /// apart from the window on its own.
+    pub term_edge: String,
     pub ansi: Vec<String>,
 }
 pub struct SidebarPalette {
@@ -239,8 +242,10 @@ impl Appearance {
             term_fg: fg.to_hex(),
             term_selection: String::new(),
             term_cursor: accent.to_hex(),
+            term_edge: String::new(),
         };
         theme.term_selection = theme.selection.clone();
+        theme.term_edge = theme.border.clone();
         let flux: FluxTable = file
             .table("flux")
             .context("Read the theme's [flux] table")?;
@@ -266,6 +271,12 @@ impl Appearance {
             theme.term_fg = term_fg.to_hex();
             theme.term_cursor = ansi[12].to_hex();
             theme.term_selection = mix(term_bg, ansi[12], 0.28).to_hex();
+            theme.term_edge = if term_bg.contrast(bg) > 3. {
+                term_bg
+            } else {
+                mix(term_bg, term_fg, 0.14)
+            }
+            .to_hex();
             theme.ansi = ansi
                 .into_iter()
                 .enumerate()

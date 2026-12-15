@@ -7,6 +7,23 @@ const TAB_LEAD: u16 = 16;
 const TAB_TAIL: u16 = 8;
 const TAB_TOP_PADDING: u16 = 4;
 const TERMINAL_PADDING: u16 = 6;
+/// Soft themes set the terminal in a card on an open stage.
+const CARD_MARGIN: u16 = 18;
+const CARD_PADDING: u16 = 12;
+static SOFT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Lay out later windows for a soft theme or a square one.
+pub fn set_soft(soft: bool) {
+    SOFT.store(soft, std::sync::atomic::Ordering::Relaxed)
+}
+/// The card a soft terminal canvas sits in. Its bottom runs under the footer.
+fn terminal_card(canvas: R) -> R {
+    R::new(
+        canvas.x.saturating_sub(CARD_PADDING),
+        canvas.y.saturating_sub(CARD_PADDING),
+        canvas.width + 2 * CARD_PADDING,
+        canvas.height + CARD_PADDING + 24,
+    )
+}
 fn terminal_inset(bounds: R) -> R {
     let x = TERMINAL_PADDING.min(bounds.width.saturating_sub(1) / 2);
     let y = TERMINAL_PADDING.min(bounds.height.saturating_sub(1) / 2);
@@ -30,6 +47,14 @@ pub struct Layout {
 }
 impl Layout {
     pub fn new(width: u16, height: u16, space: Space) -> Self {
+        Self::styled(
+            width,
+            height,
+            space,
+            SOFT.load(std::sync::atomic::Ordering::Relaxed),
+        )
+    }
+    pub fn styled(width: u16, height: u16, space: Space, soft: bool) -> Self {
         if width < 600 {
             let header = 38.min(height.saturating_sub(2));
             let tab_h = if space == Space::Apps {
@@ -83,7 +108,7 @@ impl Layout {
         } else {
             144.min(width / 2)
         };
-        let mut layout = Self::body(width.saturating_sub(side).max(1), height, space);
+        let mut layout = Self::body(width.saturating_sub(side).max(1), height, space, soft);
         layout.width = width;
         layout.sidebar = R::new(0, 0, side, height);
         for r in [
@@ -97,7 +122,7 @@ impl Layout {
         }
         layout
     }
-    fn body(width: u16, height: u16, space: Space) -> Self {
+    fn body(width: u16, height: u16, space: Space, soft: bool) -> Self {
         let x = 0;
         let w = width.max(1);
         let y = 82.min(height.saturating_sub(100));
@@ -117,6 +142,14 @@ impl Layout {
         );
         if space == Space::Apps {
             canvas = crate::app_view::canvas(canvas);
+        } else if soft && canvas.width > 2 * (CARD_MARGIN + CARD_PADDING) + 40 && canvas.height > 80
+        {
+            canvas = R::new(
+                canvas.x + CARD_MARGIN + CARD_PADDING,
+                canvas.y + 6 + CARD_PADDING,
+                canvas.width - 2 * (CARD_MARGIN + CARD_PADDING),
+                canvas.height - CARD_PADDING - 10,
+            );
         } else {
             canvas = terminal_inset(canvas);
         }
@@ -821,6 +854,7 @@ pub fn surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surface) 
         l.width.saturating_sub(l.sidebar.width).max(1),
         l.height,
         m.space,
+        t.soft,
     );
     let (mut chrome, mut foreground) = body_surfaces(body, t, m);
     move_surface(&mut chrome, l.sidebar.width, l.width);
@@ -853,12 +887,22 @@ pub fn surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surface) 
         12,
         false,
     );
-    p.mark(16, 10, &t.fg);
+    p.mark(16, 10, if t.soft { &t.accent } else { &t.fg });
     p.text(
         R::new(34, 4, w.saturating_sub(50), 21),
-        "S T A R / F L U X",
+        if t.soft {
+            "STAR/FLUX"
+        } else {
+            "S T A R / F L U X"
+        },
         &t.fg,
-        if w >= 188 { 11 } else { 9 },
+        if t.soft {
+            13
+        } else if w >= 188 {
+            11
+        } else {
+            9
+        },
         true,
     );
     p.text(
@@ -950,7 +994,11 @@ pub fn surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surface) 
             let center = size / 2;
             let inset = (size - glyph) / 2;
             let disclosure = R::new(20, title.y + (title.height - size) / 2, size, size);
-            p.border(disclosure, &t.muted);
+            if p.soft {
+                p.rounded(disclosure, &sidebar.background, Some(&t.muted), 5);
+            } else {
+                p.border(disclosure, &t.muted);
+            }
             p.fill(
                 R::new(disclosure.x + inset, disclosure.y + center, glyph, 1),
                 ink,
@@ -1009,15 +1057,29 @@ pub fn surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surface) 
         }
         let working = project.working > 0;
         let background = !working && project.background > 0;
-        // Leave the activity mark its own column.
+        // Leave the activity mark its own column: before the name when soft.
         let label = R::new(
             44,
             y + 2,
-            content_right.saturating_sub(if working || background { 76 } else { 64 }),
+            content_right.saturating_sub(if (working || background) && !p.soft {
+                76
+            } else {
+                64
+            }),
             19,
         );
+        let icon_x = if p.soft {
+            18
+        } else {
+            content_right.saturating_sub(28)
+        };
         if let Some(mark) = project_mark(project) {
-            let r = R::new(w.saturating_sub(33), y + 5, 14, 14);
+            let r = R::new(
+                if p.soft { 20 } else { w.saturating_sub(33) },
+                y + 5,
+                14,
+                14,
+            );
             p.text(
                 R::new(r.x + 3, r.y.saturating_sub(2), 10, 19),
                 mark,
@@ -1028,7 +1090,7 @@ pub fn surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surface) 
         } else if working {
             activity_icon(
                 &mut p,
-                [content_right.saturating_sub(28), y + 7],
+                [icon_x, y + 7],
                 t,
                 ((if working || project.waiting > 0 {
                     m.wave_phase
@@ -1044,7 +1106,7 @@ pub fn surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surface) 
             // Dimmer and at half speed, so it reads apart from work.
             activity_icon(
                 &mut p,
-                [content_right.saturating_sub(28), y + 7],
+                [icon_x, y + 7],
                 t,
                 (m.wave_phase / 2 + n as u16 * 7) % 48,
                 m.reduced_motion,
@@ -1117,14 +1179,14 @@ pub fn surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surface) 
         }
         let (detail, tone) = project_detail(project);
         p.text(
-            R::new(44, y + 20, content_right.saturating_sub(44), 12),
+            R::new(44, y + 20, content_right.saturating_sub(44), 13),
             detail,
             match tone {
                 Tone::Warning => &t.warning,
                 Tone::Accent => &t.accent,
                 Tone::Muted => &t.muted,
             },
-            9,
+            if p.soft { 10 } else { 9 },
             false,
         );
         // The entire row is the selection target, including its padding and
@@ -1222,8 +1284,12 @@ fn body_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surface)
     };
     let mut p = Pen::new(l.width, l.height, &t.bg).themed(t);
     let mut fg = Pen::new(l.width, l.height, "transparent").themed(t);
-    p.grid(R::new(0, 84, l.width, l.height.saturating_sub(84)), &t.grid);
-    p.fill(R::new(0, 0, l.width, 82), &t.panel);
+    if !t.soft {
+        p.grid(R::new(0, 84, l.width, l.height.saturating_sub(84)), &t.grid);
+    }
+    // Soft themes keep the header and toolbar on the window itself.
+    let bar = if t.soft { &t.bg } else { &t.panel };
+    p.fill(R::new(0, 0, l.width, 82), bar);
     p.fill(R::new(0, 81, l.width, 1), &t.border);
     let theme_w = if l.width > 850 { 150 } else { 100 };
     let refresh_w = if l.width > 720 { 104 } else { 0 };
@@ -1236,7 +1302,7 @@ fn body_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surface)
         ),
         m.project_label,
         &t.fg,
-        18,
+        if t.soft { 20 } else { 18 },
         true,
     );
     p.hit(
@@ -1278,23 +1344,39 @@ fn body_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surface)
     let git_summary = m
         .git
         .map_or_else(|| "Checking Git…".into(), |g| g.summary());
-    p.text(
-        R::new(20, 59, l.width.saturating_sub(40), 20),
-        git_summary,
-        match git_tone(m.git) {
-            Tone::Warning => &t.warning,
-            Tone::Accent => &t.accent,
-            Tone::Muted => &t.muted,
-        },
-        11,
-        false,
-    );
+    let git_ink = match git_tone(m.git) {
+        Tone::Warning => &t.warning,
+        Tone::Accent if t.soft => &t.success,
+        Tone::Accent => &t.accent,
+        Tone::Muted => &t.muted,
+    };
+    if t.soft {
+        git_chips(&mut p, l, t, &git_summary, git_ink);
+    } else {
+        p.text(
+            R::new(20, 59, l.width.saturating_sub(40), 20),
+            git_summary,
+            git_ink,
+            11,
+            false,
+        );
+    }
     p.hit(
         R::new(16, 56, l.width.saturating_sub(32), 24),
         "git:details",
     );
     p.fill(l.frame, &t.bg);
-    p.fill(R::new(l.frame.x, l.frame.y, l.frame.width, 37), &t.panel);
+    p.fill(R::new(l.frame.x, l.frame.y, l.frame.width, 37), bar);
+    if t.soft {
+        p.fill(
+            R::new(l.frame.x, l.frame.y + 36, l.frame.width, 1),
+            &t.border,
+        );
+        if space != Space::Apps && l.canvas.width + 2 * CARD_PADDING < l.frame.width {
+            let card = terminal_card(l.canvas);
+            p.rounded(card, &t.term_bg, Some(&t.term_edge), 12);
+        }
+    }
     let title = match space {
         Space::Agent | Space::Terminals => frame_title(m.agent_name, m.agent_state, m.host),
         Space::Apps => format!("Virtual app desktop / {}", m.desktop_host),
@@ -1617,7 +1699,7 @@ fn body_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surface)
             x += 160;
         }
     }
-    p.fill(l.footer, &t.panel);
+    p.fill(l.footer, bar);
     p.fill(R::new(0, l.footer.y, l.width, 1), &t.border);
     p.text(
         R::new(
@@ -1653,6 +1735,33 @@ fn body_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surface)
         draw_modal(&mut fg, l, t, modal)
     }
     (p.surface, fg.surface)
+}
+/// The Git summary as a row of pills, the first marked with its tone.
+fn git_chips(p: &mut Pen, l: Layout, t: &Appearance, summary: &str, ink: &str) {
+    let mut x = 20;
+    let right = l.width.saturating_sub(20);
+    for (i, part) in summary.split(" · ").enumerate() {
+        let lead = if i == 0 { 16 } else { 9 };
+        let w = lead
+            + starcore::terminal_graphics::text::ui_sans_width(part, 11., false).ceil() as u16
+            + 10;
+        if x + w > right {
+            break;
+        }
+        let r = R::new(x, 56, w, 20);
+        p.rounded(r, &t.raised, Some(&t.border), 10);
+        if i == 0 {
+            p.rounded(R::new(x + 8, 63, 6, 6), ink, None, 3);
+        }
+        p.text(
+            R::new(x + lead, 58, w - lead, 16),
+            part,
+            if i == 0 { ink } else { &t.muted },
+            11,
+            false,
+        );
+        x += w + 6;
+    }
 }
 pub fn git_rows(height: u16) -> usize {
     usize::from(680.min(height.saturating_sub(24)).saturating_sub(282) / 26)
@@ -3299,7 +3408,7 @@ mod tests {
     #[test]
     fn borderless_workspace_keeps_only_a_small_terminal_content_inset() {
         for (width, height) in [(460, 420), (800, 600), (1400, 900), (1920, 1080)] {
-            let layout = Layout::new(width, height, Space::Terminals);
+            let layout = Layout::styled(width, height, Space::Terminals, false);
             assert_eq!(layout.canvas.x, layout.sidebar.width + TERMINAL_PADDING);
             assert_eq!(
                 layout.canvas.x + layout.canvas.width + TERMINAL_PADDING,
@@ -3314,7 +3423,7 @@ mod tests {
                 layout.footer.y
             );
         }
-        let l = Layout::new(1400, 900, Space::Agent);
+        let l = Layout::styled(1400, 900, Space::Agent, false);
         assert_eq!(l.sidebar.width, 252);
         assert_eq!(l.canvas.width, 1136);
         assert_eq!(l.canvas.x, l.sidebar.width + TERMINAL_PADDING);
@@ -3322,8 +3431,24 @@ mod tests {
         assert_eq!(l.canvas.x, l.sidebar.width + TERMINAL_PADDING);
         assert_eq!(l.canvas.x + l.canvas.width + TERMINAL_PADDING, l.width);
         assert_eq!(l.canvas.y + l.canvas.height + TERMINAL_PADDING, l.footer.y);
-        let apps = Layout::new(1400, 900, Space::Apps);
+        let apps = Layout::styled(1400, 900, Space::Apps, false);
         assert!(apps.canvas.height >= l.canvas.height);
         assert!(apps.canvas.y < l.canvas.y);
+    }
+    #[test]
+    fn soft_layouts_set_the_terminal_in_a_card_below_the_tabs() {
+        for (width, height) in [(800, 600), (1400, 900), (1920, 1080)] {
+            let l = Layout::styled(width, height, Space::Terminals, true);
+            let card = terminal_card(l.canvas);
+            assert_eq!(card.x, l.sidebar.width + CARD_MARGIN);
+            assert_eq!(card.x + card.width + CARD_MARGIN, width);
+            assert!(card.y > l.tabs.y + l.tabs.height);
+            // The bottom corners run under the footer, which squares them off.
+            assert!(card.y + card.height > l.footer.y);
+            assert!(card.y + card.height <= l.footer.y + l.footer.height);
+        }
+        // Too narrow for a card: keep the plain inset.
+        let compact = Layout::styled(460, 420, Space::Terminals, true);
+        assert_eq!(compact.canvas.x, TERMINAL_PADDING);
     }
 }

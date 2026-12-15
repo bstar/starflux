@@ -94,7 +94,10 @@ a navy terminal inside light chrome, and Dusk is a navy dark. Their files are in
 `themes/`; a theme's `[flux]` table can give the terminal its own background,
 text and sixteen colours, and `shape = "soft"` draws pill buttons and tabs,
 rounded selections and sans-serif labels in place of square outlines and the
-monospace face. Terminals keep their own font.
+monospace face. A soft theme also keeps the header and toolbar on the window
+colour, shows Git status as pills, puts each project's activity mark before its
+name, and sets the terminal in a rounded card with open space around it.
+Terminals keep their own font.
 
 ## Several windows on one workspace
 
