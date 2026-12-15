@@ -2377,10 +2377,22 @@ version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e022c9d066895efa1345f8e33e584b9f958da2fd4cd116792e15e07e4720a807"
 dependencies = [
+ "bitflags 2.13.2",
  "dispatch2",
  "objc2",
  "objc2-core-foundation",
  "objc2-io-surface",
+]
+
+[[package]]
+name = "objc2-core-text"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0cde0dfb48d25d2b4862161a4d5fcc0e3c24367869ad306b0c9ec0073bfed92d"
+dependencies = [
+ "bitflags 2.13.2",
+ "objc2-core-foundation",
+ "objc2-core-graphics",
 ]
 
 [[package]]
@@ -3612,7 +3624,7 @@ dependencies = [
 [[package]]
 name = "starcore"
 version = "0.27.0"
-source = "git+https://github.com/bstar/starcore?rev=c8a5a792f53fde1788f996d0f48081c62bc1da17#c8a5a792f53fde1788f996d0f48081c62bc1da17"
+source = "git+https://github.com/bstar/starcore?rev=84a7ff53c4e4e53bc396087946969726c95ef8b8#84a7ff53c4e4e53bc396087946969726c95ef8b8"
 dependencies = [
  "anyhow",
  "base64",
@@ -3624,6 +3636,9 @@ dependencies = [
  "ffmpeg-next",
  "image",
  "memmap2",
+ "objc2-core-foundation",
+ "objc2-core-graphics",
+ "objc2-core-text",
  "pkg-config",
  "png 0.18.1",
  "pollster",
