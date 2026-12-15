@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>STAR/FLUX — Portfolio heading studies</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root {
+    --sans: "Inter", "Inter Variable", system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #eef1f5; color: #011627; font: 15px/1.5 var(--sans); }
+  .page { max-width: 1680px; margin: 0 auto; padding: 40px 32px 80px; }
+  h1 { font-size: 30px; letter-spacing: -0.03em; font-weight: 600; margin: 0 0 6px; }
+  .lede { color: #4b5563; max-width: 820px; margin: 0 0 24px; }
+  .seg { display: inline-flex; background: #fff; border: 1px solid #e5e7eb; border-radius: 999px; padding: 4px; margin-bottom: 28px; }
+  .seg button { border: 0; background: transparent; font: 14px var(--sans); color: #4b5563; padding: 7px 16px; border-radius: 999px; cursor: pointer; }
+  .seg button[aria-pressed="true"] { background: #011627; color: #fff; }
+
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 28px 22px; }
+  .study h2 { font-size: 16px; margin: 0; font-weight: 600; letter-spacing: -0.01em; }
+  .study p { font-size: 13px; color: #4b5563; margin: 2px 0 12px; min-height: 58px; }
+
+  /* The sidebar mockup: every colour comes from the theme variables. */
+  .side {
+    width: 250px; height: 640px; overflow: hidden; border-radius: 12px;
+    background: var(--side); color: var(--fg); font: 13px/1.35 var(--sans);
+    box-shadow: 0 18px 44px -22px rgba(15,23,42,.35), 0 0 0 1px rgba(1,22,39,.07);
+    padding: 12px 10px;
+  }
+  .projhead { display: flex; justify-content: space-between; padding: 2px 6px 8px; font-weight: 600; }
+  .projhead span { color: var(--muted); font-weight: 400; }
+  .row {
+    display: grid; grid-template-columns: 18px 1fr auto; align-items: center; column-gap: 6px;
+    padding: 5px 8px 5px 10px; margin: 1px 0; border-radius: 10px; position: relative;
+  }
+  .row .nm { grid-column: 2; font-weight: 600; font-size: 12.5px; }
+  .row .dt { grid-column: 2; color: var(--muted); font-size: 11.5px; }
+  .row .ic { grid-column: 1; grid-row: 1 / span 2; display: grid; place-items: center; }
+  .row .tail { grid-column: 3; grid-row: 1 / span 2; color: var(--muted); font-size: 11px; }
+  .row.sel { background: var(--selection); }
+  .row.sel .nm { color: var(--accent); }
+  .spin { width: 11px; height: 11px; border-radius: 50%; border: 2px solid var(--accent); border-right-color: transparent; animation: sp .9s linear infinite; }
+  .dot { width: 7px; height: 7px; border-radius: 50%; }
+  .ask { width: 15px; height: 15px; border-radius: 50%; background: var(--warning); color: var(--side); font: 700 10px/15px var(--sans); text-align: center; }
+  @keyframes sp { to { transform: rotate(360deg); } }
+  .muted { color: var(--muted); font-weight: 400; }
+  .more { margin-left: auto; color: var(--muted); letter-spacing: 1px; }
+  .chev { width: 12px; color: var(--muted); font-size: 10px; display: inline-block; text-align: center; }
+
+  /* A · Quiet divider */
+  .a .group { display: flex; align-items: center; gap: 8px; margin: 16px 6px 4px; font-size: 10.5px; font-weight: 600;
+    letter-spacing: .09em; text-transform: uppercase; color: var(--muted); }
+  .a .group::after { content: ""; flex: 1; height: 1px; background: var(--border); order: 3; }
+  .a .group .more { order: 4; margin-left: 0; }
+  .a .group .st { order: 2; display: inline-flex; gap: 6px; letter-spacing: 0; font-weight: 500; }
+
+  /* B · Indented tree */
+  .b .group { display: flex; align-items: center; gap: 6px; margin: 10px 0 2px; padding: 6px 8px; border-radius: 10px; font-weight: 600; font-size: 12.5px; }
+  .b .group .fold { width: 16px; height: 13px; border-radius: 3px; background: color-mix(in srgb, var(--accent) 22%, transparent); position: relative; }
+  .b .group .fold::before { content: ""; position: absolute; left: 0; top: -2px; width: 7px; height: 4px; border-radius: 2px 2px 0 0; background: color-mix(in srgb, var(--accent) 22%, transparent); }
+  .b .members { margin-left: 15px; padding-left: 6px; border-left: 1px solid var(--border); }
+  .b .pill { font-size: 10.5px; font-weight: 500; padding: 0 6px; border-radius: 999px; background: var(--raised); color: var(--muted); border: 1px solid var(--border); }
+
+  /* C · Container */
+  .c .box { margin: 10px 0; border-radius: 14px; background: var(--raised); border: 1px solid var(--border); padding: 4px; }
+  .c .group { display: flex; align-items: center; gap: 8px; padding: 8px 8px 6px; font-weight: 600; font-size: 12.5px; }
+  .c .sum { font-size: 11px; color: var(--muted); padding: 0 8px 6px 28px; }
+  .c .row.sel { background: var(--selection); }
+
+  /* D · Colour tag */
+  .d .group { display: flex; align-items: center; gap: 9px; margin: 14px 4px 4px; font-weight: 600; font-size: 13px; }
+  .d .tag { width: 22px; height: 22px; border-radius: 7px; display: grid; place-items: center; font: 700 9.5px var(--sans); color: #fff; letter-spacing: -.02em; }
+  .d .members .row::before { content: ""; position: absolute; left: 2px; top: 9px; bottom: 9px; width: 3px; border-radius: 3px; background: var(--c); opacity: .75; }
+
+  /* E · Band with status */
+  .e .group { display: flex; align-items: center; gap: 8px; margin: 12px -10px 4px; padding: 7px 16px; background: var(--hover);
+    border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); font-weight: 600; font-size: 12px; }
+  .e .st { display: inline-flex; gap: 7px; align-items: center; margin-left: auto; font-size: 11px; font-weight: 500; color: var(--muted); }
+  .e .st span { display: inline-flex; gap: 3px; align-items: center; }
+  .e .st .spin { width: 9px; height: 9px; border-width: 1.5px; }
+  .e .st .ask { width: 12px; height: 12px; font-size: 8.5px; line-height: 12px; }
+
+  /* F · Display heading */
+  .f .group { display: flex; align-items: baseline; gap: 7px; margin: 20px 8px 0; font-weight: 650; font-size: 16px; letter-spacing: -0.02em; }
+  .f .group .muted { font-size: 13px; }
+  .f .group .more { align-self: center; }
+  .f .sum { font-size: 11px; color: var(--muted); padding: 1px 8px 6px; }
+  .f .row .nm { font-weight: 500; }
+
+  @media (prefers-reduced-motion: reduce) { .spin { animation: none; } }
+</style>
+</head>
+<body>
+<div class="page">
+  <h1>Portfolio headings</h1>
+  <p class="lede">Six ways to set a portfolio apart from the projects it holds, each with the same sidebar: one loose project, an open GAME/DEV portfolio, an open DOS portfolio with MITSR selected, and a collapsed ARCHIVE. Switch theme to compare light and dark.</p>
+  <div class="seg" role="group" aria-label="Theme">
+    <button aria-pressed="true" data-theme="paper">Paper</button>
+    <button aria-pressed="false" data-theme="dusk">Dusk</button>
+  </div>
+  <div class="grid" id="grid"></div>
+</div>
+
+<script>
+const THEMES = {
+  paper: { side: "#f0f4f9", raised: "#ffffff", fg: "#011627", muted: "#5e6877", border: "#e2e7ee",
+    accent: "#2563eb", selection: "#e3ebfb", hover: "#e7ecf3", success: "#059669", warning: "#c2650a", error: "#dc2626" },
+  dusk: { side: "#0b1724", raised: "#162839", fg: "#e6edf5", muted: "#8b9bb0", border: "#1f3245",
+    accent: "#7aa7ff", selection: "#1a3150", hover: "#132536", success: "#34d399", warning: "#fbbf24", error: "#f87171" },
+};
+
+const row = (name, detail, icon = "", tail = "", sel = false) =>
+  `<div class="row${sel ? " sel" : ""}"><span class="ic">${icon}</span><span class="nm">${name}</span><span class="tail">${tail}</span><span class="dt">${detail}</span></div>`;
+const SPIN = `<span class="spin"></span>`, ASK = `<span class="ask">?</span>`;
+const DOT = c => `<span class="dot" style="background:var(--${c})"></span>`;
+const LOOSE = row("STAR/WM", "local · working", SPIN, "2m");
+const GAME = [
+  row("PIRATE_COVE", "local · needs input", ASK),
+  row("SRVL", "local · working", SPIN, "41s"),
+  row("zendocon-decompile", "local · exited", DOT("error")),
+].join("");
+const DOS = [
+  row("PCPlus", "local"),
+  row("MITSR", "local · idle", DOT("success"), "", true),
+  row("LOCSHELL", "nas.local"),
+].join("");
+const MORE = `<span class="more">···</span>`;
+
+const STUDIES = [
+  {
+    cls: "a", name: "A · Quiet divider",
+    why: "A small capital label on a hairline, as in a settings list. Projects stay flush; the heading recedes instead of competing, and status is one or two tiny marks.",
+    body: () => `${LOOSE}
+      <div class="group"><span class="chev">▾</span>Game/Dev 8<span class="st">${SPIN.replace('class="spin"','class="spin" style="width:8px;height:8px;border-width:1.5px"')}<span style="color:var(--warning)">?</span></span>${MORE}</div>${GAME}
+      <div class="group"><span class="chev">▾</span>DOS 5${MORE}</div>${DOS}
+      <div class="group"><span class="chev">▸</span>Archive 4${MORE}</div>`,
+  },
+  {
+    cls: "b", name: "B · Folder tree",
+    why: "A folder mark and a regular-size name, with its projects indented under a guide. Reads like a file tree, so membership is obvious at a glance.",
+    body: () => `${LOOSE}
+      <div class="group"><span class="chev">▾</span><span class="fold"></span>GAME/DEV <span class="muted">8</span><span class="pill" style="margin-left:auto">1 needs you</span></div>
+      <div class="members">${GAME}</div>
+      <div class="group"><span class="chev">▾</span><span class="fold"></span>DOS <span class="muted">5</span>${MORE}</div>
+      <div class="members">${DOS}</div>
+      <div class="group"><span class="chev">▸</span><span class="fold"></span>ARCHIVE <span class="muted">4</span>${MORE}</div>`,
+  },
+  {
+    cls: "c", name: "C · Container",
+    why: "The whole portfolio, heading and projects, sits in one raised card. The heading needs no special styling because the card does the grouping.",
+    body: () => `${LOOSE}
+      <div class="box"><div class="group"><span class="chev">▾</span>GAME/DEV <span class="muted">8</span>${MORE}</div>
+        <div class="sum">1 working · 1 needs you</div>${GAME}</div>
+      <div class="box"><div class="group"><span class="chev">▾</span>DOS <span class="muted">5</span>${MORE}</div>
+        <div class="sum">all idle</div>${DOS}</div>
+      <div class="box"><div class="group"><span class="chev">▸</span>ARCHIVE <span class="muted">4</span>${MORE}</div></div>`,
+  },
+  {
+    cls: "d", name: "D · Colour tag",
+    why: "Each portfolio gets a colour and a two-letter badge, and its projects carry a thin rail in that colour, so membership survives scrolling past the heading.",
+    body: () => `${LOOSE}
+      <div class="group"><span class="tag" style="background:#7c3aed">GD</span>GAME/DEV <span class="muted">8</span>${MORE}</div>
+      <div class="members" style="--c:#7c3aed">${GAME}</div>
+      <div class="group"><span class="tag" style="background:#0e7490">DO</span>DOS <span class="muted">5</span>${MORE}</div>
+      <div class="members" style="--c:#0e7490">${DOS}</div>
+      <div class="group"><span class="tag" style="background:#b45309">AR</span>ARCHIVE <span class="muted">4 · collapsed</span></div>`,
+  },
+  {
+    cls: "e", name: "E · Band with status",
+    why: "A full-width tinted band ruled above and below, like a table section. The summary line becomes live marks at the right: spinners for working, ? for needs you.",
+    body: () => `${LOOSE}
+      <div class="group"><span class="chev">▾</span>GAME/DEV <span class="muted">8</span><span class="st"><span>${SPIN} 1</span><span>${ASK} 1</span></span></div>${GAME}
+      <div class="group"><span class="chev">▾</span>DOS <span class="muted">5</span><span class="st">idle</span></div>${DOS}
+      <div class="group"><span class="chev">▸</span>ARCHIVE <span class="muted">4</span></div>`,
+  },
+  {
+    cls: "f", name: "F · Display heading",
+    why: "Hierarchy by scale alone: a large title with its count, the summary beneath, and project names a step lighter. No boxes or rules.",
+    body: () => `${LOOSE}
+      <div class="group">GAME/DEV <span class="muted">8</span>${MORE}</div><div class="sum">1 working · 1 needs you</div>${GAME}
+      <div class="group">DOS <span class="muted">5</span>${MORE}</div><div class="sum">all idle</div>${DOS}
+      <div class="group">ARCHIVE <span class="muted">4</span><span class="muted" style="font-size:11px">▸</span>${MORE}</div>`,
+  },
+];
+
+const grid = document.getElementById("grid");
+for (const s of STUDIES) {
+  const el = document.createElement("section");
+  el.className = "study";
+  el.innerHTML = `<h2>${s.name}</h2><p>${s.why}</p>
+    <div class="side ${s.cls}"><div class="projhead">Projects <span>35</span></div>${s.body()}</div>`;
+  grid.append(el);
+}
+function theme(id) {
+  for (const [k, v] of Object.entries(THEMES[id])) document.documentElement.style.setProperty(`--${k}`, v);
+  document.querySelectorAll(".seg button").forEach(b => b.setAttribute("aria-pressed", b.dataset.theme === id));
+}
+document.querySelectorAll(".seg button").forEach(b => b.addEventListener("click", () => theme(b.dataset.theme)));
+theme(new URLSearchParams(location.search).get("theme") || "paper");
+</script>
+</body>
+</html>
