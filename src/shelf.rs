@@ -41,40 +41,29 @@ fn header_height(soft: bool) -> u16 {
 fn bar_height(soft: bool) -> u16 {
     if soft { 50 } else { 37 }
 }
-/// Soft themes on a light ground set plain text in Medium: dark letters on
-/// a light page read thinner than the same letters reversed.
-fn heavy(t: &Appearance) -> bool {
-    t.soft
-        && starcore::theme::color::Rgb::parse_hex(&t.bg).is_ok_and(|bg| {
-            let white = starcore::theme::color::Rgb::new(255, 255, 255);
-            let black = starcore::theme::color::Rgb::new(0, 0, 0);
-            bg.contrast(black) > bg.contrast(white)
-        })
+/// Soft themes set project names in Medium, as the design does.
+fn name_face() -> TextFace {
+    TextFace::weight(TextFace::MEDIUM)
 }
-/// The face plain and bold text take: plain text is Medium where `heavy`;
-/// bold text keeps SemiBold.
-fn base_face(bold: bool, heavy: bool) -> TextFace {
-    if heavy && !bold {
-        TextFace::weight(TextFace::MEDIUM)
-    } else {
-        TextFace::default()
-    }
-}
-/// The width of soft text as [`Pen::text`] draws it.
-fn sans_width(text: &str, size: u16, bold: bool, heavy: bool) -> f32 {
+/// The width of soft text set in `face`.
+fn face_width(text: &str, size: u16, face: TextFace) -> f32 {
     starcore::terminal_graphics::text::ui_sans_face_width(
         text,
         f32::from(size + SOFT_TEXT_STEP),
-        base_face(bold, heavy),
-        bold,
+        face,
+        false,
     )
 }
+/// The width of soft text as [`Pen::text`] draws it.
+fn sans_width(text: &str, size: u16, bold: bool) -> f32 {
+    starcore::terminal_graphics::text::ui_sans_width(text, f32::from(size + SOFT_TEXT_STEP), bold)
+}
 /// A soft pill button sized to its label, as the design draws them.
-fn pill_width(label: &str, t: &Appearance) -> u16 {
+fn pill_width(label: &str) -> u16 {
     if matches!(label, "−" | "+") {
         return 42;
     }
-    sans_width(label, 12, false, heavy(t)).ceil() as u16 + 34
+    sans_width(label, 12, false).ceil() as u16 + 34
 }
 fn terminal_inset(bounds: R) -> R {
     let x = TERMINAL_PADDING.min(bounds.width.saturating_sub(1) / 2);
@@ -387,20 +376,16 @@ struct Pen {
     surface: Surface,
     /// The theme asks for rounded shapes and sans-serif labels.
     soft: bool,
-    /// Soft text on a light ground: plain text is set in Medium.
-    heavy: bool,
 }
 impl Pen {
     fn new(w: u16, h: u16, bg: &str) -> Self {
         Self {
             surface: Surface::new(w, h, bg.into()).with_physical_text(),
             soft: false,
-            heavy: false,
         }
     }
     fn themed(mut self, t: &Appearance) -> Self {
         self.soft = t.soft;
-        self.heavy = heavy(t);
         self.surface.ui_sans = t.soft;
         self
     }
@@ -523,9 +508,6 @@ impl Pen {
                 bold,
                 mono: !self.soft,
             });
-            if self.soft && self.heavy {
-                self.surface.face(base_face(bold, true));
-            }
         }
     }
     /// Text set in a [`TextFace`] where the UI sans draws it; the mono
@@ -912,11 +894,11 @@ fn folder_heading(
         None
     };
     let pill_width = pill.as_ref().map_or(22, |(text, _)| {
-        sans_width(text, SOFT_DETAIL - 1, false, p.heavy).ceil() as u16 + 14
+        sans_width(text, SOFT_DETAIL - 1, false).ceil() as u16 + 14
     });
     let title = R::new(60, mid - 9, right.saturating_sub(60 + pill_width + 8), 18);
     p.text(title, label, &t.fg, SOFT_NAME, true);
-    let x = sans_width(label, SOFT_NAME, true, p.heavy).ceil() as u16 + 7;
+    let x = sans_width(label, SOFT_NAME, true).ceil() as u16 + 7;
     if x < title.width {
         p.faced_text(
             R::new(title.x + x, title.y, title.width - x, title.height),
@@ -1208,7 +1190,6 @@ fn square_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surfac
     let mut p = Pen {
         surface: chrome,
         soft: t.soft,
-        heavy: heavy(t),
     };
     let w = l.sidebar.width;
     // Leave a stable gutter around the scrollbar, outside row decorations.
@@ -1526,13 +1507,13 @@ fn square_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surfac
             // Fixed mono positions keep names still as the activity wave passes.
             // A broad crest travels back and forth across the actual name;
             // short names no longer spend most of a cycle outside the wave.
-            // Soft themes set every name in the semibold face.
+            // Soft themes set every name in Medium.
             let bold = selected || working || p.soft;
             let size = if p.soft { SOFT_NAME } else { 12 };
             for (i, c) in project.name.char_indices() {
                 // Sans labels advance by the font's own widths.
                 let (offset, advance) = if p.soft {
-                    let width = |s: &str| sans_width(s, size, bold, p.heavy).ceil() as u16;
+                    let width = |s: &str| face_width(s, size, name_face()).ceil() as u16;
                     (
                         width(&project.name[..i]),
                         width(c.encode_utf8(&mut [0; 4])) + 2,
@@ -1549,18 +1530,17 @@ fn square_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surfac
                     0.
                 };
                 let color = t.activity_color(base, strength);
-                p.text(
-                    R::new(
-                        label.x + offset,
-                        label.y,
-                        advance.min(label.width - offset),
-                        label.height,
-                    ),
-                    c.to_string(),
-                    &color,
-                    size,
-                    bold,
+                let r = R::new(
+                    label.x + offset,
+                    label.y,
+                    advance.min(label.width - offset),
+                    label.height,
                 );
+                if p.soft {
+                    p.faced_text(r, c.to_string(), &color, size, name_face());
+                } else {
+                    p.text(r, c.to_string(), &color, size, bold);
+                }
             }
         } else {
             let strength = if project.working > 0 {
@@ -1572,13 +1552,23 @@ fn square_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surfac
             } else {
                 0.
             };
-            p.text(
-                label,
-                project.name,
-                &t.activity_color(base, strength),
-                if p.soft { SOFT_NAME } else { 12 },
-                selected || working || p.soft,
-            );
+            if p.soft {
+                p.faced_text(
+                    label,
+                    project.name,
+                    &t.activity_color(base, strength),
+                    SOFT_NAME,
+                    name_face(),
+                );
+            } else {
+                p.text(
+                    label,
+                    project.name,
+                    &t.activity_color(base, strength),
+                    12,
+                    selected || working,
+                );
+            }
         }
         let (detail, tone) = project_detail(project);
         p.faced_text(
@@ -1704,7 +1694,6 @@ fn square_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surfac
     let mut fg = Pen {
         surface: foreground,
         soft: t.soft,
-        heavy: heavy(t),
     };
     if m.git_open {
         draw_git(&mut fg, l, t, m);
@@ -1732,7 +1721,7 @@ fn body_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surface)
     p.fill(R::new(0, 0, l.width, head), bar);
     p.fill(R::new(0, head - 1, l.width, 1), &t.border);
     let theme_w = if t.soft {
-        pill_width(m.theme, t)
+        pill_width(m.theme)
     } else if l.width > 850 {
         150
     } else {
@@ -1740,7 +1729,7 @@ fn body_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surface)
     };
     let refresh_w = if l.width > 720 {
         if t.soft {
-            pill_width("Refresh", t) + 8
+            pill_width("Refresh") + 8
         } else {
             104
         }
@@ -1797,12 +1786,12 @@ fn body_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surface)
     if m.app_view && l.width > 600 {
         let audio_x = if t.soft {
             l.width
-                .saturating_sub(theme_w + edge + refresh_w + 8 + pill_width(m.audio_label, t))
+                .saturating_sub(theme_w + edge + refresh_w + 8 + pill_width(m.audio_label))
         } else {
             l.width.saturating_sub(theme_w + 144)
         };
         let audio_w = if t.soft {
-            pill_width(m.audio_label, t)
+            pill_width(m.audio_label)
         } else {
             122
         };
@@ -2255,7 +2244,7 @@ fn soft_toolbar(p: &mut Pen, l: Layout, t: &Appearance, m: &Model<'_>) {
         buttons.push(("App Space", "view:apps"));
     }
     for (label, action) in buttons {
-        let w = pill_width(label, t);
+        let w = pill_width(label);
         if right < l.frame.x + w + 200 {
             break;
         }
@@ -2269,7 +2258,7 @@ fn git_chips(p: &mut Pen, l: Layout, t: &Appearance, summary: &str, ink: &str) {
     let right = l.width.saturating_sub(20);
     for (i, part) in summary.split(" · ").enumerate() {
         let lead = if i == 0 { 16 } else { 9 };
-        let w = lead + sans_width(part, 11, false, p.heavy).ceil() as u16 + 10;
+        let w = lead + sans_width(part, 11, false).ceil() as u16 + 10;
         if x + w > right {
             break;
         }
@@ -3560,7 +3549,6 @@ mod tests {
             let mut p = Pen {
                 surface: Surface::new(40, 40, "#ffffff".into()),
                 soft: true,
-                heavy: false,
             };
             spinner(&mut p, [10, 10], "#000000", "#ffffff", turn);
             p.surface
