@@ -38,6 +38,8 @@ mod render;
 pub mod retirement;
 #[path = "source_broker/service.rs"]
 pub mod service;
+#[path = "source_broker/shutdown.rs"]
+pub mod shutdown;
 #[path = "source_broker/supervision.rs"]
 pub mod supervision;
 use std::sync::{
@@ -794,6 +796,13 @@ pub struct Broker {
     watches: BTreeMap<(u64, String), Watch>,
     next_render: u64,
     transport: Budget,
+    shutdown: Option<ShutdownSave>,
+}
+/// Announced shutdowns, and where the agents running at one are recorded.
+type SaveAgents = Box<dyn Fn(Vec<(String, shutdown::Saved)>) -> Result<()> + Send>;
+struct ShutdownSave {
+    notices: crossbeam_channel::Receiver<crossbeam_channel::Sender<()>>,
+    save: SaveAgents,
 }
 impl Broker {
     pub fn bind(socket: &Path, receipts: &Path, token: String) -> Result<Self> {
@@ -890,7 +899,72 @@ impl Broker {
             watches: BTreeMap::new(),
             next_render: 0,
             transport,
+            shutdown: None,
         })
+    }
+    /// Record the agents running whenever a shutdown is announced.
+    pub fn save_at_shutdown(
+        &mut self,
+        notices: crossbeam_channel::Receiver<crossbeam_channel::Sender<()>>,
+        save: SaveAgents,
+    ) {
+        self.shutdown = Some(ShutdownSave { notices, save });
+    }
+    /// The agents in front in each live terminal, with the command each gave
+    /// for resuming it.
+    fn running_agents(&mut self) -> Vec<(String, shutdown::Saved)> {
+        let at = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        let mut agents = Vec::new();
+        for (id, source) in &mut self.sources {
+            if source.exit || source.stopping_at.is_some() {
+                continue;
+            }
+            let reported = source.reported_program();
+            let Ok(observation) = process::inspect(&source.reference, reported.as_deref()) else {
+                continue;
+            };
+            let Some(agent) = observation.agent else {
+                continue;
+            };
+            source.resume.retain_running(|pid| start_ticks(pid).ok());
+            let resume = source
+                .resume
+                .records()
+                .find(|record| record.pid == agent.pid && record.start_ticks == agent.start_ticks)
+                .map(|record| record.command.clone());
+            agents.push((
+                id.clone(),
+                shutdown::Saved {
+                    version: 1,
+                    boot: self.boot.clone(),
+                    at,
+                    source_epoch: source.reference.epoch.clone(),
+                    agent: agent.family,
+                    pid: agent.pid,
+                    start_ticks: agent.start_ticks,
+                    resume,
+                },
+            ));
+        }
+        agents
+    }
+    fn answer_shutdown(&mut self) {
+        let Some(done) = self
+            .shutdown
+            .as_ref()
+            .and_then(|shutdown| shutdown.notices.try_recv().ok())
+        else {
+            return;
+        };
+        let agents = self.running_agents();
+        if let Some(shutdown) = &self.shutdown
+            && let Err(error) = (shutdown.save)(agents)
+        {
+            tracing::warn!("Could not record the agents running at shutdown: {error:#}");
+        }
+        let _ = done.send(());
     }
     fn authenticated(&self, token: &str) -> bool {
         token.len() == self.token.len()
@@ -1706,6 +1780,7 @@ impl Broker {
     /// One fair nonblocking service turn. Disconnected or slow clients never
     /// remove their source. The shared pool performs decoding outside this loop.
     pub fn step(&mut self) -> Result<bool> {
+        self.answer_shutdown();
         self.accept()?;
         self.collect_opened()?;
         self.collect_rendered();
@@ -1970,6 +2045,34 @@ mod tests {
     }
 
     use super::*;
+    #[test]
+    fn an_announced_shutdown_is_answered_after_saving() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        let mut broker = Broker::bind(
+            &root.path().join("source.sock"),
+            &root.path().join("receipts"),
+            "a".repeat(64),
+        )
+        .unwrap();
+        let (announce, notices) = crossbeam_channel::bounded(1);
+        let (saved, saves) = crossbeam_channel::unbounded();
+        broker.save_at_shutdown(
+            notices,
+            Box::new(move |agents| {
+                saved.send(agents.len()).unwrap();
+                Ok(())
+            }),
+        );
+        broker.step().unwrap();
+        assert!(saves.is_empty());
+        let (done, answered) = crossbeam_channel::bounded(1);
+        announce.send(done).unwrap();
+        broker.step().unwrap();
+        assert_eq!(saves.try_recv(), Ok(0));
+        assert_eq!(answered.try_recv(), Ok(()));
+    }
     #[test]
     fn concurrent_open_waiters_share_one_initializer_and_reject_changed_intent() {
         use std::os::unix::fs::PermissionsExt;

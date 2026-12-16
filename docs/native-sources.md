@@ -15,8 +15,10 @@ reattachment. A compatible running owner is reused after STAR/FLUX is upgraded,
 even when its executable file was replaced; a live owner is never stopped just
 to load a new build.
 
-Terminals do not survive a reboot or the owner's death. Agents come back
-through their saved conversations instead (see [cold start](cold-start.md)).
+Terminals do not survive a reboot or the owner's death. Agents that were
+running when a shutdown was announced come back in their panes after the
+restart, through their saved resume commands (see
+[cold start](cold-start.md#agents-after-a-restart)).
 When an owner dies, each terminal's supervisor retires its whole process tree
 and writes a retirement certificate; the pane stays visible until you recover it
 explicitly.

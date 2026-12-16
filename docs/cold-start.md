@@ -22,7 +22,29 @@ The default session is saved separately from runtime state, in
 `sessions/default-session`. An ordinary launch opens that session at its last
 selected project; an explicit `--workspace` takes precedence. Choose **Make
 default** in the session picker to change it. A reboot does not select a new
-default or automatically resume an agent conversation.
+default.
+
+## Agents after a restart
+
+When logind announces a shutdown or reboot, the native terminal owner notes
+which terminals have an agent in front, before the agents are stopped: the
+agent, its process and any resume command it gave over OSC 7577. It holds a
+logind delay lock for this, released as soon as the note is written (logind
+waits at most its `InhibitDelayMaxSec`, five seconds by default).
+
+After the restart, opening a project brings each of those agents back in its
+own pane, with the command saved for resuming it: the conversation its
+integration registered, if that belongs to the same agent process, otherwise
+the command the agent reported itself. A command whose directory no longer
+exists is not run anywhere else. Agents come back one at a time across every
+window on the host, two seconds apart. Each note is used once: a resume that
+fails is not retried, and the pane can be recovered by hand as before.
+Terminals without a running agent, and remote panes, are left for explicit
+recovery.
+
+Set `restore_agents` to `false` in `~/.config/starflux/config.json` to keep
+agents from coming back on their own, and `restore_agents_delay_ms` (up to
+60000) to change the delay between them.
 
 If initial terminal setup fails (for example, a project directory has not mounted
 or SSH is temporarily unavailable), the UI reports **reconnecting** and retries

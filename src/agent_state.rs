@@ -553,6 +553,29 @@ pub fn resume_argv(
         .context("This integration has not registered a resume command")?;
     Ok((argv, record.report.resume_cwd.clone()))
 }
+/// The command saved for resuming the agent process that was running in a
+/// pane's given generation, if that agent registered one.
+pub fn running_resume(
+    config: &Config,
+    pane: usize,
+    epoch: Option<&str>,
+    pid: u32,
+    start_ticks: u64,
+) -> Result<Option<(Vec<String>, Option<String>)>> {
+    let store = load(config)?;
+    let Some((record, _)) = store.conversation(pane, epoch) else {
+        return Ok(None);
+    };
+    if record.report.agent_pid != pid || record.report.agent_start_ticks != start_ticks {
+        return Ok(None);
+    }
+    record.report.validate()?;
+    Ok(record
+        .report
+        .resume_argv
+        .clone()
+        .map(|argv| (argv, record.report.resume_cwd.clone())))
+}
 fn stamp_local(config: &Config, pane: usize, health: &mut Value) {
     if !config.remote(pane) {
         health["boot_id"] = json!(boot_id().map(|id| id.to_string()));

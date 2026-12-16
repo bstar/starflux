@@ -1417,11 +1417,102 @@ fn ensure_with(
 pub fn ensure_source(_: &crate::runtime::Config, _: usize, _: Option<&str>) -> Result<bool> {
     Ok(false)
 }
+#[cfg(not(target_os = "linux"))]
+pub fn restore_agent(
+    _: &crate::runtime::Config,
+    _: usize,
+    _: Option<&str>,
+    _: impl FnOnce(crate::runtime::Config),
+) -> Result<bool> {
+    Ok(false)
+}
+/// After a restart, bring back the agent a pane was running when the
+/// shutdown was announced, in the same pane, with the command saved for
+/// resuming it. Each record is used once, whatever happens; panes take turns
+/// across every window on this host, with the configured delay between them.
+/// `started` hears of the recovered project before the delay; the result
+/// says whether an agent was started.
+#[cfg(target_os = "linux")]
+pub fn restore_agent(
+    config: &crate::runtime::Config,
+    pane: usize,
+    epoch: Option<&str>,
+    started: impl FnOnce(crate::runtime::Config),
+) -> Result<bool> {
+    use crate::source_broker::service;
+    use std::os::unix::fs::OpenOptionsExt;
+    if config.remote(pane) {
+        return Ok(false);
+    }
+    let Some(target) = reference(config, pane)? else {
+        return Ok(false);
+    };
+    let binding = &target.binding;
+    let current = crate::agent_state::boot_id().context("Boot identity unavailable")?;
+    if binding.terminal_epoch.as_str() != epoch.unwrap_or_default()
+        || binding.owner.boot == current.to_string()
+    {
+        return Ok(false);
+    }
+    let Some(saved) = service::saved_agent(&target.namespace, &binding.source_id)? else {
+        return Ok(false);
+    };
+    let (enabled, delay) = crate::settings::Settings::agent_restore()?;
+    if !enabled {
+        return Ok(false);
+    }
+    service::forget_saved_agent(&target.namespace, &binding.source_id)?;
+    if saved.boot != binding.owner.boot || saved.source_epoch != binding.source_epoch {
+        return Ok(false);
+    }
+    let command = match crate::agent_state::running_resume(
+        config,
+        pane,
+        epoch,
+        saved.pid,
+        saved.start_ticks,
+    )? {
+        Some((argv, cwd)) => crate::program_resume::Command { argv, cwd },
+        None => match saved.resume {
+            Some(command) => command,
+            None => return Ok(false),
+        },
+    };
+    ensure!(command.valid(), "The saved resume command is invalid");
+    let directory = match &command.cwd {
+        // A program that ran somewhere that is gone is not brought back
+        // somewhere else.
+        Some(cwd) if !Path::new(cwd).is_dir() => return Ok(false),
+        Some(cwd) => PathBuf::from(cwd),
+        None => launch_spec(config, pane, None)?.directory,
+    };
+    let turn = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .mode(0o600)
+        .open(crate::project_state::data_root()?.join("agent-restore.lock"))?;
+    turn.lock()?;
+    let argv = crate::agent_hooks::with_local_session_hook(command.argv);
+    started(recover_with(config, pane, epoch, Some((argv, directory)))?);
+    std::thread::sleep(delay);
+    Ok(true)
+}
 #[cfg(target_os = "linux")]
 pub fn recover(
     original: &crate::runtime::Config,
     pane: usize,
     epoch: Option<&str>,
+) -> Result<crate::runtime::Config> {
+    recover_with(original, pane, epoch, None)
+}
+/// Recover a pane, starting `command` in it instead of a shell.
+#[cfg(target_os = "linux")]
+fn recover_with(
+    original: &crate::runtime::Config,
+    pane: usize,
+    epoch: Option<&str>,
+    command: Option<(Vec<String>, PathBuf)>,
 ) -> Result<crate::runtime::Config> {
     use crate::{native_protocol::Binding, project_state::ProjectState};
     let config_path =
@@ -1447,6 +1538,10 @@ pub fn recover(
     };
     let _worktree = crate::worktrees::ensure_allowed(&config)?;
     let mut launch = launch_spec(&config, pane, None)?;
+    if let Some((argv, directory)) = command {
+        launch.argv = argv;
+        launch.directory = directory;
+    }
     // A recovered shell is a new launch: it takes the desktop session from
     // the STAR/FLUX process recovering it, as a first launch does.
     launch.argv = with_desktop_environment(&config, pane, launch.argv);

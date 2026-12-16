@@ -6,7 +6,7 @@
 //! A command is kept as data. It is never turned into shell text, and the
 //! decoded arguments are only shown escaped.
 use base64::Engine;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
@@ -31,11 +31,36 @@ pub fn token() -> String {
     )
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Command {
     pub argv: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
+}
+impl Command {
+    /// A program named bare (found on the PATH) or by an absolute path, no
+    /// more than [`ARGV`] arguments, no control characters, and an absolute
+    /// directory.
+    pub fn valid(&self) -> bool {
+        let Some(program) = self.argv.first() else {
+            return false;
+        };
+        let bare = !program.is_empty()
+            && !program.starts_with('-')
+            && !program.contains(['/', '\\'])
+            && !program
+                .as_bytes()
+                .get(1)
+                .is_some_and(|c| *c == b':' && program.as_bytes()[0].is_ascii_alphabetic());
+        (bare || program.starts_with('/'))
+            && self.argv.len() <= ARGV
+            && self
+                .argv
+                .iter()
+                .chain(&self.cwd)
+                .all(|text| !text.chars().any(char::is_control))
+            && self.cwd.as_ref().is_none_or(|cwd| cwd.starts_with('/'))
+    }
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Outcome {
@@ -159,27 +184,16 @@ pub fn verify(body: &[u8], token: &str, now: u64) -> Outcome {
             else {
                 return reject;
             };
-            let program = &argv[0];
-            let bare = !program.is_empty()
-                && !program.starts_with('-')
-                && !program.contains(['/', '\\'])
-                && !program
-                    .as_bytes()
-                    .get(1)
-                    .is_some_and(|c| *c == b':' && program.as_bytes()[0].is_ascii_alphabetic());
-            if !bare && !program.starts_with('/') {
-                return reject;
-            }
             let cwd = match keys.get("cwd").map(|cwd| decode(cwd)) {
                 None => None,
-                Some(Some(cwd)) if cwd.starts_with('/') => Some(cwd),
-                Some(_) => return reject,
+                Some(Some(cwd)) => Some(cwd),
+                Some(None) => return reject,
             };
-            Outcome::Set {
-                pid,
-                time,
-                command: Command { argv, cwd },
+            let command = Command { argv, cwd };
+            if !command.valid() {
+                return reject;
             }
+            Outcome::Set { pid, time, command }
         }
         _ => reject,
     }

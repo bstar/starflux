@@ -48,6 +48,29 @@ impl Settings {
         }
     }
 
+    /// Whether agents running at a shutdown come back after the restart, and
+    /// how long to wait after each before the next. On by default, two
+    /// seconds apart; `restore_agents` and `restore_agents_delay_ms` change it.
+    pub fn agent_restore() -> Result<(bool, std::time::Duration)> {
+        let settings = Self::read(&Self::path()?)?;
+        Ok(settings.restore())
+    }
+
+    fn restore(&self) -> (bool, std::time::Duration) {
+        let enabled = self
+            .extra
+            .get("restore_agents")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(true);
+        let delay = self
+            .extra
+            .get("restore_agents_delay_ms")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(2000)
+            .min(60_000);
+        (enabled, std::time::Duration::from_millis(delay))
+    }
+
     pub fn appearance() -> Result<crate::appearance::Appearance> {
         Self::read(&Self::path()?)?.load()
     }
@@ -91,6 +114,22 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn agents_come_back_paced_unless_turned_off() {
+        let read = |text: &str| serde_json::from_str::<Settings>(text).unwrap().restore();
+        let second = std::time::Duration::from_secs;
+        assert_eq!(read("{}"), (true, second(2)));
+        assert_eq!(
+            read(r#"{"restore_agents":false,"restore_agents_delay_ms":500}"#),
+            (false, std::time::Duration::from_millis(500))
+        );
+        assert_eq!(
+            read(r#"{"restore_agents_delay_ms":999999}"#),
+            (true, second(60))
+        );
+        assert_eq!(read(r#"{"restore_agents":"yes"}"#), (true, second(2)));
+    }
 
     #[test]
     fn missing_settings_and_missing_theme_follow_system() {

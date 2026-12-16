@@ -649,7 +649,12 @@ pub fn run(data: &Path) -> Result<()> {
     clean_stale_socket(&directory)?;
     let token = token(&directory, true)?;
     let receipts = directory.child("launches")?;
-    let broker = Broker::bind(&directory.path.join("broker.sock"), &receipts.path, token)?;
+    let mut broker = Broker::bind(&directory.path.join("broker.sock"), &receipts.path, token)?;
+    let saving = data.to_owned();
+    broker.save_at_shutdown(
+        super::shutdown::watch(),
+        Box::new(move |agents| save_agents(&saving, &agents)),
+    );
     let owner = Identity {
         instance: broker.instance.clone(),
         boot: broker.boot.clone(),
@@ -664,6 +669,44 @@ pub fn run(data: &Path) -> Result<()> {
         },
     )?;
     broker.run()
+}
+
+/// Replace the record of agents running at shutdown, one file per terminal.
+fn save_agents(data: &Path, agents: &[(String, super::shutdown::Saved)]) -> Result<()> {
+    let directory = root(data)?.child("shutdown")?;
+    for entry in fs::read_dir(&directory.path)? {
+        if let Some(name) = entry?.file_name().to_str()
+            && name.ends_with(".json")
+        {
+            directory.remove(name)?;
+        }
+    }
+    for (source, saved) in agents {
+        canonical_uuid(source)?;
+        directory.write(&format!("{source}.json"), saved)?;
+    }
+    Ok(())
+}
+/// The agent a terminal was running when a shutdown was announced.
+pub fn saved_agent(data: &Path, source: &str) -> Result<Option<super::shutdown::Saved>> {
+    canonical_uuid(source)?;
+    match existing_root(data).and_then(|root| root.open_child("shutdown", false)) {
+        Ok(directory) => directory.read(&format!("{source}.json")),
+        Err(error)
+            if error
+                .downcast_ref::<io::Error>()
+                .is_some_and(|error| error.kind() == io::ErrorKind::NotFound) =>
+        {
+            Ok(None)
+        }
+        Err(error) => Err(error),
+    }
+}
+/// Forget it once it has been brought back, or declined.
+pub fn forget_saved_agent(data: &Path, source: &str) -> Result<()> {
+    canonical_uuid(source)?;
+    let directory = existing_root(data)?.open_child("shutdown", false)?;
+    directory.remove(&format!("{source}.json"))
 }
 
 fn slot_shape(project: &str, pane: usize, epoch: &str) -> Result<()> {
@@ -1126,6 +1169,49 @@ mod tests {
         let mut unknown = moved.clone();
         unknown.source = None;
         assert!(transfer_slot(&data, &unknown, "delta", 0).is_err());
+    }
+    #[test]
+    fn each_shutdown_replaces_the_agents_saved_at_the_last() {
+        let tmp = private_temp();
+        let data = tmp.path().join("data");
+        let first = uuid::Uuid::new_v4().to_string();
+        let second = uuid::Uuid::new_v4().to_string();
+        assert!(saved_agent(&data, &first).unwrap().is_none());
+        assert!(!data.exists());
+        let saved = super::super::shutdown::Saved {
+            version: 1,
+            boot: "boot".into(),
+            at: 1,
+            source_epoch: "epoch".into(),
+            agent: "pi".into(),
+            pid: 2,
+            start_ticks: 3,
+            resume: Some(crate::program_resume::Command {
+                argv: vec!["pi".into(), "--session".into(), "a b".into()],
+                cwd: Some("/work".into()),
+            }),
+        };
+        save_agents(&data, &[(first.clone(), saved.clone())]).unwrap();
+        assert_eq!(saved_agent(&data, &first).unwrap(), Some(saved.clone()));
+        save_agents(&data, &[(second.clone(), saved.clone())]).unwrap();
+        assert!(saved_agent(&data, &first).unwrap().is_none());
+        assert_eq!(saved_agent(&data, &second).unwrap(), Some(saved));
+        forget_saved_agent(&data, &second).unwrap();
+        assert!(saved_agent(&data, &second).unwrap().is_none());
+        assert!(saved_agent(&data, "../owner").is_err());
+        assert!(save_agents(&data, &[("../x".into(), blank_saved())]).is_err());
+    }
+    fn blank_saved() -> super::super::shutdown::Saved {
+        super::super::shutdown::Saved {
+            version: 1,
+            boot: String::new(),
+            at: 0,
+            source_epoch: String::new(),
+            agent: String::new(),
+            pid: 0,
+            start_ticks: 0,
+            resume: None,
+        }
     }
     #[test]
     fn native_slot_lookup_never_creates_missing_namespaces() {
