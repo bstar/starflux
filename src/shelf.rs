@@ -1257,7 +1257,7 @@ fn square_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surfac
                     w.saturating_sub(1),
                     l.height.saturating_sub(SIDEBAR_BAND + 1),
                 ),
-                &lift(if dark { 0.08 } else { 0.16 }),
+                &lift(if dark { 0.08 } else { 0.09 }),
             );
         }
     } else if m.native_skins {
