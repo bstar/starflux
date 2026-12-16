@@ -24,11 +24,16 @@ pub const FLUX_THEMES: &[Builtin] = &[
 pub fn builtins() -> impl Iterator<Item = &'static Builtin> {
     FLUX_THEMES.iter().chain(starcore::theme::BUILTINS)
 }
+/// Period palettes keep the square, monospaced chrome they imitate; every
+/// other palette is soft unless its `[flux]` table says otherwise.
+const PERIOD_THEMES: &[&str] = &["nextstep", "os2-warp", "terminal", "winamp-classic"];
 /// A theme file's `[flux]` table.
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct FluxTable {
-    /// "soft" rounds the shelf's corners and sets its labels in the UI sans.
+    /// "soft" rounds the shelf's corners and sets its labels in the UI sans;
+    /// "classic" keeps them square. Unset, a theme is soft unless it is a
+    /// period palette.
     shape: Option<String>,
     terminal: Option<TerminalTable>,
 }
@@ -255,7 +260,12 @@ impl Appearance {
         let flux: FluxTable = file
             .table("flux")
             .context("Read the theme's [flux] table")?;
-        theme.soft = flux.shape.as_deref() == Some("soft");
+        theme.soft = match flux.shape.as_deref() {
+            Some(shape) => shape == "soft",
+            None => ![id, file.meta.id.as_str()]
+                .iter()
+                .any(|id| PERIOD_THEMES.contains(id)),
+        };
         if let Some(terminal) = flux.terminal {
             let parse = |c: &str| {
                 Rgb::parse_hex(c)
@@ -405,10 +415,16 @@ mod tests {
             assert!(Rgb::parse_hex(c).unwrap().contrast(term) >= 4.49, "{c}");
         }
         let kanagawa = Appearance::load("kanagawa").unwrap();
-        assert!(!kanagawa.soft);
         assert_eq!(kanagawa.term_bg, kanagawa.bg);
         assert_eq!(kanagawa.term_fg, kanagawa.fg);
         assert_eq!(kanagawa.term_selection, kanagawa.selection);
+    }
+    #[test]
+    fn palettes_are_soft_except_the_period_ones() {
+        for b in builtins() {
+            let t = Appearance::load(b.id).unwrap();
+            assert_eq!(t.soft, !PERIOD_THEMES.contains(&b.id), "{}", b.id);
+        }
     }
     #[test]
     fn kanagawa_matches_gallery_tokens() {

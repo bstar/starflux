@@ -89,16 +89,20 @@ per-project theme fields are ignored and dropped the next time project metadata
 is saved.
 
 `starflux --themes` lists the palettes. Harbor, Linen and Dusk are
-STAR/FLUX's own softer themes: Harbor and Linen put a dark terminal (navy and
+STAR/FLUX's own themes: Harbor and Linen put a dark terminal (navy and
 warm charcoal) inside light chrome, so dark-themed agents stay
 readable, and Dusk is a navy dark. Their files are in
 `themes/`; a theme's `[flux]` table can give the terminal its own background,
-text and sixteen colours, and `shape = "soft"` draws pill buttons and tabs,
-rounded selections and sans-serif labels in place of square outlines and the
-monospace face. A soft theme also keeps the header and toolbar on the window
+text and sixteen colours.
+
+Every palette is drawn soft: pill buttons and tabs, rounded selections and
+sans-serif labels. A soft theme also keeps the header and toolbar on the window
 colour, shows Git status as pills, puts each project's activity mark before its
-name, and sets the terminal in a rounded card with open space around it.
-Terminals keep their own font.
+name, and sets the terminal in a rounded card with open space around it. The
+period palettes (NeXTSTEP, OS/2 Warp, Terminal and Winamp Classic) keep the
+classic shape they imitate instead: square outlines and the monospace face. A
+theme file can choose with `shape = "soft"` or `shape = "classic"` in its
+`[flux]` table. Terminals keep their own font.
 
 ## Several windows on one workspace
 

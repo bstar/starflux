@@ -3940,7 +3940,8 @@ mod tests {
             (rounded, mono, pen.surface.ui_sans)
         };
         assert_eq!(draw("harbor"), (true, false, true));
-        assert_eq!(draw("kanagawa"), (false, true, false));
+        assert_eq!(draw("kanagawa"), (true, false, true));
+        assert_eq!(draw("nextstep"), (false, true, false));
     }
     #[test]
     fn large_context_menu_bounds_do_not_overflow() {
@@ -4034,7 +4035,10 @@ mod tests {
     }
     #[test]
     fn native_surfaces_validate_in_all_spaces_and_sizes() {
-        let theme = Appearance::load("kanagawa").unwrap();
+        let theme = Appearance {
+            soft: false,
+            ..Appearance::load("kanagawa").unwrap()
+        };
         let windows = [
             crate::project::WindowLayout {
                 app_id: "handy".into(),

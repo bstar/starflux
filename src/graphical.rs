@@ -296,7 +296,11 @@ mod tests {
         apps: bool,
     ) -> Scene {
         let space = if apps { Space::Apps } else { Space::Terminals };
-        let theme = Appearance::load("kanagawa").unwrap();
+        // The square chrome, whose retained tiles this test measures.
+        let theme = Appearance {
+            soft: false,
+            ..Appearance::load("kanagawa").unwrap()
+        };
         let menu = shelf::ContextMenu {
             position: [311, 123],
             title: "Terminal".into(),
