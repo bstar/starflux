@@ -57,6 +57,11 @@ fn retired(id: &str) -> &str {
 pub fn default_theme() -> String {
     "system".into()
 }
+/// The chrome's shape setting: the theme's own, or always soft or classic.
+pub const SHAPES: &[&str] = &["auto", "soft", "classic"];
+pub fn default_shape() -> String {
+    "auto".into()
+}
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Appearance {
     pub id: String,
@@ -305,6 +310,15 @@ impl Appearance {
                 .collect();
         }
         Ok(theme)
+    }
+    /// This theme drawn in the `shape` setting's chrome.
+    pub fn shaped(mut self, shape: &str) -> Self {
+        match shape {
+            "soft" => self.soft = true,
+            "classic" => self.soft = false,
+            _ => {}
+        }
+        self
     }
     pub fn tab_color(&self) -> String {
         let bg = Rgb::parse_hex(&self.bg).unwrap();

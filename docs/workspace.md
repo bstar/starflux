@@ -104,6 +104,11 @@ classic shape they imitate instead: square outlines and the monospace face. A
 theme file can choose with `shape = "soft"` or `shape = "classic"` in its
 `[flux]` table. Terminals keep their own font.
 
+To override the theme's shape for every palette, run `starflux --shape soft`
+or `starflux --shape classic`; `starflux --shape auto` goes back to each
+theme's own. The choice is saved as `"shape"` beside `"theme"` in the same
+settings file, and open views apply it straight away.
+
 ## Several windows on one workspace
 
 The same named workspace can be open in several windows, locally or over SSH.

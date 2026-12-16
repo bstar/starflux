@@ -146,6 +146,9 @@ struct Args {
     /// List available shared palettes
     #[arg(long)]
     themes: bool,
+    /// Chrome shape for every theme: auto (the theme's own), soft or classic
+    #[arg(long)]
+    shape: Option<String>,
     /// SSH destination for this project (legacy workspaces retain their sessions)
     #[arg(long)]
     host: Option<String>,
@@ -742,6 +745,11 @@ fn run() -> Result<()> {
             let theme = appearance::Appearance::load(builtin.id)?;
             println!("{}\t{}", builtin.id, theme.name);
         }
+        return Ok(());
+    }
+    if let Some(shape) = &a.shape {
+        settings::Settings::set_shape(shape)?;
+        println!("Saved chrome shape '{shape}'. Every open view applies it.");
         return Ok(());
     }
     if let Some(theme) = &a.theme {

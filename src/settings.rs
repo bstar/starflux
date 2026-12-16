@@ -12,6 +12,9 @@ use std::{
 pub struct Settings {
     #[serde(default = "crate::appearance::default_theme")]
     pub theme: String,
+    /// auto, soft or classic: see [`crate::appearance::SHAPES`].
+    #[serde(default = "crate::appearance::default_shape")]
+    pub shape: String,
     #[serde(flatten)]
     extra: BTreeMap<String, serde_json::Value>,
 }
@@ -20,6 +23,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             theme: crate::appearance::default_theme(),
+            shape: crate::appearance::default_shape(),
             extra: BTreeMap::new(),
         }
     }
@@ -39,17 +43,35 @@ impl Settings {
         match fs::read(path) {
             Ok(bytes) => serde_json::from_slice(&bytes)
                 .with_context(|| format!("Read application settings {}", path.display())),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Self {
-                theme: crate::appearance::default_theme(),
-                extra: BTreeMap::new(),
-            }),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
             Err(error) => Err(error.into()),
         }
     }
 
     pub fn appearance() -> Result<crate::appearance::Appearance> {
-        let settings = Self::read(&Self::path()?)?;
-        crate::appearance::Appearance::load(&settings.theme)
+        Self::read(&Self::path()?)?.load()
+    }
+
+    fn load(&self) -> Result<crate::appearance::Appearance> {
+        Ok(crate::appearance::Appearance::load(&self.theme)?.shaped(&self.shape))
+    }
+
+    pub fn set_shape(shape: &str) -> Result<crate::appearance::Appearance> {
+        Self::write_shape(&Self::path()?, shape)
+    }
+
+    fn write_shape(path: &Path, shape: &str) -> Result<crate::appearance::Appearance> {
+        anyhow::ensure!(
+            crate::appearance::SHAPES.contains(&shape),
+            "Unknown shape '{shape}': use {}",
+            crate::appearance::SHAPES.join(", ")
+        );
+        let mut settings = Self::read(path)?;
+        settings.shape = shape.into();
+        let appearance = settings.load()?;
+        fs::create_dir_all(path.parent().context("No settings parent")?)?;
+        crate::automation::persist(path, &serde_json::to_vec_pretty(&settings)?)?;
+        Ok(appearance)
     }
 
     pub fn set_theme(theme: &str) -> Result<crate::appearance::Appearance> {
@@ -57,9 +79,9 @@ impl Settings {
     }
 
     fn write_theme(path: &Path, theme: &str) -> Result<crate::appearance::Appearance> {
-        let appearance = crate::appearance::Appearance::load(theme)?;
         let mut settings = Self::read(path)?;
-        settings.theme = appearance.id.clone();
+        settings.theme = crate::appearance::Appearance::load(theme)?.id;
+        let appearance = settings.load()?;
         fs::create_dir_all(path.parent().context("No settings parent")?)?;
         crate::automation::persist(path, &serde_json::to_vec_pretty(&settings)?)?;
         Ok(appearance)
@@ -94,6 +116,23 @@ mod tests {
         assert_eq!(value["theme"], "system");
         assert_eq!(value["future_setting"]["enabled"], true);
         assert!(Settings::write_theme(&path, "not-a-theme").is_err());
+        assert_eq!(fs::read(&path).unwrap(), saved);
+    }
+
+    #[test]
+    fn the_shape_setting_overrides_the_themes_own() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("config.json");
+        assert_eq!(Settings::read(&path).unwrap().shape, "auto");
+        assert!(Settings::write_theme(&path, "kanagawa").unwrap().soft);
+        assert!(!Settings::write_shape(&path, "classic").unwrap().soft);
+        // Changing the theme keeps the shape.
+        assert!(!Settings::write_theme(&path, "harbor").unwrap().soft);
+        assert!(Settings::write_shape(&path, "soft").unwrap().soft);
+        assert!(Settings::write_theme(&path, "nextstep").unwrap().soft);
+        assert!(!Settings::write_shape(&path, "auto").unwrap().soft);
+        let saved = fs::read(&path).unwrap();
+        assert!(Settings::write_shape(&path, "round").is_err());
         assert_eq!(fs::read(&path).unwrap(), saved);
     }
 }
