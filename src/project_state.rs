@@ -44,6 +44,10 @@ pub struct ProjectState {
     pub terminal_labels: std::collections::BTreeMap<usize, String>,
     #[serde(default)]
     pub terminal_commands: std::collections::BTreeMap<usize, String>,
+    /// Where a terminal's command starts, when it is not the project's
+    /// directory: a resumed program's own directory.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub terminal_directories: std::collections::BTreeMap<usize, String>,
     /// Persistent plugin ownership; never an automatic restart instruction.
     #[serde(default)]
     pub terminal_plugins: std::collections::BTreeMap<usize, String>,
@@ -153,6 +157,7 @@ impl Default for ProjectState {
             terminal_epochs: Default::default(),
             native_sources: Default::default(),
             terminal_commands: Default::default(),
+            terminal_directories: Default::default(),
             terminal_plugins: Default::default(),
             terminal_launch_pending: vec![],
             save_terminal_screens: true,
@@ -400,6 +405,17 @@ impl ProjectState {
                     && !command.contains('\0')),
             "Invalid saved terminal command"
         );
+        ensure!(
+            self.terminal_directories
+                .iter()
+                .all(
+                    |(pane, directory)| self.terminal_commands.contains_key(pane)
+                        && directory.starts_with('/')
+                        && directory.len() <= 4096
+                        && !directory.contains('\0')
+                ),
+            "Invalid saved terminal directory"
+        );
         let agents = self.agent_ids();
         let mut unique = agents.clone();
         unique.sort();
@@ -638,6 +654,7 @@ impl ProjectState {
         self.agents.retain(|id| *id != pane);
         self.terminal_labels.remove(&pane);
         self.terminal_commands.remove(&pane);
+        self.terminal_directories.remove(&pane);
         self.terminal_plugins.remove(&pane);
         self.terminal_launch_pending.retain(|id| *id != pane);
         self.agent_labels.remove(&pane);

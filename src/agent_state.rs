@@ -57,7 +57,13 @@ pub struct Report {
     pub conversation_id: Option<String>,
     #[serde(default)]
     pub resume_argv: Option<Vec<String>>,
+    /// The directory the resume command runs in, when it gave one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume_cwd: Option<String>,
 }
+/// The source of records made from a program's own resume report (OSC 7577):
+/// a command to bring it back, with no conversation reference or state.
+pub const PROGRAM_RESUME: &str = "program-resume";
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Record {
     pub pane: usize,
@@ -299,14 +305,23 @@ impl Report {
                 !argv.is_empty() && argv.len() <= 64 && argv.iter().all(|s| token(s, 4096)),
                 "Invalid resume argv"
             );
+            // A program's own report names its session in its own way.
             ensure!(
-                self.conversation_id
-                    .as_ref()
-                    .is_some_and(|id| argv.iter().any(|arg| arg == id)),
+                self.source == PROGRAM_RESUME
+                    || self
+                        .conversation_id
+                        .as_ref()
+                        .is_some_and(|id| argv.iter().any(|arg| arg == id)),
                 "Resume argv must contain the exact conversation reference as an argument"
             );
             ensure!(!argv[0].starts_with('-'), "Invalid resume executable");
         }
+        ensure!(
+            self.resume_cwd.as_ref().is_none_or(|cwd| {
+                self.resume_argv.is_some() && cwd.starts_with('/') && token(cwd, 4096)
+            }),
+            "Resume directory must be absolute and go with a resume command"
+        );
         Ok(())
     }
 }
@@ -509,7 +524,12 @@ pub fn dismiss_many(config: &Config, ids: &std::collections::BTreeSet<String>) -
     }
     Ok(updated)
 }
-pub fn resume_argv(config: &Config, pane: usize, run: &str) -> Result<Vec<String>> {
+/// The registered command for resuming `run`, and the directory to run it in.
+pub fn resume_argv(
+    config: &Config,
+    pane: usize,
+    run: &str,
+) -> Result<(Vec<String>, Option<String>)> {
     let store = load(config)?;
     let state = ProjectState::load(config)?;
     let record = store
@@ -526,11 +546,12 @@ pub fn resume_argv(config: &Config, pane: usize, run: &str) -> Result<Vec<String
         "Pane or conversation changed; reopen its menu"
     );
     record.report.validate()?;
-    record
+    let argv = record
         .report
         .resume_argv
         .clone()
-        .context("This integration has not registered a resume command")
+        .context("This integration has not registered a resume command")?;
+    Ok((argv, record.report.resume_cwd.clone()))
 }
 fn stamp_local(config: &Config, pane: usize, health: &mut Value) {
     if !config.remote(pane) {
@@ -571,6 +592,132 @@ fn apply_conversation_health(health: &mut Value, conversation: Option<(&Record, 
         health["health"]["report_stale"] = json!(true);
         health["health"]["report_status"] = json!("archived");
     }
+}
+#[derive(Clone, Copy)]
+struct ResumeProcess<'a> {
+    pane: usize,
+    pid: u32,
+    start: u64,
+    boot: &'a str,
+    epoch: Option<&'a str>,
+}
+#[derive(Debug, Eq, PartialEq)]
+enum ResumeChange {
+    /// Save the command, replacing this process's earlier one if any.
+    Register(Option<String>),
+    /// The program withdrew its command; forget the saved one.
+    Withdraw(String),
+}
+fn resume_change(
+    store: &Store,
+    process: &ResumeProcess,
+    argv: Option<&Vec<String>>,
+    cwd: Option<&String>,
+) -> Option<ResumeChange> {
+    let active = store
+        .active
+        .get(&process.pane)
+        .and_then(|id| store.runs.get(id))
+        .filter(|record| {
+            record.pane == process.pane
+                && record.report.agent_pid == process.pid
+                && record.report.agent_start_ticks == process.start
+                && record.report.boot_id.as_deref() == Some(process.boot)
+                && record.report.epoch.as_deref() == process.epoch
+        });
+    match (active, argv) {
+        (Some(record), _) if record.report.source != PROGRAM_RESUME => None,
+        (Some(record), Some(argv))
+            if record.report.resume_argv.as_ref() == Some(argv)
+                && record.report.resume_cwd.as_ref() == cwd =>
+        {
+            None
+        }
+        (Some(record), None) => Some(ResumeChange::Withdraw(record.report.run_id.clone())),
+        (active, Some(_)) => Some(ResumeChange::Register(
+            active.map(|record| record.report.run_id.clone()),
+        )),
+        (None, None) => None,
+    }
+}
+/// Keep the pane's saved command in step with what its agent reported for
+/// resuming it (OSC 7577). A hook's richer record for the same process wins;
+/// a program that withdraws its command loses the saved one.
+pub fn observe_resume(
+    config: &Config,
+    pane: usize,
+    expected_epoch: Option<&str>,
+    health: &Value,
+) -> Result<()> {
+    if health["alive"] != true {
+        return Ok(());
+    }
+    let (Some(pid), Some(start), Some(agent), Some(boot)) = (
+        health["agent_pid"]
+            .as_u64()
+            .and_then(|pid| u32::try_from(pid).ok()),
+        health["agent_start_ticks"].as_u64(),
+        health["agent"].as_str(),
+        health["boot_id"].as_str(),
+    ) else {
+        return Ok(());
+    };
+    let argv = serde_json::from_value::<Vec<String>>(health["resume_command"]["argv"].clone()).ok();
+    let cwd = health["resume_command"]["cwd"].as_str().map(str::to_owned);
+    let process = ResumeProcess {
+        pane,
+        pid,
+        start,
+        boot,
+        epoch: expected_epoch,
+    };
+    let change = |store: &Store| resume_change(store, &process, argv.as_ref(), cwd.as_ref());
+    if change(&load(config)?).is_none() {
+        return Ok(());
+    }
+    let _lock = crate::project_sync::transaction(config)?;
+    let state = ProjectState::load(config)?;
+    if !state.terminal_ids().contains(&pane)
+        || state.terminal_epochs.get(&pane).map(String::as_str) != expected_epoch
+    {
+        return Ok(());
+    }
+    let mut store = load(config)?;
+    match change(&store) {
+        None => return Ok(()),
+        Some(ResumeChange::Withdraw(run)) => {
+            store.active.remove(&pane);
+            store.runs.remove(&run);
+            store
+                .saved_conversations
+                .retain(|_, saved| saved.run_id != run);
+        }
+        Some(ResumeChange::Register(replaced)) => {
+            let report = Report {
+                run_id: uuid::Uuid::new_v4().to_string(),
+                sequence: 1,
+                epoch: expected_epoch.map(str::to_owned),
+                agent_pid: pid,
+                agent_start_ticks: start,
+                boot_id: Some(boot.into()),
+                harness: agent.into(),
+                source: PROGRAM_RESUME.into(),
+                state: Lifecycle::Unknown,
+                replaces_run: replaced.clone(),
+                conversation_id: None,
+                resume_argv: argv,
+                resume_cwd: cwd,
+            };
+            accept(&mut store, &state, pane, health, report, now_ms())?;
+            // Only the latest command for a process is worth keeping.
+            if let Some(replaced) = replaced {
+                store.runs.remove(&replaced);
+            }
+        }
+    }
+    starcore::fs::write_private(&path(config)?, &serde_json::to_vec_pretty(&store)?)?;
+    crate::automation::journal::agents_saved(config, store.runs.values(), store.attention.iter())?;
+    Ok(())
 }
 pub fn observe_attention(
     config: &Config,
@@ -643,6 +790,7 @@ pub fn observe_attention(
 fn apply_health(health: &mut Value, record: Option<&Record>, now: u64) {
     let alive = health["alive"] == true;
     let agent = alive && health["agent_pid"].as_u64().is_some();
+    let resume_only = record.is_some_and(|r| r.report.source == PROGRAM_RESUME);
     let current = record.filter(|r| {
         agent
             && health["agent_pid"].as_u64() == Some(u64::from(r.report.agent_pid))
@@ -673,10 +821,14 @@ fn apply_health(health: &mut Value, record: Option<&Record>, now: u64) {
         && !backend_failed
         && !disconnected
         && !program
+        && !resume_only
         && !(agent && screen_active && report_settled);
     let report_status = match (record, current) {
         (None, _) => "unregistered",
         (Some(_), None) => "process_mismatch",
+        // A resume command says how to bring the program back, not what
+        // it is doing.
+        _ if resume_only => "resume_command",
         (_, Some(report)) if now < report.observed_ms => "clock_skew",
         _ if !fresh => "heartbeat_expired",
         _ if disconnected => "transport_failure_override",
@@ -706,7 +858,7 @@ fn apply_health(health: &mut Value, record: Option<&Record>, now: u64) {
         "transport":if transport_disconnected {"disconnected"} else if alive {"connected"} else {"unknown"},
         "agent_backend":if backend_failed || health["state"]=="backend_unavailable" {"unavailable"} else {"unknown"},
         "lifecycle":health["state"],"source":source,"confidence":if matches!(source, "integration" | "program") {"reported"} else if source=="screen" {"heuristic"} else {"unknown"},
-        "report_stale":record.is_some() && !fresh,"report_process_matches":current.is_some(),
+        "report_stale":record.is_some() && !fresh && !resume_only,"report_process_matches":current.is_some(),
         "report_status":report_status,
     });
 }
@@ -803,8 +955,111 @@ mod tests {
             replaces_run: None,
             conversation_id: Some("exact-thread".into()),
             resume_argv: Some(vec!["codex".into(), "resume".into(), "exact-thread".into()]),
+            resume_cwd: None,
         };
         (state, health, report)
+    }
+    #[test]
+    fn a_programs_resume_command_saves_how_to_resume_and_nothing_else() {
+        let (state, health, mut report) = fixture();
+        report.source = PROGRAM_RESUME.into();
+        report.state = Lifecycle::Unknown;
+        report.conversation_id = None;
+        report.resume_argv = Some(vec!["pi".into(), "--session".into(), "abc".into()]);
+        report.resume_cwd = Some("/home/user/project".into());
+        let mut store = Store::default();
+        let record = accept(&mut store, &state, 0, &health, report.clone(), 1000).unwrap();
+        // It does not say what the agent is doing.
+        let mut live = health.clone();
+        live["state"] = json!("working");
+        apply_health(&mut live, Some(&record), 1001);
+        assert_eq!(live["state"], "working");
+        assert_eq!(live["health"]["source"], "screen");
+        assert_eq!(live["health"]["report_status"], "resume_command");
+        assert_eq!(live["health"]["report_stale"], false);
+        let mut later = health.clone();
+        apply_health(&mut later, Some(&record), 120_000);
+        assert_eq!(later["health"]["report_stale"], false);
+        // Its directory must be absolute and go with a command.
+        for (cwd, argv) in [
+            (Some("project"), report.resume_argv.clone()),
+            (Some("/p\u{1b}"), report.resume_argv.clone()),
+            (Some("/p"), None),
+        ] {
+            let mut bad = report.clone();
+            bad.resume_cwd = cwd.map(str::to_owned);
+            bad.resume_argv = argv;
+            assert!(bad.validate().is_err(), "{cwd:?}");
+        }
+        // Other integrations still name their conversation in the command.
+        let mut hook = report.clone();
+        hook.source = "test:hook".into();
+        assert!(hook.validate().is_err());
+    }
+    #[test]
+    fn a_saved_resume_command_follows_what_the_program_reports() {
+        let (state, health, mut report) = fixture();
+        let boot = report.boot_id.clone().unwrap();
+        let process = ResumeProcess {
+            pane: 0,
+            pid: report.agent_pid,
+            start: report.agent_start_ticks,
+            boot: &boot,
+            epoch: report.epoch.as_deref(),
+        };
+        let argv = vec!["pi".to_owned(), "--session".into(), "abc".into()];
+        let cwd = "/home/user/project".to_owned();
+        let empty = Store::default();
+        assert_eq!(
+            resume_change(&empty, &process, Some(&argv), Some(&cwd)),
+            Some(ResumeChange::Register(None))
+        );
+        assert_eq!(resume_change(&empty, &process, None, None), None);
+        report.source = PROGRAM_RESUME.into();
+        report.state = Lifecycle::Unknown;
+        report.conversation_id = None;
+        report.resume_argv = Some(argv.clone());
+        report.resume_cwd = Some(cwd.clone());
+        let mut store = Store::default();
+        accept(&mut store, &state, 0, &health, report.clone(), 1000).unwrap();
+        let run = report.run_id.clone();
+        assert_eq!(
+            resume_change(&store, &process, Some(&argv), Some(&cwd)),
+            None
+        );
+        assert_eq!(
+            resume_change(&store, &process, Some(&argv), None),
+            Some(ResumeChange::Register(Some(run.clone())))
+        );
+        let other = vec!["pi".to_owned()];
+        assert_eq!(
+            resume_change(&store, &process, Some(&other), Some(&cwd)),
+            Some(ResumeChange::Register(Some(run.clone())))
+        );
+        assert_eq!(
+            resume_change(&store, &process, None, None),
+            Some(ResumeChange::Withdraw(run))
+        );
+        // Another process, or another generation of the pane, starts afresh.
+        let stranger = ResumeProcess {
+            pid: report.agent_pid + 1,
+            ..process
+        };
+        assert_eq!(resume_change(&store, &stranger, None, None), None);
+        let recycled = ResumeProcess {
+            epoch: Some("other"),
+            ..process
+        };
+        assert_eq!(
+            resume_change(&store, &recycled, Some(&argv), Some(&cwd)),
+            Some(ResumeChange::Register(None))
+        );
+        // A hook's own record for the same process is left alone.
+        let (_, _, hook) = fixture();
+        let mut hooked = Store::default();
+        accept(&mut hooked, &state, 0, &health, hook, 1000).unwrap();
+        assert_eq!(resume_change(&hooked, &process, Some(&other), None), None);
+        assert_eq!(resume_change(&hooked, &process, None, None), None);
     }
     #[test]
     fn reject_delayed_reports_and_conversation_replacement() {

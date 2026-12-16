@@ -518,6 +518,12 @@ pub fn inspect(projects: &[Config]) -> BTreeMap<String, Activity> {
             };
             if let Some(mut value) = value {
                 crate::agent_state::enrich(project, pane, &mut value);
+                let _ = crate::agent_state::observe_resume(
+                    project,
+                    pane,
+                    state.terminal_epochs.get(&pane).map(String::as_str),
+                    &value,
+                );
                 let _ = crate::agent_state::observe_attention(
                     project,
                     pane,

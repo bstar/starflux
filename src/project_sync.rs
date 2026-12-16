@@ -86,6 +86,7 @@ pub const SHARED: &[&str] = &[
     "native_sources",
     "terminal_labels",
     "terminal_commands",
+    "terminal_directories",
     "terminal_plugins",
     "terminal_launch_pending",
     "save_terminal_screens",

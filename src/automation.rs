@@ -399,9 +399,10 @@ fn current_run(health: &Value) -> Option<&str> {
 }
 fn saved_conversation(health: &Value) -> Value {
     let record = &health["agent_record"];
-    let Some(conversation_id) = record["conversation_id"].as_str() else {
+    let conversation_id = &record["conversation_id"];
+    if !conversation_id.is_string() && !record["resume_argv"].is_array() {
         return Value::Null;
-    };
+    }
     json!({
         "conversation_id": conversation_id,
         "run_id": record["run_id"],

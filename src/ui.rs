@@ -1418,6 +1418,11 @@ impl Workspace {
                         }
                     }
                     drop(permit);
+                    if let Err(e) =
+                        crate::agent_state::observe_resume(&config, pane, epoch.as_deref(), &value)
+                    {
+                        value["resume_error"] = json!(format!("{e:#}"));
+                    }
                     if let Err(e) = crate::agent_state::observe_attention(
                         &config,
                         pane,
@@ -4343,7 +4348,16 @@ impl Workspace {
             let (pane, run) = target.split_once(':').context("Invalid resume target")?;
             let pane = pane.parse::<usize>()?;
             let _lock = crate::project_sync::transaction(&self.config)?;
-            let argv = crate::agent_state::resume_argv(&self.config, pane, run)?;
+            let (argv, cwd) = crate::agent_state::resume_argv(&self.config, pane, run)?;
+            // A program that ran somewhere that is gone is not brought back
+            // somewhere else.
+            if let Some(cwd) = &cwd {
+                ensure!(
+                    self.config.remote(pane) || std::path::Path::new(cwd).is_dir(),
+                    "The directory it ran in no longer exists: {}",
+                    cwd.escape_debug()
+                );
+            }
             self.sync_project()?;
             let mut state = self.state.clone();
             let id = state.add_terminal()?;
@@ -4352,6 +4366,9 @@ impl Workspace {
                 "This legacy pane uses a different host; resume its conversation on the original host"
             );
             state.terminal_commands.insert(id, shell_words::join(argv));
+            if let Some(cwd) = cwd {
+                state.terminal_directories.insert(id, cwd);
+            }
             state.terminal_launch_pending.push(id);
             state
                 .terminal_labels

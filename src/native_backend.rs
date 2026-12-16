@@ -668,6 +668,20 @@ fn dispatch(request: Value) -> Result<Value> {
                         info["agent_pid"] = json!(observed.agent.as_ref().map(|a| a.pid));
                         info["agent_start_ticks"] =
                             json!(observed.agent.as_ref().map(|a| a.start_ticks));
+                        // The command the agent itself gave for resuming it.
+                        if let Some(agent) = &observed.agent
+                            && let Some(record) =
+                                info["program_resume"].as_array().and_then(|records| {
+                                    records.iter().find(|record| {
+                                        record["pid"].as_u64() == Some(u64::from(agent.pid))
+                                            && record["start_ticks"].as_u64()
+                                                == Some(agent.start_ticks)
+                                    })
+                                })
+                        {
+                            info["resume_command"] =
+                                json!({"argv":record["argv"],"cwd":record["cwd"]});
+                        }
                         agent = observed.agent;
                     }
                     info["output_fingerprint"] =
@@ -1297,6 +1311,12 @@ fn ensure_with(
         None
     };
     let mut wanted = launch_spec(config, pane, requested.as_deref())?;
+    if requested.is_some()
+        && !config.remote(pane)
+        && let Some(directory) = snapshot.terminal_directories.get(&pane)
+    {
+        wanted.directory = PathBuf::from(directory);
+    }
     if let Some((argv, directory)) = explicit {
         wanted.argv = argv;
         wanted.directory = directory;
@@ -1513,6 +1533,7 @@ pub fn recover(
         state.terminal_epochs.insert(pane, epoch);
         state.native_sources.insert(pane, pending.clone());
         state.terminal_commands.remove(&pane);
+        state.terminal_directories.remove(&pane);
         state.terminal_launch_pending.retain(|id| *id != pane);
         state.save(&config)?;
         pending

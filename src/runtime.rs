@@ -537,6 +537,7 @@ impl Config {
         // Explicit recovery requests a shell. A previous resume launch hint
         // must not restart that agent after a later backend loss or reboot.
         if state.terminal_commands.remove(&pane).is_some() {
+            state.terminal_directories.remove(&pane);
             state.save(&config)?;
         }
         starcore::fs::write_private(

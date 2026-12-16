@@ -78,8 +78,18 @@ otherwise it gets no command. `clear=1` removes the command.
 
 The command is kept as a list of arguments, never as shell text. Its first
 argument is an absolute path or a bare program name that is found on `PATH`.
-The command is dropped once the process that gave it exits, or once its
-process ID belongs to another program.
+The terminal drops the command once the process that gave it exits, or once
+its process ID belongs to another program.
+
+When the agent in front gave a command, the pane saves it with the agent's
+identity, as an integration's report would be saved. **Resume saved
+conversation in new tab** then runs it in a new tab, in the directory the
+program reported, and refuses when that directory is gone. The saved command
+says how to bring the agent back, not what it is doing: the inspector labels
+it `resume_command`, and the pane's status still comes from the program or
+its screen. A hook that registers the same process's conversation takes
+precedence. When the program withdraws its command (Pi does this on quit, and
+while a new session has no messages), the saved command goes too.
 
 ## Structured reports
 
