@@ -45,7 +45,13 @@ struct Callbacks {
     /// changes with every report, so the owner can note who sent it.
     program: Option<crate::program_status::Status>,
     program_sequence: u64,
+    /// The token this terminal gave its first process (OSC 7577), and the
+    /// verified reports waiting for the owner to check their sender.
+    resume_token: Option<String>,
+    resume_reports: Vec<crate::program_resume::Outcome>,
 }
+/// Verified resume reports held between owner steps.
+const RESUME_REPORTS: usize = 64;
 enum Mutation {
     Scroll {
         alternate: bool,
@@ -171,6 +177,20 @@ impl vt100::Callbacks for Callbacks {
     fn unhandled_osc(&mut self, _: &mut vt100::Screen, params: &[&[u8]]) {
         use crate::program_status::{self, Report};
         match params {
+            [b"7577", body] => {
+                if let Some(token) = &self.resume_token
+                    && self.resume_reports.len() < RESUME_REPORTS
+                {
+                    let now = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map_or(0, |time| time.as_secs());
+                    let outcome = crate::program_resume::verify(body, token, now);
+                    if outcome != crate::program_resume::Outcome::Ignored {
+                        self.resume_reports.push(outcome);
+                    }
+                }
+                return;
+            }
             [b"7501", body] => {
                 match program_status::parse(body) {
                     Report::Query => self.response(program_status::QUERY_REPLY.to_vec()),
@@ -246,6 +266,8 @@ impl Owner {
             palette: [[220, 215, 186], [31, 31, 40]],
             program: None,
             program_sequence: 0,
+            resume_token: None,
+            resume_reports: Vec::new(),
         };
         Ok(Self {
             parser: vt100::Parser::new_with_callbacks(
@@ -493,6 +515,14 @@ impl Owner {
     pub fn program_status(&self) -> (Option<&crate::program_status::Status>, u64) {
         let callbacks = self.parser.callbacks();
         (callbacks.program.as_ref(), callbacks.program_sequence)
+    }
+    /// Read program resume reports (OSC 7577) signed with this token.
+    pub fn set_resume_token(&mut self, token: String) {
+        self.parser.callbacks_mut().resume_token = Some(token);
+    }
+    /// Verified resume reports since the last call, oldest first.
+    pub fn take_resume_reports(&mut self) -> Vec<crate::program_resume::Outcome> {
+        std::mem::take(&mut self.parser.callbacks_mut().resume_reports)
     }
     pub fn store(&self) -> &Store {
         &self.store
@@ -986,6 +1016,40 @@ mod tests {
         owner.ingest(b"\x1b]7501;state=clear\x1b\\").unwrap();
         owner.pump(MAX_INPUT, Instant::now()).unwrap();
         assert_eq!(state(&owner), None);
+        assert!(owner.drain_replies(8192).is_empty());
+    }
+    #[test]
+    fn resume_reports_need_this_terminals_token() {
+        use crate::program_resume::Outcome;
+        use sha2::Digest;
+        let (mut owner, _pool, _resources) = setup();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let report = |token: &str| {
+            let body = format!("pid=7:time={now}:clear=1");
+            let mac = sha2::Sha256::digest(format!("{body}:{token}"));
+            format!("\x1b]7577;{body}:mac={mac:x}\x1b\\")
+        };
+        // Without a token nothing is read.
+        owner
+            .ingest(report("t".repeat(32).as_str()).as_bytes())
+            .unwrap();
+        owner.pump(MAX_INPUT, Instant::now()).unwrap();
+        assert!(owner.take_resume_reports().is_empty());
+        owner.set_resume_token("t".repeat(32));
+        owner
+            .ingest(report("u".repeat(32).as_str()).as_bytes())
+            .unwrap();
+        owner
+            .ingest(report("t".repeat(32).as_str()).as_bytes())
+            .unwrap();
+        owner.pump(MAX_INPUT, Instant::now()).unwrap();
+        assert_eq!(
+            owner.take_resume_reports(),
+            [Outcome::Clear { pid: 7, time: now }]
+        );
         assert!(owner.drain_replies(8192).is_empty());
     }
     #[test]

@@ -249,6 +249,23 @@ fn start_ticks(pid: u32) -> Result<u64> {
         .parse()
         .map_err(Into::into)
 }
+/// The start ticks of a process that may own a resume command on the
+/// terminal `tty`: alive, this user's, and with that terminal as its own.
+fn resume_owner(pid: u32, tty: Option<u64>) -> Option<u64> {
+    use std::os::unix::fs::MetadataExt;
+    let tty = tty?;
+    if fs::metadata(format!("/proc/{pid}")).ok()?.uid() != unsafe { libc::getuid() } {
+        return None;
+    }
+    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let fields = stat
+        .rsplit_once(')')?
+        .1
+        .split_whitespace()
+        .collect::<Vec<_>>();
+    (fields.get(4)?.parse::<u64>().ok()? == tty).then_some(())?;
+    fields.get(19)?.parse().ok()
+}
 fn nonblocking(fd: RawFd) -> Result<()> {
     let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
     ensure!(flags >= 0, "Cannot inspect descriptor flags");
@@ -321,6 +338,10 @@ struct Source {
     /// the status describes that program only while it stays in front.
     program_group: Option<libc::pid_t>,
     program_seen: u64,
+    /// Commands programs gave for bringing them back (OSC 7577), and this
+    /// terminal's device, which a report's owner must have as its own.
+    resume: crate::program_resume::Records,
+    tty: Option<u64>,
 }
 struct StartingChild(Option<Box<dyn Child + Send + Sync>>);
 impl Drop for StartingChild {
@@ -399,6 +420,20 @@ impl Source {
         command.args(&spec.argv);
         command.cwd(&spec.directory);
         source_environment(&mut command);
+        // Each terminal's own token, never one inherited from outside.
+        let resume_token = crate::program_resume::token();
+        command.env(crate::program_resume::TOKEN_ENV, &resume_token);
+        let tty = pair.master.tty_name().and_then(|path| {
+            use std::os::unix::fs::MetadataExt;
+            let rdev = fs::metadata(path).ok()?.rdev();
+            let (major, minor) = (libc::major(rdev), libc::minor(rdev));
+            // The encoding /proc/<pid>/stat uses for tty_nr.
+            Some(
+                u64::from(minor & 0xff)
+                    | (u64::from(major) << 8)
+                    | (u64::from(minor & !0xff) << 12),
+            )
+        });
         let mut child = StartingChild(Some(pair.slave.spawn_command(command)?));
         drop(pair.slave);
         let pid = child
@@ -453,6 +488,7 @@ impl Source {
         )
         .map_err(|e| anyhow::anyhow!("Source parser: {e:?}"))?;
         owner.set_palette([spec.palette.foreground, spec.palette.background]);
+        owner.set_resume_token(resume_token);
         let reader = pair.master.try_clone_reader()?;
         let writer = pair.master.take_writer()?;
         Ok(Self {
@@ -478,6 +514,8 @@ impl Source {
             revision: 0,
             program_group: None,
             program_seen: 0,
+            resume: Default::default(),
+            tty,
         })
     }
     fn guard(&self, reference: &Reference) -> Result<()> {
@@ -507,7 +545,8 @@ impl Source {
             let foreground = self.reported_program().is_some();
             json!({"state":status.state,"kind":status.kind,"lifecycle":status.lifecycle(),"app":status.app,"title":status.title,"message":status.msg,"family":self.reported_program(),"foreground":foreground})
         });
-        json!({"program_status":program,"source":self.reference,"launch_digest":self.digest,"alive":!self.exit,"exited":self.exit,"closing":self.stopping_at.is_some(),"process_tree_supervised":true,"retirement_verified":self.tree_retired,"eof":self.eof,"input_available":!self.exit&&!self.eof&&!self.input_failed&&self.stopping_at.is_none(),"input_modes":self.modes(),"error":self.error,"size":self.size,"revision":self.revision,"terminal_metadata":{"title":self.owner.metadata().title,"icon_name":self.owner.metadata().icon_name,"audible":self.owner.metadata().audible,"visual":self.owner.metadata().visual,"clipboard_sequence":self.owner.metadata().clipboard_sequence,"clipboard_bytes":self.owner.metadata().clipboard.as_ref().map_or(0,String::len),"rejected":self.owner.metadata().rejected},"graphics_usage":self.owner.store().usage(),"buffered_output":self.owner.buffered(),"queued_input":self.queued})
+        let resume = self.resume.records().collect::<Vec<_>>();
+        json!({"program_resume":resume,"program_status":program,"source":self.reference,"launch_digest":self.digest,"alive":!self.exit,"exited":self.exit,"closing":self.stopping_at.is_some(),"process_tree_supervised":true,"retirement_verified":self.tree_retired,"eof":self.eof,"input_available":!self.exit&&!self.eof&&!self.input_failed&&self.stopping_at.is_none(),"input_modes":self.modes(),"error":self.error,"size":self.size,"revision":self.revision,"terminal_metadata":{"title":self.owner.metadata().title,"icon_name":self.owner.metadata().icon_name,"audible":self.owner.metadata().audible,"visual":self.owner.metadata().visual,"clipboard_sequence":self.owner.metadata().clipboard_sequence,"clipboard_bytes":self.owner.metadata().clipboard.as_ref().map_or(0,String::len),"rejected":self.owner.metadata().rejected},"graphics_usage":self.owner.store().usage(),"buffered_output":self.owner.buffered(),"queued_input":self.queued})
     }
     fn modes(&self) -> Value {
         let screen = self.owner.screen();
@@ -576,6 +615,10 @@ impl Source {
             Ok(n) if n > 0 => self.revision = self.revision.saturating_add(1),
             Ok(_) => (),
             Err(e) => self.error = Some(format!("Source parser unavailable: {e:?}")),
+        }
+        for outcome in self.owner.take_resume_reports() {
+            let tty = self.tty;
+            self.resume.apply(outcome, |pid| resume_owner(pid, tty));
         }
         let (_, sequence) = self.owner.program_status();
         if sequence != self.program_seen {
@@ -933,7 +976,11 @@ impl Broker {
                 };
                 Ok(json!({"status":status}))
             }
-            Action::Inspect { source } => Ok(self.source(&source)?.info()),
+            Action::Inspect { source } => {
+                let source = self.source(&source)?;
+                source.resume.retain_running(|pid| start_ticks(pid).ok());
+                Ok(source.info())
+            }
             Action::Input { source, data } => {
                 crate::latency_trace::mark("3 owner-input-received");
                 ensure!(

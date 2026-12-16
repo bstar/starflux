@@ -30,6 +30,8 @@ mod latency_trace;
 mod native_links;
 #[path = "../src/native_protocol.rs"]
 mod native_protocol;
+#[path = "../src/program_resume.rs"]
+mod program_resume;
 #[path = "../src/program_status.rs"]
 mod program_status;
 #[path = "../src/source_broker.rs"]

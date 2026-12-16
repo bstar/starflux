@@ -55,6 +55,32 @@ program's sub-tasks, are read and not shown. The title and message, base64
 text, are kept for the inspector and are never sent back to the program. A
 report whose text is not valid is ignored as a whole.
 
+## Programs that report how to resume them
+
+A program can tell its terminal how to bring it back with the Program Resume
+Protocol, OSC 7577. Each STAR/FLUX terminal puts a new random token in its
+first process's environment as `OSC7577_TOKEN`. A program that supports the
+protocol, such as Pi, reads the token, removes it from its own environment,
+and signs each report with it:
+`ESC ] 7577 ; pid=…:time=…:argv=…[:cwd=…]:mac=… ST`.
+
+A report counts only when:
+
+- its MAC proves that it was signed with this terminal's token;
+- its time is within a minute of the clock;
+- it is no older than the last report from the same process.
+
+Anything else changes nothing. A signed, current report that breaks the
+format removes its process's command, so a command the program changed into
+one STAR/FLUX cannot accept does not stay resumable. The process the report
+names must be running, as this user, with this terminal as its own;
+otherwise it gets no command. `clear=1` removes the command.
+
+The command is kept as a list of arguments, never as shell text. Its first
+argument is an absolute path or a bare program name that is found on `PATH`.
+The command is dropped once the process that gave it exits, or once its
+process ID belongs to another program.
+
 ## Structured reports
 
 Run these commands on the workspace controller machine, including through SSH when that controller is remote:
