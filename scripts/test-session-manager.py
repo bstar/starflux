@@ -191,6 +191,8 @@ for line in sys.stdin:
         shell.write_text(text)
     env={k:v for k,v in os.environ.items() if not k.startswith((ENV+'_')) and k not in ('TMUX','SSH_CONNECTION','SSH_TTY')}
     env.update(XDG_RUNTIME_DIR=str(runtime),XDG_DATA_HOME=str(tmp/'data'),XDG_CONFIG_HOME=str(tmp/'config'),TMUX_TMPDIR=str(tmp/'tmux'),SHELL=str(shell),STAR_TERMINAL_RENDERER='native',STARFLUX_AGENT_MUX=MUX if args.agent_mux else str(tmp/(PROGRAM+'-not-installed')))
+    # Pointer steps below use the classic sidebar's row geometry.
+    (tmp/'config'/'starflux').mkdir(parents=True,exist_ok=True);(tmp/'config'/'starflux'/'config.json').write_text(json.dumps(dict(theme='system',shape='classic')))
     if args.native_launch_race:
         gate=tmp/'launch-gate';gate.mkdir()
         bindir=tmp/'gate-bin';bindir.mkdir()
