@@ -20,6 +20,8 @@ mod graphics_store;
 mod graphics_stream;
 #[path = "../src/graphics_transfer.rs"]
 mod graphics_transfer;
+#[path = "../src/program_status.rs"]
+mod program_status;
 use anyhow::{Context, Result, ensure};
 use portable_pty::{CommandBuilder, PtySize, native_pty_system};
 use std::{

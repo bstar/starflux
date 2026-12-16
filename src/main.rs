@@ -66,6 +66,7 @@ mod plugin_store;
 mod plugins;
 mod portfolio_agent;
 mod presentation;
+mod program_status;
 mod project;
 mod project_state;
 mod project_sync;

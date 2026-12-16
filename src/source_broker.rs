@@ -317,6 +317,10 @@ struct Source {
     error: Option<String>,
     size: Size,
     revision: u64,
+    /// The foreground process group when the last program status arrived;
+    /// the status describes that program only while it stays in front.
+    program_group: Option<libc::pid_t>,
+    program_seen: u64,
 }
 struct StartingChild(Option<Box<dyn Child + Send + Sync>>);
 impl Drop for StartingChild {
@@ -472,6 +476,8 @@ impl Source {
             error: None,
             size: spec.size.clone(),
             revision: 0,
+            program_group: None,
+            program_seen: 0,
         })
     }
     fn guard(&self, reference: &Reference) -> Result<()> {
@@ -481,8 +487,27 @@ impl Source {
         );
         Ok(())
     }
+    /// The program in front that reports its own status, by the family name
+    /// it gives (its app name, else `program`).
+    fn reported_program(&self) -> Option<String> {
+        let (status, _) = self.owner.program_status();
+        let status = status?;
+        (self.program_group.is_some() && self.program_group == self.master.process_group_leader())
+            .then(|| {
+                status
+                    .app
+                    .as_deref()
+                    .map(str::to_ascii_lowercase)
+                    .unwrap_or_else(|| "program".into())
+            })
+    }
     fn info(&self) -> Value {
-        json!({"source":self.reference,"launch_digest":self.digest,"alive":!self.exit,"exited":self.exit,"closing":self.stopping_at.is_some(),"process_tree_supervised":true,"retirement_verified":self.tree_retired,"eof":self.eof,"input_available":!self.exit&&!self.eof&&!self.input_failed&&self.stopping_at.is_none(),"input_modes":self.modes(),"error":self.error,"size":self.size,"revision":self.revision,"terminal_metadata":{"title":self.owner.metadata().title,"icon_name":self.owner.metadata().icon_name,"audible":self.owner.metadata().audible,"visual":self.owner.metadata().visual,"clipboard_sequence":self.owner.metadata().clipboard_sequence,"clipboard_bytes":self.owner.metadata().clipboard.as_ref().map_or(0,String::len),"rejected":self.owner.metadata().rejected},"graphics_usage":self.owner.store().usage(),"buffered_output":self.owner.buffered(),"queued_input":self.queued})
+        let (program, _) = self.owner.program_status();
+        let program = program.map(|status| {
+            let foreground = self.reported_program().is_some();
+            json!({"state":status.state,"kind":status.kind,"lifecycle":status.lifecycle(),"app":status.app,"title":status.title,"message":status.msg,"family":self.reported_program(),"foreground":foreground})
+        });
+        json!({"program_status":program,"source":self.reference,"launch_digest":self.digest,"alive":!self.exit,"exited":self.exit,"closing":self.stopping_at.is_some(),"process_tree_supervised":true,"retirement_verified":self.tree_retired,"eof":self.eof,"input_available":!self.exit&&!self.eof&&!self.input_failed&&self.stopping_at.is_none(),"input_modes":self.modes(),"error":self.error,"size":self.size,"revision":self.revision,"terminal_metadata":{"title":self.owner.metadata().title,"icon_name":self.owner.metadata().icon_name,"audible":self.owner.metadata().audible,"visual":self.owner.metadata().visual,"clipboard_sequence":self.owner.metadata().clipboard_sequence,"clipboard_bytes":self.owner.metadata().clipboard.as_ref().map_or(0,String::len),"rejected":self.owner.metadata().rejected},"graphics_usage":self.owner.store().usage(),"buffered_output":self.owner.buffered(),"queued_input":self.queued})
     }
     fn modes(&self) -> Value {
         let screen = self.owner.screen();
@@ -551,6 +576,11 @@ impl Source {
             Ok(n) if n > 0 => self.revision = self.revision.saturating_add(1),
             Ok(_) => (),
             Err(e) => self.error = Some(format!("Source parser unavailable: {e:?}")),
+        }
+        let (_, sequence) = self.owner.program_status();
+        if sequence != self.program_seen {
+            self.program_seen = sequence;
+            self.program_group = self.master.process_group_leader();
         }
         if self.queued + 8192 <= PTY_QUEUE
             && self.out.len() < 256
@@ -984,8 +1014,9 @@ impl Broker {
                     !retained.exit && !retained.eof,
                     "Native source input is unavailable"
                 );
+                let reported = retained.reported_program();
                 ensure!(
-                    process::inspect(&source)?.agent == agent,
+                    process::inspect(&source, reported.as_deref())?.agent == agent,
                     "Native foreground agent changed; input rejected"
                 );
                 self.action(Action::Input { source, data })

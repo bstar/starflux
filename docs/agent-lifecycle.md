@@ -25,6 +25,36 @@ A confirmed terminal transport failure takes precedence over the last reported l
 
 Integrations can register an exact native conversation reference and a native resume argument vector. **Resume saved conversation in new tab** uses that registered vector and retains the original pane and process. It never guesses a conversation by directory, title, modification time or “last session.” When resume is unavailable, the menu explains whether the conversation reference or its command is missing. **Recover to shell…** remains separate and requires the existing confirmation before stopping the foreground program.
 
+## Programs that report their own status
+
+A program can tell its terminal what it is doing with the Program Status
+Protocol, OSC 7501. STAR/FLUX answers the support query
+(`ESC ] 7501 ; ? ST`) with the states and kinds it reads, and then reads
+reports such as `ESC ] 7501 ; state=blocked:kind=permission:app=pi ST`:
+
+| Reported | Lifecycle |
+|----------|-----------|
+| `working` | working |
+| `blocked`, kind `permission` | waiting for approval |
+| `blocked`, another kind or none | needs input |
+| `error` | failed |
+| `done`, `idle` | idle |
+
+A reported status beats the screen check and a hook's heartbeat. The
+inspector labels it source `program`, with the reason
+`program_status_override`. It counts only while the process group that sent
+it is still in front: once that program exits or goes to the background, the
+pane goes back to the screen check. `working`, `blocked` and `idle` also end at
+the next shell prompt (OSC 133 A); `done` and `error` stay until the program
+reports `state=clear`.
+
+A program that reports its status counts as an agent even when STAR/FLUX does
+not know it by name. Its family is the `app` it reports, or `program` when it
+gives none. Only the root record is kept: records that carry an `id`, the
+program's sub-tasks, are read and not shown. The title and message, base64
+text, are kept for the inspector and are never sent back to the program. A
+report whose text is not valid is ignored as a whole.
+
 ## Structured reports
 
 Run these commands on the workspace controller machine, including through SSH when that controller is remote:

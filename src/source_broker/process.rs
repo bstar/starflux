@@ -57,7 +57,10 @@ fn family(argv: &[String]) -> Option<String> {
     }
     None
 }
-pub fn inspect(reference: &Reference) -> Result<Observation> {
+/// `reported` names the program that told the terminal its status (OSC 7501)
+/// while it is in front: when no known agent runs, the foreground group
+/// leader is that program, an agent by its own account.
+pub fn inspect(reference: &Reference, reported: Option<&str>) -> Result<Observation> {
     ensure!(
         start_ticks(reference.pid)? == reference.start_ticks,
         "Native process changed"
@@ -141,6 +144,25 @@ pub fn inspect(reference: &Reference) -> Result<Observation> {
                     .take(64),
             );
         }
+    }
+    if agent.is_none()
+        && let Some(family) = reported
+        && let Ok(stat) = fs::read_to_string(format!("/proc/{foreground}/stat"))
+        && let Some(ticks) = stat_fields(&stat).and_then(|f| f.get(19).and_then(|s| s.parse().ok()))
+        && start_ticks(foreground).ok() == Some(ticks)
+    {
+        command = stat
+            .split_once('(')
+            .and_then(|(_, s)| s.rsplit_once(')'))
+            .map_or(command, |(s, _)| s.to_owned());
+        cwd = fs::read_link(format!("/proc/{foreground}/cwd"))
+            .ok()
+            .or(cwd);
+        agent = Some(Agent {
+            pid: foreground,
+            start_ticks: ticks,
+            family: family.to_owned(),
+        });
     }
     ensure!(
         start_ticks(reference.pid)? == reference.start_ticks,

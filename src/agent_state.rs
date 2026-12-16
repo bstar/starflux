@@ -578,7 +578,11 @@ pub fn observe_attention(
     expected_epoch: Option<&str>,
     health: &Value,
 ) -> Result<()> {
-    if health["health"]["source"] != "screen" || health["alive"] != true {
+    if !matches!(
+        health["health"]["source"].as_str(),
+        Some("screen" | "program")
+    ) || health["alive"] != true
+    {
         return Ok(());
     }
     let (Some(pid), Some(start)) = (
@@ -662,8 +666,14 @@ fn apply_health(health: &mut Value, record: Option<&Record>, now: u64) {
     );
     let report_settled =
         current.is_some_and(|r| matches!(r.report.state, Lifecycle::Idle | Lifecycle::Completed));
-    let use_report =
-        fresh && !backend_failed && !disconnected && !(agent && screen_active && report_settled);
+    // A program reporting its status to the terminal speaks for this moment;
+    // a hook's report is only as recent as its last heartbeat.
+    let program = agent && health["program_reported"] == true;
+    let use_report = fresh
+        && !backend_failed
+        && !disconnected
+        && !program
+        && !(agent && screen_active && report_settled);
     let report_status = match (record, current) {
         (None, _) => "unregistered",
         (Some(_), None) => "process_mismatch",
@@ -671,6 +681,7 @@ fn apply_health(health: &mut Value, record: Option<&Record>, now: u64) {
         _ if !fresh => "heartbeat_expired",
         _ if disconnected => "transport_failure_override",
         _ if backend_failed => "backend_failure_override",
+        _ if program => "program_status_override",
         _ if agent && screen_active && report_settled => "screen_activity_override",
         _ => "current",
     };
@@ -681,6 +692,8 @@ fn apply_health(health: &mut Value, record: Option<&Record>, now: u64) {
         "transport"
     } else if use_report {
         "integration"
+    } else if program {
+        "program"
     } else if agent {
         "screen"
     } else {
@@ -692,7 +705,7 @@ fn apply_health(health: &mut Value, record: Option<&Record>, now: u64) {
         "agent_process":if agent {"running"} else if alive && health["agent"].is_null() {"absent"} else {"unknown"},
         "transport":if transport_disconnected {"disconnected"} else if alive {"connected"} else {"unknown"},
         "agent_backend":if backend_failed || health["state"]=="backend_unavailable" {"unavailable"} else {"unknown"},
-        "lifecycle":health["state"],"source":source,"confidence":if source=="integration" {"reported"} else if source=="screen" {"heuristic"} else {"unknown"},
+        "lifecycle":health["state"],"source":source,"confidence":if matches!(source, "integration" | "program") {"reported"} else if source=="screen" {"heuristic"} else {"unknown"},
         "report_stale":record.is_some() && !fresh,"report_process_matches":current.is_some(),
         "report_status":report_status,
     });
@@ -947,6 +960,18 @@ mod tests {
         assert_eq!(
             failed["health"]["report_status"],
             "backend_failure_override"
+        );
+        // A program's own status outranks a hook's heartbeat.
+        let mut program = health.clone();
+        program["state"] = json!("waiting_for_approval");
+        program["program_reported"] = json!(true);
+        apply_health(&mut program, Some(&record), 1001);
+        assert_eq!(program["state"], "waiting_for_approval");
+        assert_eq!(program["health"]["source"], "program");
+        assert_eq!(program["health"]["confidence"], "reported");
+        assert_eq!(
+            program["health"]["report_status"],
+            "program_status_override"
         );
         // A completed turn still shows background work or a prompt on screen.
         let mut finished = record.clone();

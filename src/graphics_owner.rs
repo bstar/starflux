@@ -41,6 +41,10 @@ struct Callbacks {
     mutations: Vec<Mutation>,
     cell: [u16; 2],
     palette: [[u8; 3]; 2],
+    /// What the program says it is doing (OSC 7501), and a counter that
+    /// changes with every report, so the owner can note who sent it.
+    program: Option<crate::program_status::Status>,
+    program_sequence: u64,
 }
 enum Mutation {
     Scroll {
@@ -55,6 +59,10 @@ enum Mutation {
     },
 }
 impl Callbacks {
+    fn set_program(&mut self, status: Option<crate::program_status::Status>) {
+        self.program = status;
+        self.program_sequence = self.program_sequence.wrapping_add(1);
+    }
     fn response(&mut self, bytes: Vec<u8>) {
         if let Err(error) = self.requests.ready(bytes) {
             self.fault = Some(error.into());
@@ -161,6 +169,30 @@ impl vt100::Callbacks for Callbacks {
         }
     }
     fn unhandled_osc(&mut self, _: &mut vt100::Screen, params: &[&[u8]]) {
+        use crate::program_status::{self, Report};
+        match params {
+            [b"7501", body] => {
+                match program_status::parse(body) {
+                    Report::Query => self.response(program_status::QUERY_REPLY.to_vec()),
+                    Report::Set(status) => self.set_program(Some(status)),
+                    Report::Clear => self.set_program(None),
+                    Report::Ignored => (),
+                }
+                return;
+            }
+            // A shell prompt (OSC 133 A) ends whatever was working or blocked.
+            [b"133", mark, ..] if mark.first() == Some(&b'A') => {
+                if self
+                    .program
+                    .as_ref()
+                    .is_some_and(program_status::Status::transient)
+                {
+                    self.set_program(None);
+                }
+                return;
+            }
+            _ => (),
+        }
         if params.get(1) != Some(&b"?".as_slice()) {
             return;
         }
@@ -212,6 +244,8 @@ impl Owner {
             mutations: Vec::new(),
             cell: geometry.cell,
             palette: [[220, 215, 186], [31, 31, 40]],
+            program: None,
+            program_sequence: 0,
         };
         Ok(Self {
             parser: vt100::Parser::new_with_callbacks(
@@ -454,6 +488,11 @@ impl Owner {
     }
     pub fn screen(&self) -> &vt100::Screen {
         self.parser.screen()
+    }
+    /// The program's own status report and a counter that changes with it.
+    pub fn program_status(&self) -> (Option<&crate::program_status::Status>, u64) {
+        let callbacks = self.parser.callbacks();
+        (callbacks.program.as_ref(), callbacks.program_sequence)
     }
     pub fn store(&self) -> &Store {
         &self.store
@@ -920,6 +959,34 @@ mod tests {
         assert_eq!(resources.retained.used(), 4);
         drop(owner);
         assert_eq!(resources.retained.used(), 0);
+    }
+    #[test]
+    fn programs_report_their_status_until_a_prompt_or_clear() {
+        use crate::program_status::State;
+        let (mut owner, _pool, _resources) = setup();
+        owner.ingest(b"\x1b]7501;?\x1b\\\x1b[c").unwrap();
+        owner.pump(MAX_INPUT, Instant::now()).unwrap();
+        let mut expected = crate::program_status::QUERY_REPLY.to_vec();
+        expected.extend(b"\x1b[?1;2c");
+        assert_eq!(owner.drain_replies(8192), expected);
+        let state = |owner: &Owner| owner.program_status().0.map(|s| s.state);
+        owner.ingest(b"\x1b]7501;state=working:app=pi\x07").unwrap();
+        owner.pump(MAX_INPUT, Instant::now()).unwrap();
+        assert_eq!(state(&owner), Some(State::Working));
+        let sequence = owner.program_status().1;
+        owner.ingest(b"\x1b]133;A\x07").unwrap();
+        owner.pump(MAX_INPUT, Instant::now()).unwrap();
+        assert_eq!(state(&owner), None);
+        assert_ne!(owner.program_status().1, sequence);
+        owner
+            .ingest(b"\x1b]7501;state=done\x1b\\\x1b]133;A\x07")
+            .unwrap();
+        owner.pump(MAX_INPUT, Instant::now()).unwrap();
+        assert_eq!(state(&owner), Some(State::Done));
+        owner.ingest(b"\x1b]7501;state=clear\x1b\\").unwrap();
+        owner.pump(MAX_INPUT, Instant::now()).unwrap();
+        assert_eq!(state(&owner), None);
+        assert!(owner.drain_replies(8192).is_empty());
     }
     #[test]
     fn quiet_decode_failure_releases_barrier_without_moving_cursor() {

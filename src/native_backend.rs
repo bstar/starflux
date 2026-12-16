@@ -660,7 +660,8 @@ fn dispatch(request: Value) -> Result<Value> {
                     });
                     let mut agent = None;
                     if info["alive"] == true {
-                        let observed = source_broker::process::inspect(&source)?;
+                        let reported = info["program_status"]["family"].as_str();
+                        let observed = source_broker::process::inspect(&source, reported)?;
                         info["command"] = json!(observed.command);
                         info["cwd"] = json!(observed.cwd);
                         info["agent"] = json!(observed.agent.as_ref().map(|a| &a.family));
@@ -724,6 +725,21 @@ fn dispatch(request: Value) -> Result<Value> {
                             });
                         }
                         info["saved_screen"] = screen["screen"].clone();
+                    }
+                    // A program in front that reports its status is believed
+                    // over what its screen looks like.
+                    if info["alive"] == true
+                        && agent.is_some()
+                        && info["program_status"]["foreground"] == true
+                        && let Some(state) = info["program_status"]["lifecycle"].as_str()
+                    {
+                        if state == "working" {
+                            working_sources().insert(source.id.clone());
+                        } else {
+                            working_sources().remove(&source.id);
+                        }
+                        info["state"] = json!(state);
+                        info["program_reported"] = json!(true);
                     }
                     Ok(info)
                 }
