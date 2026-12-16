@@ -1,0 +1,25 @@
+  ┃
+
+     Tea.
+
+     ▣  Build · Big Pickle · 25.2s
+
+  ┃
+  ┃  Use your read tool to read /usr/share/licenses/pi-coding-agent/LICENSE
+  ┃
+
+     + Thought: 154ms
+
+     → Read /usr/share/licenses/pi-coding-agent/LICENSE
+
+     ▣  Build · Big Pickle · interrupted
+
+  ┃
+  ┃
+  ┃
+  ┃  Build · Big Pickle OpenCode
+  ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+   /home/user/projects/       20.0K (10% ctrl+p
+   demo                                                commands
+
+

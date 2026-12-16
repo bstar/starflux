@@ -1,0 +1,25 @@
+
+     ▣  Build · Big Pickle · 20.4s
+
+  ┃
+  ┃  Use your question tool to ask me whether I prefer tea or coffee, with
+  ┃  those two options.
+  ┃
+
+     → Asked 1 question
+
+     ▣  Build · Big Pickle
+
+  ┃
+  ┃  Do you prefer tea or coffee?
+  ┃
+  ┃  1. Tea
+  ┃     You prefer tea.
+  ┃  2. Coffee
+  ┃     You prefer coffee.
+  ┃  3. Type your own answer
+  ┃
+  ┃  ↑↓ select  enter submit  esc dismiss
+  ┃
+
+

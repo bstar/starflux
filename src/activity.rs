@@ -189,10 +189,23 @@ fn turn_state(text: &str) -> &'static str {
     if yes && no && (footer.contains("esc") || footer.contains("enter")) {
         return "waiting_for_approval";
     }
+    // OpenCode's permission dialog: `△ Permission required` above a row of
+    // `Allow once   Allow always   Reject` buttons.
+    if footer.contains("permission required")
+        && footer.contains("allow once")
+        && footer.contains("reject")
+    {
+        return "waiting_for_approval";
+    }
+    // OpenCode's question dialog: numbered answers above `↑↓ select  enter
+    // submit  esc dismiss`.
+    if choices.len() >= 2 && footer.contains("enter submit") && footer.contains("esc dismiss") {
+        return "needs_input";
+    }
     if choices.len() >= 2 && choice_dialog(&footer) {
         return "needs_input";
     }
-    if background_work(&footer) {
+    if background_work(&footer) || interrupt_hint(&footer) {
         return "working";
     }
     // Claude Code's busy line sits above its task list, any drafted prompt
@@ -241,6 +254,16 @@ fn turn_state(text: &str) -> &'static str {
         }
     }
     "idle"
+}
+/// OpenCode's footer while it works: a progress bar and `esc interrupt`
+/// (`esc again to interrupt` once Escape was pressed) on its last lines.
+fn interrupt_hint(footer: &str) -> bool {
+    footer
+        .lines()
+        .rev()
+        .filter(|line| !line.trim().is_empty())
+        .take(3)
+        .any(|line| line.contains("  esc interrupt") || line.contains("esc again to interrupt"))
 }
 /// A selection dialog waiting on the user: the cursor sits on a numbered
 /// choice (`❯ 1. Yes, and auto-accept edits`) under a question or with the
@@ -544,6 +567,29 @@ mod tests {
     }
 
     use super::*;
+    #[test]
+    fn opencode_work_permissions_and_questions() {
+        for (screen, expected) in [
+            (
+                include_str!("../testdata/opencode-1.18.35-idle.txt"),
+                "idle",
+            ),
+            (
+                include_str!("../testdata/opencode-1.18.35-working.txt"),
+                "working",
+            ),
+            (
+                include_str!("../testdata/opencode-1.18.35-approval.txt"),
+                "waiting_for_approval",
+            ),
+            (
+                include_str!("../testdata/opencode-1.18.35-question.txt"),
+                "needs_input",
+            ),
+        ] {
+            assert_eq!(screen_state(screen), expected, "{screen}");
+        }
+    }
     #[test]
     fn claude_code_busy_lines_are_working() {
         for line in [

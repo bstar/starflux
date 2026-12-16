@@ -1,0 +1,25 @@
+
+     ▣  Build · Big Pickle · 20.4s
+
+  ┃
+  ┃  Use your question tool to ask me whether I prefer tea or coffee, with
+  ┃  those two options.
+  ┃
+
+  ┃
+  ┃  # Questions
+  ┃
+  ┃  Do you prefer tea or coffee?
+  ┃  Tea
+  ┃
+
+     ▣  Build · Big Pickle
+
+  ┃
+  ┃
+  ┃
+  ┃  Build · Big Pickle OpenCode
+  ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+   ⬝⬝⬝⬝⬝⬝⬝⬝  esc interrupt                        19.9K (10%)  ctrl+p commands
+
+

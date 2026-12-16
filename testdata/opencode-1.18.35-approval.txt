@@ -1,0 +1,25 @@
+     ▣  Build · Big Pickle · 25.2s
+
+  ┃
+  ┃  Use your read tool to read /usr/share/licenses/pi-coding-agent/LICENSE
+  ┃
+
+     + Thought: 154ms
+
+     ⠹ Read /usr/share/licenses/pi-coding-agent/LICENSE
+
+     ▣  Build · Big Pickle
+
+  ┃
+  ┃  △ Permission required
+  ┃    ← Access external directory /usr/share/licenses/pi-coding-agent
+  ┃
+  ┃  Patterns
+  ┃
+  ┃  - /usr/share/licenses/pi-coding-agent/*
+  ┃
+  ┃
+  ┃   Allow once   Allow always   Reject  ctrl+f fullscreen  ⇆ select  enter con
+  ┃
+
+
