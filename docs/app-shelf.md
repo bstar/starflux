@@ -37,7 +37,7 @@ starflux --workspace remote-app --host buildbox --directory /work/project \
   --app 'starfold .' --desktop-helper /home/you/.local/bin/starflux
 ```
 
-New projects open a login shell. Run Codex, Claude, Gemini, OpenCode or Aider in any terminal; foreground process detection tracks the agent and clears its role when it returns to the shell. `--agent COMMAND` remains available for explicit startup commands and older workspaces. New projects put their shells and agent on the project host. Existing workspaces keep their original session IDs and host assignments, including legacy local shells beside SSH agents. Migration does not respawn running agents.
+New projects open a login shell. Run an agent in any terminal: foreground process detection recognizes Claude Code, Codex, Gemini, OpenCode, Aider, Pi, Grok, Kiro, Qwen, Antigravity, Hermes, Letta, Cline, Droid, Crush, Amp, Goose, Cursor, Copilot and Kimi, and clears the role when the terminal returns to the shell. `--agent COMMAND` remains available for explicit startup commands and older workspaces. New projects put their shells and agent on the project host. Existing workspaces keep their original session IDs and host assignments, including legacy local shells beside SSH agents. Migration does not respawn running agents.
 
 Project metadata is saved privately under `$XDG_DATA_HOME/starflux/projects` (normally `~/.local/share/starflux/projects`). Runtime sockets and inspection snapshots remain under `$XDG_RUNTIME_DIR/starflux`.
 

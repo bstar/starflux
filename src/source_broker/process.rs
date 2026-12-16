@@ -13,19 +13,44 @@ pub struct Observation {
     pub cwd: Option<PathBuf>,
     pub agent: Option<Agent>,
 }
+/// The agent a command line runs: its program, or the script an interpreter
+/// such as node or python runs. Other programs' arguments are not agents:
+/// `vim pi` edits a file.
 fn family(argv: &[String]) -> Option<String> {
-    for arg in argv.iter().take(2) {
-        let name = Path::new(arg)
-            .file_name()?
-            .to_str()?
-            .trim_end_matches(".js")
-            .trim_end_matches(".mjs");
+    let base = |arg: &String| Path::new(arg).file_name()?.to_str().map(str::to_owned);
+    let program = base(argv.first()?)?;
+    let interpreter = matches!(program.as_str(), "node" | "nodejs" | "bun" | "deno")
+        || program.starts_with("python");
+    // A shell runs a script by its path when the kernel follows a `#!` line.
+    let shell = matches!(program.as_str(), "sh" | "bash" | "dash" | "zsh");
+    let script = (interpreter || shell)
+        .then(|| argv[1..].iter().find(|arg| !arg.starts_with('-')))
+        .flatten()
+        .filter(|script| interpreter || script.starts_with('/'));
+    for arg in std::iter::once(&argv[0]).chain(script) {
+        let name = base(arg)?;
+        let name = name.trim_end_matches(".js").trim_end_matches(".mjs");
         let family = match name {
             "codex" => "codex",
             "claude" | "claude-code" => "claude",
             "gemini" | "gemini-cli" => "gemini",
             "opencode" => "opencode",
             "aider" => "aider",
+            "pi" => "pi",
+            "grok" => "grok",
+            "kiro" | "kiro-cli" => "kiro",
+            "qwen" => "qwen",
+            "agy" | "antigravity" => "antigravity",
+            "hermes" => "hermes",
+            "letta" => "letta",
+            "cline" => "cline",
+            "droid" => "droid",
+            "crush" => "crush",
+            "amp" => "amp",
+            "goose" => "goose",
+            "cursor-agent" => "cursor",
+            "copilot" => "copilot",
+            "kimi" => "kimi",
             _ => continue,
         };
         return Some(family.into());
@@ -174,6 +199,42 @@ fn detached_job(stat: &str, agent_group: u32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn argv(text: &str) -> Vec<String> {
+        text.split(' ').map(String::from).collect()
+    }
+    #[test]
+    fn agents_are_known_by_their_program_or_script() {
+        for (command, expected) in [
+            ("/usr/lib/pi-coding-agent/pi", "pi"),
+            ("node /usr/lib/node_modules/.bin/gemini", "gemini"),
+            (
+                "/home/u/.local/share/runtime/bin/opencode --continue",
+                "opencode",
+            ),
+            ("python3 /home/u/.local/bin/hermes chat", "hermes"),
+            ("kiro-cli chat", "kiro"),
+            ("agy --conversation x", "antigravity"),
+            ("cursor-agent", "cursor"),
+            ("node /opt/droid.mjs", "droid"),
+            ("/bin/sh /usr/bin/pi", "pi"),
+        ] {
+            assert_eq!(
+                family(&argv(command)).as_deref(),
+                Some(expected),
+                "{command}"
+            );
+        }
+        for command in [
+            "bash -l",
+            "node server.js",
+            "vim pi",
+            "less codex.log",
+            "bash pi",
+            "/usr/bin/python3 -m http.server",
+        ] {
+            assert_eq!(family(&argv(command)), None, "{command}");
+        }
+    }
     #[test]
     fn only_live_children_outside_the_agent_group_are_background_jobs() {
         let shell = "539699 (bash) S 3661575 539699 539699 0 -1 4194560 0";
