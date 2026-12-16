@@ -640,7 +640,9 @@ pub fn existing(data: &Path, owner: &Identity) -> Result<Handle> {
     handle.verify()?;
     Ok(handle)
 }
-pub fn run(data: &Path) -> Result<()> {
+/// Serve this host's terminals. `at_shutdown` runs when a shutdown is
+/// announced, before the running agents are recorded.
+pub fn run(data: &Path, at_shutdown: fn()) -> Result<()> {
     let directory = root(data)?;
     let _lifetime = directory.lock("owner.lock", Duration::ZERO)?;
     if let Some(d) = descriptor(&directory)? {
@@ -653,7 +655,10 @@ pub fn run(data: &Path) -> Result<()> {
     let saving = data.to_owned();
     broker.save_at_shutdown(
         super::shutdown::watch(),
-        Box::new(move |agents| save_agents(&saving, &agents)),
+        Box::new(move |agents| {
+            at_shutdown();
+            save_agents(&saving, &agents)
+        }),
     );
     let owner = Identity {
         instance: broker.instance.clone(),

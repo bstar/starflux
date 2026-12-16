@@ -523,6 +523,7 @@ impl ProjectState {
             let event_config: Config = serde_json::from_value(merged_config)?;
             crate::automation::journal::project_saved(&event_config, &durable)?;
         }
+        crate::layout_snapshots::take_if_due();
         Ok(())
     }
     pub fn save_view(&self, config: &Config, frontend: &str) -> Result<()> {

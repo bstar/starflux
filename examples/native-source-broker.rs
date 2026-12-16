@@ -57,7 +57,7 @@ fn main() -> Result<()> {
             std::process::exit(source_broker::supervision::run(&args[2..])?);
         }
         Some("--native-source-service") if args.len() == 3 => {
-            source_broker::service::run(Path::new(&args[2]))
+            source_broker::service::run(Path::new(&args[2]), || {})
         }
         Some("--discover") if args.len() == 3 => {
             let handle =

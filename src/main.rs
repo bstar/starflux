@@ -44,6 +44,7 @@ mod inline_graphics_tests;
 mod keyboard;
 mod kitty_selection;
 mod latency_trace;
+mod layout_snapshots;
 mod machines;
 mod native_backend;
 mod native_links;
@@ -131,6 +132,13 @@ struct Args {
     /// List saved workspace names for reattachment
     #[arg(long)]
     sessions: bool,
+    /// List the rolling snapshots of the saved layout as JSON, newest first
+    #[arg(long)]
+    layouts: bool,
+    /// Put back the saved layout from a snapshot named by --layouts, with
+    /// every window closed; the layout it replaces is snapshotted first
+    #[arg(long, value_name = "NAME")]
+    restore_layout: Option<String>,
     #[arg(long, hide = true)]
     default_workspace: bool,
     /// Import the default multiplexer session as an isolated interactive collection
@@ -401,7 +409,11 @@ fn run() -> Result<()> {
     #[cfg(target_os = "linux")]
     if raw.get(1).is_some_and(|s| s == "--native-source-service") {
         anyhow::ensure!(raw.len() == 3, "Expected native source data namespace");
-        return source_broker::service::run(std::path::Path::new(&raw[2]));
+        return source_broker::service::run(std::path::Path::new(&raw[2]), || {
+            if let Err(error) = layout_snapshots::take("shutdown") {
+                tracing::warn!("Could not snapshot the layout at shutdown: {error:#}");
+            }
+        });
     }
     #[cfg(target_os = "linux")]
     if raw
@@ -760,6 +772,21 @@ fn run() -> Result<()> {
             "Saved application theme '{}'. All controllers apply it without restarting agents.",
             theme
         );
+        return Ok(());
+    }
+    if a.layouts {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&layout_snapshots::list()?)?
+        );
+        return Ok(());
+    }
+    if let Some(name) = &a.restore_layout {
+        let before = layout_snapshots::restore(name)?;
+        println!("Restored the layout from {name}.");
+        if let Some(before) = before {
+            println!("The layout it replaced was saved as {before}.");
+        }
         return Ok(());
     }
     if a.sessions {

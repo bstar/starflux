@@ -46,6 +46,24 @@ Set `restore_agents` to `false` in `~/.config/starflux/config.json` to keep
 agents from coming back on their own, and `restore_agents_delay_ms` (up to
 60000) to change the delay between them.
 
+## Layout snapshots
+
+STAR/FLUX keeps rolling copies of the saved layout in
+`$XDG_DATA_HOME/starflux/layouts`: sessions, projects, their tabs and splits,
+window layouts and saved conversations. A copy is taken when the layout is
+saved and the newest copy is at least fifteen minutes old, and another when a
+shutdown is announced; an unchanged layout is not copied again. The newest 48
+are kept. Terminals, scrollback and saved screens are not part of a layout.
+
+```sh
+starflux --layouts                   # list snapshots, newest first
+starflux --restore-layout NAME       # put one back
+```
+
+Close every STAR/FLUX window before restoring. The layout being replaced is
+snapshotted first, so a restore can itself be undone. Files a snapshot does not
+have are left as they are.
+
 If initial terminal setup fails (for example, a project directory has not mounted
 or SSH is temporarily unavailable), the UI reports **reconnecting** and retries
 every three seconds. It does not leave the pane permanently registered without
