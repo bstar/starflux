@@ -37,7 +37,7 @@ Responses contain `version`, the supplied `id`, `ok`, and either `result` or `er
 | `panes.capture` | `project`, `pane`; health plus bounded retained backend text |
 | `panes.saved_screen` | `project`, `pane`, optional `previous`; historical read-only screen and parsed text |
 | `snapshots.status` | Empty params; collector liveness, process identity and capture diagnostics |
-| `panes.create` | `project`, optional `label`; creates and starts an owned shell |
+| `panes.create` | `project`, optional `label`, optional `argv` and `directory`; creates an owned pane running `argv` (in `directory`) or a shell |
 | `panes.rename` | `target`, `label` |
 | `panes.send` | `target`, `text`, optional `submit` (default false) |
 | `panes.terminate` | `target`, `confirm: "TERMINATE"`; ends that terminal in all views |
@@ -109,6 +109,8 @@ Use the complete `target` from a fresh `panes.get` response for pane writes. It 
 ```
 
 The example target is illustrative; copy actual identities from `panes.get`. Input reaches the named backend independently of STAR/FLUX frontend focus, selection or copy mode. The host verifies its boot identity, the owner and foreground process again immediately before delivery. Targets saved before a reboot cannot authorize input or termination, even if process numbers and start ticks repeat. Targets from older releases without `boot_id` must be refreshed with `panes.get`. Transferred PTYs also verify the original owner and the proxy's broker/terminal identity; their existing broker is retained.
+
+`panes.create` with `argv` starts that program once instead of a shell, through the same one-shot launch as a resumed conversation: if it cannot start, the pane opens a shell and the command is not repeated. `argv[0]` must be a bare program name or an absolute path, with at most 256 arguments and no control characters. `directory` must be an existing absolute directory. Commands start only in panes on this computer. A started agent is detected like one typed into a shell, so its target carries the agent identity once it reports.
 
 `submit: false` pastes without sending Enter. To submit an existing draft, issue another operation with empty text and `submit: true`. Multiline/tab input requires the application's bracketed-paste mode; otherwise it is rejected before delivery. Other control characters, including Escape and carriage return, are rejected. This API does not provide arbitrary terminal key injection. Input is limited to 32 KiB.
 

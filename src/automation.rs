@@ -1183,6 +1183,8 @@ fn dispatch(request: &Request) -> Result<Value> {
             struct P {
                 project: String,
                 label: Option<String>,
+                argv: Option<Vec<String>>,
+                directory: Option<String>,
             }
             let p: P = params(p)?;
             let config = project(&p.project)?;
@@ -1191,9 +1193,29 @@ fn dispatch(request: &Request) -> Result<Value> {
             if let Some(label) = &p.label {
                 crate::project_state::validate_label(label)?;
             }
+            let command = match (p.argv, p.directory) {
+                (None, None) => None,
+                (None, Some(_)) => {
+                    return Err(fault("invalid_params", "directory requires argv"));
+                }
+                (Some(argv), directory) => Some(launch_command(argv, directory)?),
+            };
             let id = state.add_terminal()?;
             if let Some(label) = p.label {
                 state.terminal_labels.insert(id, label);
+            }
+            if let Some((argv, directory)) = command {
+                if config.remote(id) {
+                    return Err(fault(
+                        "unsupported_capability",
+                        "Commands start only in panes on this computer",
+                    ));
+                }
+                state.terminal_commands.insert(id, shell_words::join(argv));
+                if let Some(directory) = directory {
+                    state.terminal_directories.insert(id, directory);
+                }
+                state.terminal_launch_pending.push(id);
             }
             state.save(&config)?;
             drop(_lock);
@@ -1768,6 +1790,36 @@ fn dispatch(request: &Request) -> Result<Value> {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Empty {}
+/// Check a command `panes.create` is asked to start: a bare or absolute
+/// program, bounded arguments without control characters, and an absolute
+/// directory that exists.
+fn launch_command(
+    argv: Vec<String>,
+    directory: Option<String>,
+) -> Result<(Vec<String>, Option<String>)> {
+    let program = argv.first().map(String::as_str).unwrap_or_default();
+    let valid_program = !program.is_empty() && (program.starts_with('/') || !program.contains('/'));
+    if !valid_program
+        || argv.len() > 256
+        || argv.iter().map(String::len).sum::<usize>() > 32768
+        || argv.iter().any(|a| a.chars().any(char::is_control))
+    {
+        return Err(fault(
+            "invalid_params",
+            "argv needs a bare or absolute program and at most 256 arguments without control characters",
+        ));
+    }
+    if let Some(directory) = &directory {
+        let path = std::path::Path::new(directory);
+        if !path.is_absolute() || directory.chars().any(char::is_control) || !path.is_dir() {
+            return Err(fault(
+                "invalid_params",
+                "directory must be an existing absolute directory",
+            ));
+        }
+    }
+    Ok((argv, directory))
+}
 fn wait(value: &Value) -> Result<Value> {
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
@@ -1868,6 +1920,17 @@ pub fn remote(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_created_pane_starts_only_a_well_formed_command() {
+        let v = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(launch_command(v(&["claude", "--continue"]), None).is_ok());
+        assert!(launch_command(v(&["/usr/bin/env", "x"]), Some("/".into())).is_ok());
+        assert!(launch_command(v(&[]), None).is_err());
+        assert!(launch_command(v(&["./run"]), None).is_err());
+        assert!(launch_command(v(&["sh", "a\x1b"]), None).is_err());
+        assert!(launch_command(v(&["sh"]), Some("relative".into())).is_err());
+        assert!(launch_command(v(&["sh"]), Some("/no/such/starflux-dir".into())).is_err());
+    }
     #[test]
     fn input_requires_transport_and_a_confirmed_adopted_bridge() {
         assert!(input_transport_available(&json!({}), false));
