@@ -28,7 +28,7 @@ fn parse(bytes: &[u8]) -> std::result::Result<Request, Value> {
         )
     })
 }
-fn child(request: &Request) -> Result<Value> {
+pub(super) fn child(request: &Request) -> Result<Value> {
     let mut input = tempfile::tempfile()?;
     input.write_all(&serde_json::to_vec(request)?)?;
     input.rewind()?;

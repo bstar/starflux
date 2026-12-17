@@ -1956,6 +1956,29 @@ fn wait(value: &Value) -> Result<Value> {
         std::thread::sleep(Duration::from_millis(200));
     }
 }
+/// Run one request the way `--api` does, in its bounded worker, and return
+/// its result or its error message. Writes get a fresh operation ID.
+pub fn call(method: &str, params: Value) -> Result<Value> {
+    let request = Request {
+        version: 1,
+        id: json!(1),
+        method: method.into(),
+        params,
+        operation_id: mutating(method).then(|| uuid::Uuid::new_v4().to_string()),
+        deadline_ms: deadline(),
+    };
+    request.validate()?;
+    let response = transport::child(&request)?;
+    if response["ok"] == true {
+        return Ok(response["result"].clone());
+    }
+    let error = &response["error"];
+    anyhow::bail!(
+        "{} ({})",
+        error["message"].as_str().unwrap_or("The request failed"),
+        error["code"].as_str().unwrap_or("error")
+    )
+}
 pub fn run(request: Option<&str>) -> Result<()> {
     transport::run(request)
 }

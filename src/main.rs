@@ -1,5 +1,6 @@
 mod activity;
 mod adoption;
+mod agent_cli;
 mod agent_hooks;
 mod agent_mux;
 mod agent_state;
@@ -350,6 +351,12 @@ fn run() -> Result<()> {
         }
         return Err(hook.args(options).exec())
             .context("Could not run the STAR/FLUX provider hook with python3");
+    }
+    if raw.get(1).is_some_and(|arg| arg == "agent") {
+        let outcome = agent_cli::run(&raw[2..])?;
+        use std::io::Write;
+        std::io::stdout().flush()?;
+        std::process::exit(outcome.code());
     }
     if raw.get(1).is_some_and(|arg| arg == "--migrate-terminals") {
         // Move idle terminals off the retired tmux backend; see docs/native-sources.md.
