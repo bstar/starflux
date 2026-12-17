@@ -120,6 +120,7 @@ fn mutating(method: &str) -> bool {
             | "panes.create"
             | "panes.rename"
             | "panes.send"
+            | "panes.keys"
             | "panes.terminate"
             | "panes.move_project"
             | "panes.recover"
@@ -193,6 +194,7 @@ const METHODS: &[&str] = &[
     "panes.create",
     "panes.rename",
     "panes.send",
+    "panes.keys",
     "panes.terminate",
     "panes.move_project",
     "panes.recover",
@@ -1285,6 +1287,57 @@ fn dispatch(request: &Request) -> Result<Value> {
                 req["expected_terminal_key"] = json!(terminal.key);
                 req["expected_proxy"] = json!(terminal.proxy);
             }
+            config.call(id, &req)
+        }
+        "panes.keys" => {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct P {
+                target: Value,
+                keys: Vec<String>,
+            }
+            let p: P = params(p)?;
+            if p.keys.is_empty()
+                || p.keys.len() > crate::native_backend::KEYS
+                || p.keys
+                    .iter()
+                    .any(|k| !crate::native_backend::KEY_NAMES.contains(&k.as_str()))
+            {
+                return Err(fault(
+                    "invalid_params",
+                    format!(
+                        "keys takes 1 to {} of: {}",
+                        crate::native_backend::KEYS,
+                        crate::native_backend::KEY_NAMES.join(", ")
+                    ),
+                ));
+            }
+            let t = target(&p.target)?;
+            let config = project(&t.project)?;
+            let _lock = project_sync::transaction(&config)?;
+            let (config, _, id, health) = guarded(&t)?;
+            if config.externally_owned(id)
+                || config.adopted_terminal(id).is_some()
+                || health["backend"] != "native"
+            {
+                return Err(fault(
+                    "unsupported_capability",
+                    "Named keys are sent only to terminals STAR/FLUX runs itself",
+                ));
+            }
+            if !input_transport_available(&health, false) {
+                return Err(fault(
+                    "input_transport_unavailable",
+                    "Terminal input transport is disconnected",
+                ));
+            }
+            let mut req = config.request(id, "keys");
+            req["keys"] = json!(p.keys);
+            req["expected_pid"] = json!(t.pid);
+            req["expected_start_ticks"] = json!(t.start_ticks);
+            req["expected_boot_id"] = json!(t.boot_id);
+            req["expected_agent_pid"] = json!(t.agent_pid);
+            req["expected_agent_start_ticks"] = json!(t.agent_start_ticks);
             config.call(id, &req)
         }
         "panes.recover" => {

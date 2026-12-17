@@ -40,6 +40,7 @@ Responses contain `version`, the supplied `id`, `ok`, and either `result` or `er
 | `panes.create` | `project`, optional `label`, optional `argv` and `directory`; creates an owned pane running `argv` (in `directory`) or a shell |
 | `panes.rename` | `target`, `label` |
 | `panes.send` | `target`, `text`, optional `submit` (default false) |
+| `panes.keys` | `target`, `keys` (1–32 named keys); sends them in order |
 | `panes.terminate` | `target`, `confirm: "TERMINATE"`; ends that terminal in all views |
 | `panes.move_project` | `target`, `project`; moves a live native terminal to another project on the same host and returns its new `pane` |
 | `panes.wait` | `target`, condition, optional timeout; see below |
@@ -112,7 +113,9 @@ The example target is illustrative; copy actual identities from `panes.get`. Inp
 
 `panes.create` with `argv` starts that program once instead of a shell, through the same one-shot launch as a resumed conversation: if it cannot start, the pane opens a shell and the command is not repeated. `argv[0]` must be a bare program name or an absolute path, with at most 256 arguments and no control characters. `directory` must be an existing absolute directory. Commands start only in panes on this computer. A started agent is detected like one typed into a shell, so its target carries the agent identity once it reports.
 
-`submit: false` pastes without sending Enter. To submit an existing draft, issue another operation with empty text and `submit: true`. Multiline/tab input requires the application's bracketed-paste mode; otherwise it is rejected before delivery. Other control characters, including Escape and carriage return, are rejected. This API does not provide arbitrary terminal key injection. Input is limited to 32 KiB.
+`submit: false` pastes without sending Enter. To submit an existing draft, issue another operation with empty text and `submit: true`. Multiline/tab input requires the application's bracketed-paste mode; otherwise it is rejected before delivery. Other control characters, including Escape and carriage return, are rejected. Input is limited to 32 KiB.
+
+`panes.keys` sends named keys instead of text, for menus, confirmations and interrupting a program. The guarded target is checked the same way as for `panes.send`. Keys go only to terminals STAR/FLUX runs itself. The key set is fixed: `enter`, `escape`, `tab`, `shift-tab`, `backspace`, `delete`, `space`, `up`, `down`, `left`, `right`, `home`, `end`, `page-up`, `page-down`, `ctrl-c` and `ctrl-d`. Cursor keys follow the program's cursor-key mode. Nothing else, and no raw bytes, can be sent.
 
 Inspect each pane's capabilities. Guarded delivery supports native owned
 and transferred terminals. Imported terminals retain source ownership and expose

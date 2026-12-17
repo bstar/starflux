@@ -1649,6 +1649,58 @@ fn recover_with(
     Ok(config)
 }
 
+/// The most named keys one request may send.
+pub const KEYS: usize = 32;
+/// Names of the keys automation may send, as the documented key set.
+pub const KEY_NAMES: &[&str] = &[
+    "enter",
+    "escape",
+    "tab",
+    "shift-tab",
+    "backspace",
+    "delete",
+    "space",
+    "up",
+    "down",
+    "left",
+    "right",
+    "home",
+    "end",
+    "page-up",
+    "page-down",
+    "ctrl-c",
+    "ctrl-d",
+];
+/// The bytes a named key sends, following the terminal's cursor-key mode.
+pub fn key_bytes(name: &str, application_cursor: bool) -> Option<&'static [u8]> {
+    let cursor = |normal: &'static [u8], application: &'static [u8]| {
+        if application_cursor {
+            application
+        } else {
+            normal
+        }
+    };
+    Some(match name {
+        "enter" => b"\r",
+        "escape" => b"\x1b",
+        "tab" => b"\t",
+        "shift-tab" => b"\x1b[Z",
+        "backspace" => b"\x7f",
+        "delete" => b"\x1b[3~",
+        "space" => b" ",
+        "up" => cursor(b"\x1b[A", b"\x1bOA"),
+        "down" => cursor(b"\x1b[B", b"\x1bOB"),
+        "right" => cursor(b"\x1b[C", b"\x1bOC"),
+        "left" => cursor(b"\x1b[D", b"\x1bOD"),
+        "home" => cursor(b"\x1b[H", b"\x1bOH"),
+        "end" => cursor(b"\x1b[F", b"\x1bOF"),
+        "page-up" => b"\x1b[5~",
+        "page-down" => b"\x1b[6~",
+        "ctrl-c" => b"\x03",
+        "ctrl-d" => b"\x04",
+        _ => return None,
+    })
+}
 pub fn call(
     config: &crate::runtime::Config,
     pane: usize,
@@ -1713,13 +1765,39 @@ pub fn call(
                 json!({"op":"retire","target":target}),
             )?));
         }
-        "paste" | "key" | "input" => {
+        "paste" | "key" | "input" | "keys" => {
             let health = rpc(
                 config,
                 pane,
                 json!({"op":"call","target":target,"action":"inspect"}),
             )?;
-            let bytes = if action == "key" {
+            if action == "input" || action == "keys" {
+                ensure!(
+                    request["expected_pid"] == health["pid"]
+                        && request["expected_start_ticks"] == health["pid_start_ticks"]
+                        && request["expected_boot_id"] == health["boot_id"]
+                        && request["expected_agent_pid"] == health["agent_pid"]
+                        && request["expected_agent_start_ticks"] == health["agent_start_ticks"],
+                    "Native input identity changed"
+                );
+            }
+            let bytes = if action == "keys" {
+                let names = request["keys"].as_array().context("Missing native keys")?;
+                ensure!(
+                    !names.is_empty() && names.len() <= KEYS,
+                    "Send between 1 and {KEYS} keys"
+                );
+                let application = health["input_modes"]["application_cursor"] == true;
+                let mut bytes = Vec::new();
+                for name in names {
+                    let name = name.as_str().context("Key names are strings")?;
+                    bytes.extend_from_slice(
+                        key_bytes(name, application)
+                            .with_context(|| format!("Unknown key: {}", name.escape_debug()))?,
+                    );
+                }
+                bytes
+            } else if action == "key" {
                 match request["key"].as_str() {
                     Some("Enter") => vec![13],
                     Some("C-c") => vec![3],
@@ -1730,14 +1808,6 @@ pub fn call(
                 let text = request["text"].as_str().context("Missing native text")?;
                 ensure!(text.len() <= 1024 * 1024, "Native paste exceeds 1 MiB");
                 if action == "input" {
-                    ensure!(
-                        request["expected_pid"] == health["pid"]
-                            && request["expected_start_ticks"] == health["pid_start_ticks"]
-                            && request["expected_boot_id"] == health["boot_id"]
-                            && request["expected_agent_pid"] == health["agent_pid"]
-                            && request["expected_agent_start_ticks"] == health["agent_start_ticks"],
-                        "Native input identity changed"
-                    );
                     ensure!(
                         text.len() <= 32768
                             && !text
@@ -1767,7 +1837,7 @@ pub fn call(
                 }
                 bytes
             };
-            native["action"] = json!(if action == "input" {
+            native["action"] = json!(if action == "input" || action == "keys" {
                 "guarded-input"
             } else {
                 "input"
@@ -1897,6 +1967,17 @@ fn working_sources() -> std::sync::MutexGuard<'static, std::collections::BTreeSe
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn every_documented_key_sends_fixed_bytes_in_the_terminal_cursor_mode() {
+        for name in super::KEY_NAMES {
+            assert!(super::key_bytes(name, false).is_some(), "{name}");
+        }
+        assert_eq!(super::key_bytes("up", false), Some(&b"\x1b[A"[..]));
+        assert_eq!(super::key_bytes("up", true), Some(&b"\x1bOA"[..]));
+        assert_eq!(super::key_bytes("enter", true), Some(&b"\r"[..]));
+        assert_eq!(super::key_bytes("ctrl-z", false), None);
+        assert_eq!(super::key_bytes("Enter", false), None);
+    }
     #[test]
     fn launch_environment_uses_one_env_call_and_keeps_the_command() {
         let argv = |text: &str| text.split(' ').map(String::from).collect::<Vec<_>>();
