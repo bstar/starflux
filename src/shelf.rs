@@ -859,7 +859,7 @@ pub fn project_mark(project: &ProjectTab<'_>) -> Option<&'static str> {
         None
     }
 }
-/// The guide beside a soft portfolio's projects, under its disclosure.
+/// The guide beside a soft portfolio's projects, under its folder.
 const GUIDE_X: u16 = 24;
 /// How far a soft portfolio's projects sit in from loose ones.
 const MEMBER_INDENT: u16 = 18;
@@ -878,10 +878,40 @@ fn disclosure(p: &mut Pen, x: u16, mid: u16, open: bool, color: &str) {
     }
 }
 
-/// A soft portfolio heading, drawn as a folder in a tree: a disclosure
-/// triangle, a folder mark in the accent, the name at project size with its
-/// count muted, and at the right either how many projects need the user or
-/// the details menu. The guide its projects hang from starts under it.
+/// Where a soft portfolio's folder mark starts, so its guide (`GUIDE_X`)
+/// falls from the folder's middle.
+const FOLDER_X: u16 = 16;
+
+/// A folder in one-pixel line art centred on `mid`: closed, its tab over a
+/// body; open, the body's back with a front flap leaning right, ink lines
+/// on the sidebar's ground. Whole pixels keep it crisp at every font size.
+fn folder(p: &mut Pen, x: u16, mid: u16, open: bool, ground: &str, line: &str) {
+    p.rounded(R::new(x, mid - 7, 8, 4), ground, Some(line), 1);
+    if !open {
+        p.rounded(R::new(x, mid - 5, 17, 12), ground, Some(line), 3);
+        return;
+    }
+    p.rounded(R::new(x, mid - 5, 16, 12), ground, Some(line), 3);
+    // The flap spans eight rows and leans one pixel for every two.
+    for k in 0..8u16 {
+        let lean = 3 - (3 * k + 3) / 7;
+        let row = mid - 1 + k;
+        let left = x + lean;
+        if k == 0 || k == 7 {
+            p.fill(R::new(left, row, 16, 1), line);
+        } else {
+            p.fill(R::new(left + 1, row, 14, 1), ground);
+            p.fill(R::new(left, row, 1, 1), line);
+            p.fill(R::new(left + 15, row, 1, 1), line);
+        }
+    }
+}
+
+/// A soft portfolio heading, drawn as a folder in a tree: a folder mark
+/// shown open or closed with the portfolio, the name at project size with
+/// its count muted, and at the right either how many projects need the user
+/// or the details menu. The whole row opens and closes it; the guide its
+/// projects hang from starts under the folder.
 #[allow(clippy::too_many_arguments)]
 fn folder_heading(
     p: &mut Pen,
@@ -895,12 +925,8 @@ fn folder_heading(
 ) {
     let mid = y + height / 2;
     let collapsed = project.name.starts_with('▸');
-    disclosure(p, GUIDE_X, mid, !collapsed, &t.muted);
-    // The folder is line art: a one-pixel outline of its tab and body in a
-    // quiet ink, hollow on the sidebar's own ground.
     let line = Appearance::blend(ground, &t.fg, 0.55);
-    p.rounded(R::new(34, mid - 7, 8, 4), ground, Some(&line), 1);
-    p.rounded(R::new(34, mid - 5, 17, 12), ground, Some(&line), 3);
+    folder(p, FOLDER_X, mid, !collapsed, ground, &line);
     if !collapsed {
         p.fill(
             R::new(GUIDE_X, mid + 9, 1, (y + height).saturating_sub(mid + 9)),
@@ -927,7 +953,7 @@ fn folder_heading(
     let pill_width = pill.as_ref().map_or(22, |(text, _)| {
         sans_width(text, SOFT_DETAIL - 1, false).ceil() as u16 + 14
     });
-    let title = R::new(60, mid - 9, right.saturating_sub(60 + pill_width + 8), 18);
+    let title = R::new(42, mid - 9, right.saturating_sub(42 + pill_width + 8), 18);
     p.text(title, label, &t.fg, SOFT_NAME, true);
     let x = sans_width(label, SOFT_NAME, true).ceil() as u16 + 7;
     if x < title.width {
