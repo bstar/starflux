@@ -929,7 +929,7 @@ fn folder_heading(
     folder(p, FOLDER_X, mid, !collapsed, ground, &line);
     if !collapsed {
         p.fill(
-            R::new(GUIDE_X, mid + 9, 1, (y + height).saturating_sub(mid + 9)),
+            R::new(GUIDE_X, mid + 12, 1, (y + height).saturating_sub(mid + 12)),
             &t.border,
         );
     }
