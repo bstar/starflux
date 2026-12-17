@@ -99,10 +99,10 @@ Every palette is drawn soft: pill buttons and tabs, rounded selections and
 sans-serif labels. A soft theme also keeps the header and toolbar on the window
 colour, shows Git status as pills, puts each project's activity mark before its
 name, and sets the terminal in a rounded card with open space around it. The
-period palettes (NeXTSTEP, OS/2 Warp, Terminal and Winamp Classic) keep the
-classic shape they imitate instead: square outlines and the monospace face. A
-theme file can choose with `shape = "soft"` or `shape = "classic"` in its
-`[flux]` table. Terminals keep their own font.
+period palettes (NeXTSTEP, OS/2 Warp, Terminal and Winamp Classic) are soft
+too and keep only their colours. A theme file can still choose square outlines
+and the monospace face with `shape = "classic"` in its `[flux]` table.
+Terminals keep their own font.
 
 To override the theme's shape for every palette, run `starflux --shape soft`
 or `starflux --shape classic`; `starflux --shape auto` goes back to each

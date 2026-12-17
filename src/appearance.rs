@@ -24,16 +24,12 @@ pub const FLUX_THEMES: &[Builtin] = &[
 pub fn builtins() -> impl Iterator<Item = &'static Builtin> {
     FLUX_THEMES.iter().chain(starcore::theme::BUILTINS)
 }
-/// Period palettes keep the square, monospaced chrome they imitate; every
-/// other palette is soft unless its `[flux]` table says otherwise.
-const PERIOD_THEMES: &[&str] = &["nextstep", "os2-warp", "terminal", "winamp-classic"];
 /// A theme file's `[flux]` table.
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct FluxTable {
     /// "soft" rounds the shelf's corners and sets its labels in the UI sans;
-    /// "classic" keeps them square. Unset, a theme is soft unless it is a
-    /// period palette.
+    /// "classic" keeps them square. Unset, a theme is soft.
     shape: Option<String>,
     terminal: Option<TerminalTable>,
 }
@@ -265,12 +261,7 @@ impl Appearance {
         let flux: FluxTable = file
             .table("flux")
             .context("Read the theme's [flux] table")?;
-        theme.soft = match flux.shape.as_deref() {
-            Some(shape) => shape == "soft",
-            None => ![id, file.meta.id.as_str()]
-                .iter()
-                .any(|id| PERIOD_THEMES.contains(id)),
-        };
+        theme.soft = flux.shape.as_deref() != Some("classic");
         if let Some(terminal) = flux.terminal {
             let parse = |c: &str| {
                 Rgb::parse_hex(c)
@@ -434,10 +425,9 @@ mod tests {
         assert_eq!(kanagawa.term_selection, kanagawa.selection);
     }
     #[test]
-    fn palettes_are_soft_except_the_period_ones() {
+    fn every_palette_is_soft() {
         for b in builtins() {
-            let t = Appearance::load(b.id).unwrap();
-            assert_eq!(t.soft, !PERIOD_THEMES.contains(&b.id), "{}", b.id);
+            assert!(Appearance::load(b.id).unwrap().soft, "{}", b.id);
         }
     }
     #[test]

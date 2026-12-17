@@ -169,7 +169,9 @@ mod tests {
         assert!(!Settings::write_theme(&path, "harbor").unwrap().soft);
         assert!(Settings::write_shape(&path, "soft").unwrap().soft);
         assert!(Settings::write_theme(&path, "nextstep").unwrap().soft);
-        assert!(!Settings::write_shape(&path, "auto").unwrap().soft);
+        assert!(!Settings::write_shape(&path, "classic").unwrap().soft);
+        // Auto gives each theme its own shape, which is soft for the built-ins.
+        assert!(Settings::write_shape(&path, "auto").unwrap().soft);
         let saved = fs::read(&path).unwrap();
         assert!(Settings::write_shape(&path, "round").is_err());
         assert_eq!(fs::read(&path).unwrap(), saved);

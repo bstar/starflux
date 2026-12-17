@@ -3941,8 +3941,9 @@ mod tests {
     }
     #[test]
     fn soft_themes_round_buttons_and_set_labels_in_sans() {
-        let draw = |id: &str| {
-            let theme = Appearance::load(id).unwrap();
+        let draw = |id: &str, soft: bool| {
+            let mut theme = Appearance::load(id).unwrap();
+            theme.soft = soft;
             let mut pen = Pen::new(400, 200, "transparent").themed(&theme);
             pen.button(R::new(10, 10, 120, 30), "Refresh", "refresh", &theme, false);
             pen.tab(
@@ -3965,9 +3966,10 @@ mod tests {
                 .any(|n| matches!(n, Primitive::Text { mono: true, .. }));
             (rounded, mono, pen.surface.ui_sans)
         };
-        assert_eq!(draw("harbor"), (true, false, true));
-        assert_eq!(draw("kanagawa"), (true, false, true));
-        assert_eq!(draw("nextstep"), (false, true, false));
+        assert_eq!(draw("harbor", true), (true, false, true));
+        assert_eq!(draw("nextstep", true), (true, false, true));
+        // The classic shape, which a theme file or the shape setting can choose.
+        assert_eq!(draw("nextstep", false), (false, true, false));
     }
     #[test]
     fn large_context_menu_bounds_do_not_overflow() {
