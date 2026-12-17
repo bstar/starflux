@@ -2928,6 +2928,10 @@ impl Workspace {
                 field("Project name (new or saved)", String::new()),
                 field("Project host / local or an SSH alias", "local".into()),
                 field("Project directory on that host", directory),
+                field(
+                    "Portfolio / an existing or new name; empty leaves it Unassigned",
+                    String::new(),
+                ),
             ],
         };
         let catalog = matches!(kind, Prompt::Launch).then(|| Catalog {
@@ -3366,6 +3370,7 @@ impl Workspace {
                             .join(format!("{}.json", values[0]))
                             .exists()
                     {
+                        self.assign_portfolio(&values[0], &values[3])?;
                         return self.reopen_project(crate::saved(&values[0])?);
                     }
                     let local = values[1] == "local" || values[1].is_empty();
@@ -3412,6 +3417,7 @@ impl Workspace {
                     };
                     project_state::register(&config)?;
                     let id = config.workspace.clone();
+                    self.assign_portfolio(&id, &values[3])?;
                     self.navigation.open_project(&id);
                     self.navigation.touch(&id, crate::navigation::now());
                     self.projects.push(config);

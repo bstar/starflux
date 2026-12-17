@@ -4,8 +4,10 @@ The sidebar groups projects into collapsible portfolios. Right-click blank space
 in the sidebar and choose **Create portfolio**, or use **More → Portfolios**.
 The blank-space menu also offers Add project, Manage portfolios, Expand all and
 Collapse all. Portfolio headers have equal internal top/bottom padding.
-Existing and new projects start in
-**Unassigned**. Each project belongs to one portfolio.
+Existing projects start in **Unassigned**. Each project belongs to one
+portfolio. The Add project dialog has a **Portfolio** field: name an existing
+portfolio (case does not matter) or a new one, which is created. Left empty, a
+new project goes into Unassigned and a reopened one keeps its portfolio.
 
 Click a portfolio header to expand or collapse it. Its menu button or right-click
 menu provides rename, manual ordering, project details and deletion. Deleting a

@@ -17,6 +17,19 @@ fn item(label: impl Into<String>, action: impl Into<String>) -> crate::shelf::Me
     }
 }
 impl Workspace {
+    /// Put a project being added or reopened into the portfolio the user
+    /// named, creating it if needed. Empty leaves its portfolio as it is:
+    /// Unassigned for a new project.
+    pub(super) fn assign_portfolio(&mut self, project: &str, name: &str) -> Result<()> {
+        if name.trim().is_empty() {
+            return Ok(());
+        }
+        self.category_catalog = Catalog::edit(&self.config, self.category_catalog.revision, |c| {
+            c.assign_named(project, name)
+        })?;
+        self.reload_categories();
+        Ok(())
+    }
     pub(super) fn category_drop(&mut self, source: &str, gap: usize) -> Result<()> {
         let rows = self.category_rows();
         let target = rows.get(gap);

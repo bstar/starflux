@@ -219,6 +219,27 @@ impl Catalog {
         }
         Ok(())
     }
+    /// Put `project` in the portfolio called `name`, creating it if no
+    /// portfolio has that name yet (ignoring case). "Unassigned" unassigns.
+    pub fn assign_named(&mut self, project: &str, name: &str) -> Result<()> {
+        let name = name.trim();
+        if name.eq_ignore_ascii_case("Unassigned") {
+            return self.assign(project, UNASSIGNED);
+        }
+        let existing = self
+            .groups
+            .iter()
+            .find(|g| g.name.to_lowercase() == name.to_lowercase())
+            .map(|g| g.id.clone());
+        let id = match existing {
+            Some(id) => id,
+            None => {
+                self.name(None, name)?;
+                self.groups.last().context("Missing portfolio")?.id.clone()
+            }
+        };
+        self.assign(project, &id)
+    }
     pub fn remove(&mut self, id: &str) -> Result<()> {
         ensure!(
             id != UNASSIGNED && self.groups.iter().any(|g| g.id == id),
@@ -232,6 +253,19 @@ impl Catalog {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_project_joins_a_portfolio_by_name_or_creates_it() {
+        let mut c = Catalog::default();
+        c.assign_named("a", "Games").unwrap();
+        c.assign_named("b", " games ").unwrap();
+        assert_eq!(c.groups.len(), 1);
+        assert_eq!(c.category("a"), c.category("b"));
+        c.assign_named("c", "Tools").unwrap();
+        assert_eq!(c.groups.len(), 2);
+        c.assign_named("a", "unassigned").unwrap();
+        assert_eq!(c.category("a"), UNASSIGNED);
+        assert!(c.assign_named("d", "").is_err());
+    }
     #[test]
     fn the_sidebar_scrolls_until_its_last_row_shows_and_no_further() {
         // Room for 136 pixels of rows: four projects, or two headers and one.
