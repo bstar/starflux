@@ -1,6 +1,6 @@
 # Keyboard controls
 
-Cells and graphical mode share a keymap. Press **F1** for a scrollable command list, or choose **Keyboard shortcuts** in a project or terminal context menu. Use Up/Down, Home/End and PageUp/PageDown to navigate it; Enter runs the selected command and Escape closes it. Dialogs also accept keys while the graphical canvas retains capture.
+Cells and graphical mode share a keymap. Press **F1** for a scrollable command list, or choose **Keyboard shortcuts** in a project or terminal context menu. Use Up/Down, Home/End and PageUp/PageDown to navigate it; Enter runs the selected command and Escape closes it. Press **/** to filter it: type part of a command's name, its keys (`ctrl+b z`) or its action name, Backspace to edit, and Escape to clear the filter. Dialogs also accept keys while the graphical canvas retains capture.
 
 The default prefix is **Ctrl+B**. Release it, then press the command key. The status bar shows when a command is pending. Escape cancels; focus changes cancel pending commands. Press Ctrl+B twice to send a literal Ctrl+B to the terminal or app. Unrecognized sequences send the prefix and the following key through in order. Ordinary terminal shortcuts such as Ctrl+C and Ctrl+D pass through.
 

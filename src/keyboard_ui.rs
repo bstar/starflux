@@ -1,5 +1,82 @@
 use super::*;
+pub(super) const HELP_TITLE: &str = "Keyboard shortcuts";
+/// Whether a shortcut row matches the help filter: its description, its keys
+/// or its action name, ignoring case.
+fn help_matches(filter: &str, row: &(String, String, String)) -> bool {
+    let filter = filter.to_lowercase();
+    [&row.0, &row.1, &row.2]
+        .iter()
+        .any(|field| field.to_lowercase().contains(&filter))
+}
+/// The help filter after `code`: `Some(new filter)` when the key edits it,
+/// `None` when the menu should handle the key itself.
+fn next_help_filter(filter: Option<&str>, code: &str) -> Option<Option<String>> {
+    let Some(filter) = filter else {
+        return (code == "char:/").then(|| Some(String::new()));
+    };
+    let typed = match code {
+        "space" => Some(' '),
+        _ => code.strip_prefix("char:").and_then(|c| {
+            let mut chars = c.chars();
+            chars.next().filter(|_| chars.next().is_none())
+        }),
+    };
+    match (code, typed) {
+        (_, Some(c)) => Some(Some(format!("{filter}{c}"))),
+        ("backspace", _) => {
+            let mut f = filter.to_owned();
+            f.pop();
+            Some(Some(f))
+        }
+        ("escape", _) => Some(None),
+        _ => None,
+    }
+}
 impl Workspace {
+    /// Opens the shortcut help, narrowed to rows matching `filter`.
+    pub(super) fn open_help(&mut self, filter: Option<String>) {
+        let items = self
+            .keyboard
+            .help()
+            .into_iter()
+            .filter(|(_, _, a)| self.app_view_available || a != "apps")
+            .filter(|(_, _, a)| !self.cells || !a.starts_with("font-"))
+            .filter(|(_, _, a)| {
+                self.desktop.is_none() || !matches!(a.as_str(), "copy-mode" | "search-history")
+            })
+            .filter(|row| filter.as_deref().is_none_or(|f| help_matches(f, row)))
+            .map(|(label, hint, action)| crate::shelf::MenuItem {
+                label,
+                hint,
+                action: format!("keyboard:{action}"),
+            })
+            .collect::<Vec<_>>();
+        let subtitle = match &filter {
+            Some(f) if items.is_empty() => format!("/{f} · no shortcuts match · Esc clear"),
+            Some(f) => format!("/{f} · ↑ ↓ · Enter · Esc clear"),
+            None => "/ filter · ↑ ↓ / PgUp PgDn · Enter · Esc".into(),
+        };
+        self.context_menu = Some(crate::shelf::ContextMenu {
+            position: [16, 16],
+            title: HELP_TITLE.into(),
+            subtitle,
+            selected: (!items.is_empty()).then_some(0),
+            items,
+        });
+        self.help_filter = filter;
+    }
+    /// Typing in the open shortcut help: `/` starts a filter, then printable
+    /// keys and Backspace edit it and Esc clears it. Returns whether the key
+    /// was used, leaving the rest to the menu.
+    pub(super) fn help_filter_key(&mut self, code: &str) -> bool {
+        match next_help_filter(self.help_filter.as_deref(), code) {
+            Some(next) => {
+                self.open_help(next);
+                true
+            }
+            None => false,
+        }
+    }
     pub(super) fn terminal_review_hint(&self) -> Option<String> {
         if self.state.space == Space::Apps {
             return None;
@@ -179,28 +256,7 @@ impl Workspace {
             }
             "help" => {
                 self.release();
-                self.context_menu = Some(crate::shelf::ContextMenu {
-                    position: [16, 16],
-                    title: "Keyboard shortcuts".into(),
-                    subtitle: "↑ ↓ / PgUp PgDn · Enter · Esc".into(),
-                    items: self
-                        .keyboard
-                        .help()
-                        .into_iter()
-                        .filter(|(_, _, a)| self.app_view_available || a != "apps")
-                        .filter(|(_, _, a)| !self.cells || !a.starts_with("font-"))
-                        .filter(|(_, _, a)| {
-                            self.desktop.is_none()
-                                || !matches!(a.as_str(), "copy-mode" | "search-history")
-                        })
-                        .map(|(label, hint, action)| crate::shelf::MenuItem {
-                            label,
-                            hint,
-                            action: format!("keyboard:{action}"),
-                        })
-                        .collect(),
-                    selected: Some(0),
-                });
+                self.open_help(None);
             }
             "reload-keys" => {
                 self.load_keyboard();
@@ -337,5 +393,44 @@ impl Workspace {
             self.cell_ui.terminal_focus = true;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn the_shortcut_help_filters_by_slash_and_typing() {
+        assert_eq!(next_help_filter(None, "char:a"), None);
+        assert_eq!(next_help_filter(None, "char:/"), Some(Some(String::new())));
+        assert_eq!(next_help_filter(Some(""), "char:S"), Some(Some("S".into())));
+        assert_eq!(
+            next_help_filter(Some("sp"), "space"),
+            Some(Some("sp ".into()))
+        );
+        assert_eq!(
+            next_help_filter(Some("spl"), "backspace"),
+            Some(Some("sp".into()))
+        );
+        assert_eq!(next_help_filter(Some("spl"), "escape"), Some(None));
+        assert_eq!(next_help_filter(Some("spl"), "down"), None);
+        assert_eq!(next_help_filter(Some("spl"), "enter"), None);
+        let keyboard = crate::keyboard::Keyboard::default();
+        let rows = keyboard.help();
+        let split = rows
+            .iter()
+            .filter(|r| help_matches("SPLIT", r))
+            .collect::<Vec<_>>();
+        assert!(split.len() >= 3);
+        assert!(
+            split
+                .iter()
+                .all(|r| r.0.to_lowercase().contains("split") || r.2.contains("split"))
+        );
+        // Keys match too.
+        assert!(
+            rows.iter()
+                .any(|r| help_matches("ctrl+b z", r) && r.2 == "zoom-pane")
+        );
     }
 }

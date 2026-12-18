@@ -264,6 +264,8 @@ pub struct Workspace {
     attention_seen: BTreeSet<String>,
     attention_unread: usize,
     keyboard: crate::keyboard::Keyboard,
+    /// Text typed after `/` in the shortcut help; `None` when not filtering.
+    help_filter: Option<String>,
     cells: bool,
     require_graphical: bool,
     cell_ui: cells::Ui,
@@ -528,6 +530,7 @@ impl Workspace {
             attention_seen: BTreeSet::new(),
             attention_unread: 0,
             keyboard: Default::default(),
+            help_filter: None,
             cells: false,
             require_graphical: false,
             cell_ui: cells::Ui::default(),
@@ -4044,6 +4047,14 @@ impl Workspace {
             if menu.items.iter().any(|item| item.action == page_action) {
                 return self.action(page_action);
             }
+        }
+        if self
+            .context_menu
+            .as_ref()
+            .is_some_and(|m| m.title == keyboard_ui::HELP_TITLE)
+            && self.help_filter_key(code)
+        {
+            return Ok(());
         }
         let Some(menu) = &mut self.context_menu else {
             return Ok(());
