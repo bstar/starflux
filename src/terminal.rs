@@ -1973,6 +1973,27 @@ os.write(1, report.hex().encode() + b'\r\n')
         assert!(!p.screen().contents().contains("MENU"));
     }
     #[test]
+    fn erase_scrollback_keeps_the_visible_screen() {
+        let mut parser = vt100::Parser::new(4, 40, 100);
+        for n in 0..20 {
+            parser.process(format!("line {n}\r\n").as_bytes());
+        }
+        parser.screen_mut().set_scrollback(100);
+        assert!(parser.screen().scrollback() > 0);
+        parser.screen_mut().set_scrollback(0);
+        parser.process(b"\x1b[3J");
+        parser.screen_mut().set_scrollback(100);
+        assert_eq!(parser.screen().scrollback(), 0);
+        assert!(parser.screen().contents().contains("line 19"));
+        for n in 20..30 {
+            parser.process(format!("line {n}\r\n").as_bytes());
+        }
+        parser.screen_mut().clear_scrollback();
+        parser.screen_mut().set_scrollback(100);
+        assert_eq!(parser.screen().scrollback(), 0);
+        assert!(parser.screen().contents().contains("line 29"));
+    }
+    #[test]
     fn keyboard_history_pages_preserve_live_output() {
         let temp = tempfile::tempdir().unwrap();
         let mut terminal =

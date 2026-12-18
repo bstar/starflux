@@ -33,6 +33,10 @@ terminal cache tests, native plugin UI fixtures and actual cells-client PTY
 fixtures. Workspace membership excludes this crate, so upstream development-only
 dependencies are not introduced. The STAR/KIT pin is unchanged.
 
+`CSI 3 J` erases the normal screen's scrollback, as in xterm, and
+`Screen::clear_scrollback` does the same for a clear requested outside the
+program. The visible screen is left alone.
+
 Run `python3 scripts/bench-terminal-parser.py` for an isolated comparison with
 the hash-verified original crate. It reports median plain/styled scrolling-text
 throughput; it does not measure network, drawing or end-to-end input latency.

@@ -168,6 +168,13 @@ impl Screen {
         self.grid_mut().set_scrollback(rows);
     }
 
+    /// Discards the normal screen's scrollback, as `CSI 3 J` does. The
+    /// visible rows are kept.
+    pub fn clear_scrollback(&mut self) {
+        self.hyperlinks_changed();
+        self.grid.clear_scrollback();
+    }
+
     /// Returns the current position in the scrollback.
     ///
     /// This position indicates the offset from the top of the screen, and is
@@ -1135,6 +1142,7 @@ impl Screen {
             0 => self.grid_mut().erase_all_forward(attrs),
             1 => self.grid_mut().erase_all_backward(attrs),
             2 => self.grid_mut().erase_all(attrs),
+            3 => self.grid.clear_scrollback(),
             _ => unhandled(self),
         }
     }
