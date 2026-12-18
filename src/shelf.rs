@@ -617,11 +617,18 @@ impl Pen {
                 r.width.saturating_sub(4),
                 r.height.saturating_sub(6),
             );
+            let radius = pill.height / 2;
             if selected {
-                self.rounded(pill, &t.raised, Some(&t.border), pill.height / 2);
+                self.rounded(pill, &t.raised, Some(&t.border), radius);
             }
+            // Keep a long label clear of the pill's rounded ends.
             self.centered_text(
-                pill,
+                R::new(
+                    pill.x + radius,
+                    pill.y,
+                    pill.width.saturating_sub(2 * radius),
+                    pill.height,
+                ),
                 text,
                 if selected { &t.fg } else { &t.muted },
                 12,
@@ -3938,6 +3945,29 @@ mod tests {
         assert!(!still.contains(&(11, 6)));
         let turned = pen(0.25);
         assert!(turned.contains(&(11, 6)) && !turned.contains(&(6, 11)));
+    }
+    #[test]
+    fn a_long_soft_tab_label_stays_clear_of_the_rounded_ends() {
+        let theme = Appearance::load("harbor").unwrap();
+        let mut pen = Pen::new(400, 100, "transparent").themed(&theme);
+        let tab = R::new(10, 10, 240, SOFT_TAB_HEIGHT);
+        pen.tab(
+            tab,
+            &"checkpoint-then-wire-".repeat(4),
+            "terminal:1",
+            &theme,
+            true,
+        );
+        let radius = (SOFT_TAB_HEIGHT - 6) / 2;
+        for node in &pen.surface.nodes {
+            if let Primitive::Text { rect, .. } = node {
+                assert!(rect.x >= tab.x + 2 + radius, "{rect:?}");
+                assert!(
+                    rect.x + rect.width <= tab.x + tab.width - 2 - radius,
+                    "{rect:?}"
+                );
+            }
+        }
     }
     #[test]
     fn soft_themes_round_buttons_and_set_labels_in_sans() {
