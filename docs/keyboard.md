@@ -68,7 +68,7 @@ grouping, manual ordering and activity summaries.
 
 Once workspace navigation is active, plain Tab/Shift+Tab cycles panels, arrows navigate, and Enter returns to terminal/app input or activates the focused control. F6 toggles workspace navigation; Ctrl+Esc also enters it. Captured App Space F6 remains available to the application; use Ctrl+Esc to leave its input. Set `"direct": {"F6": "disabled"}` to disable the built-in F6 terminal focus shortcut.
 
-The prefix is configurable, which helps when an outer tmux session already uses Ctrl+B. Press the prefix twice to send it literally. The legacy `"tab_switches_panels": true` option restores global Tab navigation; the default is false.
+The prefix is configurable, which helps when an outer session already uses Ctrl+B. Give a list, such as `"prefix": ["Ctrl+b", "Ctrl+a"]`, to have several keys that each start a command; help lists bindings under the first. Press a prefix twice to send it literally. The legacy `"tab_switches_panels": true` option restores global Tab navigation; the default is false.
 
 ## Configuration
 

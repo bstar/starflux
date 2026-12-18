@@ -152,11 +152,26 @@ fn valid_action(s: &str) -> bool {
             .and_then(|n| n.parse::<u8>().ok())
             .is_some_and(|n| (1..=9).contains(&n))
 }
+/// One prefix key, or several that all start a command.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Prefix {
+    One(String),
+    Many(Vec<String>),
+}
+impl Prefix {
+    fn keys(&self) -> &[String] {
+        match self {
+            Prefix::One(key) => std::slice::from_ref(key),
+            Prefix::Many(keys) => keys,
+        }
+    }
+}
 #[derive(Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct Settings {
     tab_switches_panels: bool,
-    prefix: Option<String>,
+    prefix: Option<Prefix>,
     popup_controls: Option<String>,
     bindings: BTreeMap<String, String>,
     direct: BTreeMap<String, String>,
@@ -227,7 +242,7 @@ impl Default for Settings {
         }
         Self {
             tab_switches_panels: false,
-            prefix: Some("Ctrl+b".into()),
+            prefix: Some(Prefix::One("Ctrl+b".into())),
             popup_controls: Some("Shift+F6".into()),
             bindings,
             direct: BTreeMap::from([
@@ -247,11 +262,15 @@ pub enum Route {
 }
 pub struct Keyboard {
     settings: Settings,
-    prefix: Option<Chord>,
+    prefixes: Vec<(String, Chord)>,
     popup_controls: Option<Chord>,
     bindings: BTreeMap<Chord, String>,
     direct: BTreeMap<Chord, String>,
-    pending: bool,
+    /// The prefix that started the pending command, by its place in
+    /// `prefixes`.
+    pending: Option<usize>,
+    /// The prefix a doubled press sends through literally.
+    literal: Option<usize>,
     // Track physical keys, independently of modifier release order.
     consumed: BTreeSet<String>,
 }
@@ -347,7 +366,20 @@ impl Keyboard {
                 }
                 Ok(out)
             };
-        let prefix = settings.prefix.as_deref().map(Chord::parse).transpose()?;
+        let mut prefixes = Vec::new();
+        for key in settings
+            .prefix
+            .as_ref()
+            .map(Prefix::keys)
+            .unwrap_or_default()
+        {
+            let chord = Chord::parse(key)?;
+            ensure!(
+                prefixes.iter().all(|(_, p)| *p != chord),
+                "Duplicate prefix {key:?}"
+            );
+            prefixes.push((key.clone(), chord));
+        }
         let popup_controls = settings
             .popup_controls
             .as_deref()
@@ -360,22 +392,23 @@ impl Keyboard {
             "Popup controls require modifiers or a function key"
         );
         ensure!(
-            prefix.as_ref().is_none_or(|p| p.modifiers != 0),
+            prefixes.iter().all(|(_, p)| p.modifiers != 0),
             "Prefix must include a modifier"
         );
         let bindings = compile(&settings.bindings, false)?;
         let direct = compile(&settings.direct, true)?;
         ensure!(
-            prefix.as_ref().is_none_or(|p| !direct.contains_key(p)),
+            prefixes.iter().all(|(_, p)| !direct.contains_key(p)),
             "Prefix also assigned as a direct shortcut"
         );
         Ok(Self {
             settings,
-            prefix,
+            prefixes,
             popup_controls,
             bindings,
             direct,
-            pending: false,
+            pending: None,
+            literal: None,
             consumed: BTreeSet::new(),
         })
     }
@@ -412,23 +445,24 @@ impl Keyboard {
             return Route::Consume;
         }
         if blocked {
-            self.pending = false;
+            self.pending = None;
             return Route::Pass;
         }
-        let route = if self.pending {
-            self.pending = false;
+        let pressed = self.prefixes.iter().position(|(_, p)| *p == chord);
+        let route = if let Some(started) = self.pending.take() {
             if chord.code == "escape" {
                 Route::Consume
-            } else if self.prefix.as_ref() == Some(&chord) {
+            } else if pressed == Some(started) {
+                self.literal = Some(started);
                 Route::Action("literal-prefix".into())
             } else if let Some(action) = self.bindings.get(&chord) {
                 Route::Action(action.clone())
             } else {
-                let p = self.prefix.as_ref().unwrap();
+                let p = &self.prefixes[started].1;
                 Route::ReplayPrefix(p.code.clone(), p.modifiers)
             }
-        } else if self.prefix.as_ref() == Some(&chord) {
-            self.pending = true;
+        } else if pressed.is_some() {
+            self.pending = pressed;
             Route::Consume
         } else if let Some(action) = self.direct.get(&chord) {
             Route::Action(action.clone())
@@ -441,18 +475,16 @@ impl Keyboard {
         route
     }
     pub fn literal_prefix(&self) -> Option<(String, u8)> {
-        self.prefix.as_ref().map(|p| (p.code.clone(), p.modifiers))
+        self.prefixes
+            .get(self.literal.unwrap_or(0))
+            .map(|(_, p)| (p.code.clone(), p.modifiers))
     }
     pub fn cancel(&mut self) {
-        self.pending = false;
+        self.pending = None;
     }
     pub fn pending_hint(&self) -> Option<String> {
-        self.pending.then(|| {
-            format!(
-                "{} · ? shortcuts · Esc cancel",
-                self.settings.prefix.as_deref().unwrap_or_default()
-            )
-        })
+        self.pending
+            .map(|n| format!("{} · ? shortcuts · Esc cancel", self.prefixes[n].0))
     }
     pub fn help(&self) -> Vec<(String, String, String)> {
         let mut rows = vec![];
@@ -460,14 +492,13 @@ impl Keyboard {
             (&self.settings.direct, String::new()),
             (
                 &self.settings.bindings,
-                self.settings
-                    .prefix
-                    .as_ref()
-                    .map(|p| format!("{p} "))
+                self.prefixes
+                    .first()
+                    .map(|(p, _)| format!("{p} "))
                     .unwrap_or_default(),
             ),
         ] {
-            if std::ptr::eq(entries, &self.settings.bindings) && self.prefix.is_none() {
+            if std::ptr::eq(entries, &self.settings.bindings) && self.prefixes.is_empty() {
                 continue;
             }
             for (key, action) in entries {
@@ -611,6 +642,39 @@ mod tests {
                 Route::Action("copy-mode".into())
             );
         }
+    }
+    #[test]
+    fn several_prefixes_each_start_a_command() {
+        let mut k = Keyboard::parse(r#"{"prefix":["Ctrl+b","Ctrl+a"]}"#).unwrap();
+        for prefix in ["char:b", "char:a"] {
+            assert_eq!(k.route(prefix, 2, false, false, false), Route::Consume);
+            assert_eq!(
+                k.route("char:z", 0, false, false, false),
+                Route::Action("zoom-pane".into())
+            );
+        }
+        k.route("char:a", 2, false, false, false);
+        assert_eq!(
+            k.pending_hint().unwrap(),
+            "Ctrl+a · ? shortcuts · Esc cancel"
+        );
+        assert_eq!(
+            k.route("char:a", 2, false, false, false),
+            Route::Action("literal-prefix".into())
+        );
+        assert_eq!(k.literal_prefix(), Some(("char:a".into(), 2)));
+        k.route("char:a", 2, false, false, false);
+        assert_eq!(
+            k.route("char:j", 0, false, false, false),
+            Route::ReplayPrefix("char:a".into(), 2)
+        );
+        assert!(
+            k.help()
+                .iter()
+                .any(|(_, keys, a)| keys == "Ctrl+b z" && a == "zoom-pane")
+        );
+        assert!(Keyboard::parse(r#"{"prefix":["Ctrl+b","ctrl+B"]}"#).is_err());
+        assert!(Keyboard::parse(r#"{"prefix":["Ctrl+b","a"]}"#).is_err());
     }
     #[test]
     fn classic_uppercase_modifier_events_and_reload_release() {
