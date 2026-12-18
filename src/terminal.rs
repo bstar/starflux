@@ -254,6 +254,11 @@ pub struct Terminal {
     font_size: u16,
     metrics: Option<FontMetrics>,
     selection: Option<((u16, u16), (u16, u16))>,
+    /// The last left press, to tell a double-click from two clicks.
+    last_press: Option<(std::time::Instant, (u16, u16))>,
+    /// The word a double-click selected; dragging after it extends the
+    /// selection a whole word at a time.
+    word_anchor: Option<((u16, u16), (u16, u16))>,
     review: Option<crate::terminal_history::History>,
     review_token: u64,
     // The review was opened by the wheel, so wheeling past its live end
@@ -374,6 +379,8 @@ impl Terminal {
             font_size: crate::project_state::default_terminal_font_size(),
             metrics: None,
             selection: None,
+            last_press: None,
+            word_anchor: None,
             review: None,
             review_token: 0,
             wheel_review: false,
@@ -439,6 +446,8 @@ impl Terminal {
             font_size: crate::project_state::default_terminal_font_size(),
             metrics: None,
             selection: None,
+            last_press: None,
+            word_anchor: None,
             review: None,
             review_token: 0,
             wheel_review: false,
@@ -1318,20 +1327,39 @@ impl Terminal {
                 );
                 match action {
                     "down" if button == 0 => {
-                        self.selection = Some((cell, cell));
+                        let now = std::time::Instant::now();
+                        let double = self.last_press.take().is_some_and(|(at, from)| {
+                            from == cell && now.duration_since(at) < DOUBLE_CLICK
+                        });
                         self.mouse_button = Some(0);
-                    }
-                    "move" if self.mouse_button.is_some() => {
-                        if let Some((_, end)) = &mut self.selection {
-                            *end = cell;
+                        if double && let Some(word) = word_at(screen, cell) {
+                            self.selection = Some(word);
+                            self.word_anchor = Some(word);
+                        } else {
+                            self.selection = Some((cell, cell));
+                            self.word_anchor = None;
+                            self.last_press = Some((now, cell));
                         }
                     }
-                    "up" => {
-                        self.mouse_button = None;
-                        if let Some((_, end)) = &mut self.selection {
-                            *end = cell;
+                    "move" | "up" if self.mouse_button.is_some() || action == "up" => {
+                        let extended = self.word_anchor.map(|anchor| {
+                            let word = word_at(screen, cell).unwrap_or((cell, cell));
+                            if word.0 < anchor.0 {
+                                (anchor.1, word.0)
+                            } else {
+                                (anchor.0, word.1.max(anchor.1))
+                            }
+                        });
+                        if let Some(selection) = &mut self.selection {
+                            match extended {
+                                Some(extended) => *selection = extended,
+                                None => selection.1 = cell,
+                            }
                         }
-                        self.copy_selection();
+                        if action == "up" {
+                            self.mouse_button = None;
+                            self.copy_selection();
+                        }
                     }
                     _ => {}
                 }
@@ -1378,6 +1406,16 @@ impl Terminal {
         ))
     }
     fn copy_selection(&mut self) {
+        if let Some((a, b)) = self.selection.filter(|(a, b)| a == b)
+            && self.word_anchor.is_some()
+        {
+            self.clipboard = Some(
+                self.parser
+                    .screen()
+                    .contents_between(a.0, a.1, b.0, b.1 + 1),
+            );
+            return;
+        }
         if let Some((a, b)) = self.selection.filter(|(a, b)| a != b) {
             let (a, b) = if a <= b { (a, b) } else { (b, a) };
             let text = self
@@ -1393,7 +1431,7 @@ impl Terminal {
         }
         self.selection.is_some_and(|(a, b)| {
             let (a, b) = if a <= b { (a, b) } else { (b, a) };
-            a != b && (row, col) >= a && (row, col) <= b
+            (a != b || self.word_anchor.is_some()) && (row, col) >= a && (row, col) <= b
         })
     }
     /// Cell-only composition for popup overlays; never rasterize terminal text.
@@ -1627,6 +1665,43 @@ fn mouse_report(
     bytes
 }
 
+/// How soon a second press on the same cell counts as a double-click.
+const DOUBLE_CLICK: std::time::Duration = std::time::Duration::from_millis(400);
+/// Whether a cell's text belongs to a word: letters, digits and the
+/// punctuation found inside paths, URLs and identifiers.
+fn word_char(text: &str) -> bool {
+    text.chars()
+        .next()
+        .is_some_and(|c| c.is_alphanumeric() || "_-./~:@%+#=?&$".contains(c) || !c.is_ascii())
+        && !text.chars().all(char::is_whitespace)
+}
+/// The first and last cell of the word at `cell` on its row; `None` when the
+/// cell is not part of a word.
+fn word_at(screen: &vt100::Screen, (row, col): (u16, u16)) -> Option<((u16, u16), (u16, u16))> {
+    let cols = screen.size().1;
+    let is_word = |col: u16| {
+        screen.cell(row, col).is_some_and(|cell| {
+            word_char(cell.contents())
+                || (cell.is_wide_continuation()
+                    && col > 0
+                    && screen
+                        .cell(row, col - 1)
+                        .is_some_and(|wide| word_char(wide.contents())))
+        })
+    };
+    if !is_word(col) {
+        return None;
+    }
+    let mut start = col;
+    while start > 0 && is_word(start - 1) {
+        start -= 1;
+    }
+    let mut end = col;
+    while end + 1 < cols && is_word(end + 1) {
+        end += 1;
+    }
+    Some(((row, start), (row, end)))
+}
 pub(super) fn key_bytes(code: &str, modifiers: u8, application: bool) -> Vec<u8> {
     let shift = modifiers & 1 != 0;
     let alt = modifiers & 4 != 0;
@@ -2001,6 +2076,53 @@ os.write(1, report.hex().encode() + b'\r\n')
         parser.screen_mut().set_scrollback(100);
         assert_eq!(parser.screen().scrollback(), 0);
         assert!(parser.screen().contents().contains("line 29"));
+    }
+    #[test]
+    fn double_click_selects_a_word_and_dragging_extends_by_words() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut terminal =
+            Terminal::spawn(&["cat".into()], temp.path().join("words.sock")).unwrap();
+        terminal.parser = vt100::Parser::new_with_callbacks(4, 60, 100, Replies::default());
+        terminal.parser.process(b"cargo test ~/src/main.rs (ok) a");
+        let [w, h] = terminal.cell_size();
+        let [px, py] = terminal.padding;
+        let at = |col: u16| {
+            [
+                f64::from(px) + (f64::from(col) + 0.5) * f64::from(w),
+                f64::from(py) + 0.5 * f64::from(h),
+            ]
+        };
+        let (test, path, ok, cargo) = (at(7), at(14), at(27), at(2));
+        let click = |t: &mut Terminal, point| {
+            t.pointer("down", 0, point, 0).unwrap();
+            t.pointer("up", 0, point, 0).unwrap();
+        };
+        click(&mut terminal, path);
+        assert_eq!(terminal.take_clipboard(), None);
+        click(&mut terminal, path);
+        assert_eq!(terminal.take_clipboard().as_deref(), Some("~/src/main.rs"));
+        click(&mut terminal, ok);
+        terminal.pointer("down", 0, ok, 0).unwrap();
+        terminal.pointer("up", 0, ok, 0).unwrap();
+        assert_eq!(terminal.take_clipboard().as_deref(), Some("ok"));
+        click(&mut terminal, test);
+        terminal.pointer("down", 0, test, 0).unwrap();
+        terminal.pointer("move", 0, path, 0).unwrap();
+        terminal.pointer("up", 0, path, 0).unwrap();
+        assert_eq!(
+            terminal.take_clipboard().as_deref(),
+            Some("test ~/src/main.rs")
+        );
+        click(&mut terminal, test);
+        terminal.pointer("down", 0, test, 0).unwrap();
+        terminal.pointer("up", 0, cargo, 0).unwrap();
+        assert_eq!(terminal.take_clipboard().as_deref(), Some("cargo test"));
+        click(&mut terminal, at(30));
+        click(&mut terminal, at(30));
+        assert_eq!(terminal.take_clipboard().as_deref(), Some("a"));
+        click(&mut terminal, at(40));
+        click(&mut terminal, at(40));
+        assert_eq!(terminal.take_clipboard(), None);
     }
     #[test]
     fn keyboard_history_pages_preserve_live_output() {

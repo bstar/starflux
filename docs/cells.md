@@ -81,7 +81,8 @@ and **Recover to shell…**, which requires typing `RECOVER` before stopping a s
 program. Recovery affects only that pane. Transferred terminals retain their original
 shell when it is still alive; ordinary terminals reopen in a fresh shell.
 Drag inside a terminal to select text; releasing copies through the parent's clipboard
-protocol. Shift selects text in applications that enable terminal mouse reporting.
+protocol. Double-click selects and copies a word (paths and URLs count as one), and
+dragging after a double-click extends the selection a whole word at a time. Shift selects text in applications that enable terminal mouse reporting.
 The terminal's clipboard permissions still apply. Wheel scrolling over a terminal
 uses persistent backend history, including output from before attachment or refresh.
 Wheel scrolling over the sidebar scrolls the project list.

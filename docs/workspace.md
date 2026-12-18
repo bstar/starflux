@@ -58,7 +58,8 @@ you in the [attention inbox](attention.md).
   selected agent or terminal pane, including splits. Open dialogs keep keyboard focus.
 - **Ctrl+Esc** releases terminal input to the workspace controls. **F6** toggles focus.
 - Drag with the left mouse button to select text in an agent or terminal. Releasing
-  copies it to your local clipboard, including over SSH.
+  copies it to your local clipboard, including over SSH. Double-click selects a word, and a
+  drag that follows extends the selection by whole words.
 - Dragged files are copied to the destination host before a usable reference is
   pasted into the agent.
 - Files work the same way when you paste them. Drop a file on the window, or copy it
