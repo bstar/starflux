@@ -189,6 +189,7 @@ impl Workspace {
         let Some((action, button, point, modifiers, cells)) = pointer else {
             return false;
         };
+        self.set_link_hint(modifiers & 2 != 0);
         if self.link_pointer_capture && action == "up" {
             self.link_pointer_capture = false;
             return true;
@@ -262,6 +263,18 @@ impl Workspace {
             self.show_terminal_link(target, anchor);
         }
         true
+    }
+    /// Underline the links in this project's terminals while Ctrl is held.
+    pub(super) fn set_link_hint(&mut self, on: bool) {
+        if self.link_hint == on {
+            return;
+        }
+        self.link_hint = on;
+        for ((project, _), terminal) in &mut self.terminals {
+            if *project == self.config.workspace {
+                terminal.show_links(on);
+            }
+        }
     }
     pub(super) fn terminal_link_regions(&self, scene: &mut Scene) {
         if self.popup.is_some()

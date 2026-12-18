@@ -281,7 +281,7 @@ the controller. Approval and matching are checked again when a handler is chosen
 queued jobs cannot bypass subsequent disablement or a package change.
 
 For URL text visible in a native terminal, **Ctrl+click** opens the handler
-chooser. **Right-click** offers handler review, copy URL and terminal options. For HTTP
+chooser; while Ctrl is held, the links in view are underlined. **Right-click** offers handler review, copy URL and terminal options. For HTTP
 and HTTPS links, supported presenters also offer **Open in browser**.
 **Ctrl+B, L** opens a keyboard picker for URLs in the focused terminal; it is
 also available in the Plugins menu. Normal left-click/drag retains terminal

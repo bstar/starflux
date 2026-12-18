@@ -251,6 +251,8 @@ pub struct Workspace {
     terminal_link: Option<terminal_link_ui::Target>,
     terminal_link_choices: Vec<terminal_link_ui::Target>,
     link_pointer_capture: bool,
+    /// Ctrl is held: terminal links are underlined to show what Ctrl+click opens.
+    link_hint: bool,
     machine_profile: Option<crate::machines::Machine>,
     machine_checks: BTreeMap<String, Value>,
     machine_agents_token: Option<Instant>,
@@ -518,6 +520,7 @@ impl Workspace {
             terminal_link: None,
             terminal_link_choices: Vec::new(),
             link_pointer_capture: false,
+            link_hint: false,
             machine_profile: None,
             machine_checks: BTreeMap::new(),
             machine_agents_token: None,

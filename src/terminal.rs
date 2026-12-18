@@ -254,6 +254,8 @@ pub struct Terminal {
     font_size: u16,
     metrics: Option<FontMetrics>,
     selection: Option<((u16, u16), (u16, u16))>,
+    /// Underline visible links, while Ctrl is held.
+    show_links: bool,
     /// The last left press, to tell a double-click from two clicks.
     last_press: Option<(std::time::Instant, (u16, u16))>,
     /// The word a double-click selected; dragging after it extends the
@@ -379,6 +381,7 @@ impl Terminal {
             font_size: crate::project_state::default_terminal_font_size(),
             metrics: None,
             selection: None,
+            show_links: false,
             last_press: None,
             word_anchor: None,
             review: None,
@@ -446,6 +449,7 @@ impl Terminal {
             font_size: crate::project_state::default_terminal_font_size(),
             metrics: None,
             selection: None,
+            show_links: false,
             last_press: None,
             word_anchor: None,
             review: None,
@@ -849,6 +853,7 @@ impl Terminal {
             })
         };
         let screen = self.display_screen();
+        let links = self.link_cells();
         let mut rows = Vec::with_capacity(usize::from(rect.height));
         for row in 0..rect.height {
             let mut runs: Vec<Run> = vec![];
@@ -866,7 +871,8 @@ impl Terminal {
                 let attributes = u8::from(cell.bold())
                     | (u8::from(cell.dim()) << 1)
                     | (u8::from(cell.italic()) << 2)
-                    | (u8::from(cell.underline()) << 3)
+                    | (u8::from(cell.underline() || links.iter().any(|r| r.contains(col, row)))
+                        << 3)
                     | (u8::from(cell.inverse() && !selected) << 4);
                 let style = (cell.fgcolor(), cell.bgcolor(), attributes, selected);
                 let text = crate::graphics_paint::cell_text(cell, columns);
@@ -962,6 +968,22 @@ impl Terminal {
     }
     pub fn links(&self) -> &[crate::terminal_links::Link] {
         &self.links
+    }
+    pub fn show_links(&mut self, on: bool) {
+        if self.show_links != on {
+            self.show_links = on;
+            self.native_dirty = true;
+        }
+    }
+    /// The cells to underline as links: none unless Ctrl is held.
+    fn link_cells(&self) -> Vec<starcore::terminal_graphics::protocol::Rect> {
+        if !self.show_links {
+            return vec![];
+        }
+        crate::terminal_links::scan(self.display_screen())
+            .into_iter()
+            .flat_map(|link| link.regions)
+            .collect()
     }
     pub fn visible_links(&self) -> Vec<crate::terminal_links::Link> {
         crate::terminal_links::scan(self.display_screen())
@@ -1443,6 +1465,8 @@ impl Terminal {
     ) {
         use starcore::ratatui::style::{Color, Modifier, Style};
         let screen = self.display_screen();
+        let links = self.link_cells();
+        let linked = |row: u16, col: u16| links.iter().any(|r| r.contains(col, row));
         let (rows, cols) = screen.size();
         for row in 0..rows.min(rect.height) {
             for col in 0..cols.min(rect.width) {
@@ -1468,7 +1492,7 @@ impl Terminal {
                     (cell.bold(), Modifier::BOLD),
                     (cell.dim(), Modifier::DIM),
                     (cell.italic(), Modifier::ITALIC),
-                    (cell.underline(), Modifier::UNDERLINED),
+                    (cell.underline() || linked(row, col), Modifier::UNDERLINED),
                     (cell.inverse() && !selected, Modifier::REVERSED),
                 ] {
                     if enabled {
@@ -1500,6 +1524,8 @@ impl Terminal {
         surfaces: &mut Vec<Surface>,
     ) {
         let screen = self.display_screen();
+        let links = self.link_cells();
+        let linked = |row: u16, col: u16| links.iter().any(|r| r.contains(col, row));
         let (rows, cols) = screen.size();
         let mut surface = self.surface(rect.width, rect.height, &theme.term_bg);
         for row in 0..rows {
@@ -1513,7 +1539,7 @@ impl Terminal {
                     cell.bgcolor(),
                     cell.bold(),
                     cell.inverse(),
-                    cell.underline(),
+                    cell.underline() || linked(row, col),
                     self.selected(row, col),
                 );
                 while col < cols {
@@ -1523,7 +1549,7 @@ impl Terminal {
                         c.bgcolor(),
                         c.bold(),
                         c.inverse(),
-                        c.underline(),
+                        c.underline() || linked(row, col),
                         self.selected(row, col),
                     ) != style
                     {
@@ -2076,6 +2102,50 @@ os.write(1, report.hex().encode() + b'\r\n')
         parser.screen_mut().set_scrollback(100);
         assert_eq!(parser.screen().scrollback(), 0);
         assert!(parser.screen().contents().contains("line 29"));
+    }
+    #[test]
+    fn links_are_underlined_only_while_ctrl_is_held() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut terminal =
+            Terminal::spawn(&["cat".into()], temp.path().join("links.sock")).unwrap();
+        let rect = starcore::terminal_graphics::protocol::Rect {
+            x: 0,
+            y: 0,
+            width: 40,
+            height: 2,
+        };
+        terminal.resize_native(rect, [12, 12], [8, 19]).unwrap();
+        terminal.parser.process(b"see https://example.com/docs now");
+        let theme = crate::appearance::Appearance::load("kanagawa").unwrap();
+        let underlined = |terminal: &mut Terminal| {
+            let frame = terminal
+                .native_frame("links".into(), 1, rect, &theme, false)
+                .unwrap();
+            let mut col = 0;
+            let mut cols = vec![];
+            for run in &frame.rows[0].runs {
+                if run.attributes & 8 != 0 {
+                    cols.push((col, run.text.clone()));
+                }
+                col += run.columns;
+            }
+            cols
+        };
+        assert!(underlined(&mut terminal).is_empty());
+        terminal.show_links(true);
+        assert_eq!(
+            underlined(&mut terminal),
+            vec![(4, "https://example.com/docs".into())]
+        );
+        let mut backdrop = starcore::ratatui::buffer::Buffer::empty(
+            starcore::ratatui::layout::Rect::new(0, 0, 40, 2),
+        );
+        terminal.paint_cells(&mut backdrop, rect, &theme);
+        let underline = starcore::ratatui::style::Modifier::UNDERLINED;
+        assert!(backdrop[(4, 0)].modifier.contains(underline));
+        assert!(!backdrop[(0, 0)].modifier.contains(underline));
+        terminal.show_links(false);
+        assert!(underlined(&mut terminal).is_empty());
     }
     #[test]
     fn double_click_selects_a_word_and_dragging_extends_by_words() {

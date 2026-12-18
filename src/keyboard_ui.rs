@@ -190,6 +190,11 @@ impl Workspace {
             },
             _ => return false,
         };
+        if matches!(code.as_str(), "control_left" | "control_right") {
+            self.set_link_hint(!release);
+        } else if modifiers & 2 == 0 {
+            self.set_link_hint(false);
+        }
         let blocked = self.modal.is_some() || self.context_menu.is_some() || self.git_open;
         match self
             .keyboard
