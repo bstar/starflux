@@ -3575,6 +3575,7 @@ impl Workspace {
             return Ok(());
         }
         use starcore::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let (code, modifiers) = word_edit(&code, modifiers);
         let key = match code.as_str() {
             "backspace" => KeyCode::Backspace,
             "delete" => KeyCode::Delete,
@@ -7471,9 +7472,53 @@ pub fn uri_paths(text: &str) -> Result<Vec<PathBuf>> {
     ensure!(!paths.is_empty(), "No files in drop");
     Ok(paths)
 }
+/// Word editing keys a text field knows by their readline names:
+/// Ctrl+Left/Right move by word (Alt+B/F) and Ctrl or Alt+Backspace deletes
+/// the word before the cursor (Ctrl+W).
+fn word_edit(code: &str, modifiers: u8) -> (String, u8) {
+    let word = modifiers & 6 != 0;
+    match code {
+        "left" if modifiers & 2 != 0 => ("char:b".into(), 4),
+        "right" if modifiers & 2 != 0 => ("char:f".into(), 4),
+        "backspace" if word => ("char:w".into(), 2),
+        _ => (code.into(), modifiers),
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn fields_move_and_delete_by_word_with_ctrl_arrows_and_backspace() {
+        use starcore::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let press = |field: &mut TextInput, code: &str, modifiers: u8| {
+            let (code, modifiers) = word_edit(code, modifiers);
+            let key = match code.as_str() {
+                "backspace" => KeyCode::Backspace,
+                "left" => KeyCode::Left,
+                c => KeyCode::Char(c.strip_prefix("char:").unwrap().chars().next().unwrap()),
+            };
+            let mods = KeyModifiers::from_bits_truncate(
+                if modifiers & 2 != 0 { 2 } else { 0 } | if modifiers & 4 != 0 { 4 } else { 0 },
+            );
+            field.handle(KeyEvent::new(key, mods));
+        };
+        let mut field = TextInput::single().with_text("one two three");
+        press(&mut field, "left", 2);
+        assert_eq!(field.cursor(), 8);
+        press(&mut field, "left", 2);
+        assert_eq!(field.cursor(), 4);
+        press(&mut field, "right", 2);
+        assert!(field.cursor() > 4);
+        field.set_cursor(field.text().len());
+        press(&mut field, "backspace", 2);
+        assert_eq!(field.text(), "one two ");
+        press(&mut field, "backspace", 4);
+        assert_eq!(field.text(), "one ");
+        press(&mut field, "backspace", 0);
+        assert_eq!(field.text(), "one");
+        press(&mut field, "left", 0);
+        assert_eq!(field.cursor(), 2);
+    }
     #[test]
     fn local_uri_names_and_authorities() {
         assert_eq!(

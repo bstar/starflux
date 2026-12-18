@@ -95,4 +95,4 @@ Reload with the current prefix followed by Shift+R. Invalid configuration report
 the popup-only shortcut. Reload while the popup is closed. Disabling it leaves
 the header × and guarded popup API close available.
 
-Short dialogs keep the focused field and cursor visible. Tab/Shift+Tab and PageUp/PageDown move between fields; Ctrl+Enter accepts and Escape cancels. Compact navigation and viewport limits are described in [small windows](compact.md).
+Short dialogs keep the focused field and cursor visible. Tab/Shift+Tab and PageUp/PageDown move between fields; Ctrl+Enter accepts and Escape cancels. Text fields edit like a shell prompt: Ctrl+A/Ctrl+E go to the start or end, Ctrl+Left/Right or Alt+B/Alt+F move by word, Ctrl+W, Ctrl+Backspace or Alt+Backspace delete the word before the cursor, Alt+D the word after it, and Ctrl+U/Ctrl+K delete to the start or end. Compact navigation and viewport limits are described in [small windows](compact.md).
