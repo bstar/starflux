@@ -48,6 +48,13 @@ works without the source repository or a network connection. Existing running
 jobs keep their original files. Old queued activations are rejected; commands
 are never silently resubmitted against a new version.
 
+An update that finds the same files as the installed version changes nothing:
+the plugin stays enabled and no version is added. From a shell,
+`starflux plugin list` shows each plugin's state and source, and
+`starflux plugin update ID…` (or `--all`, or `--reference REF` for named
+plugins) fetches new versions the same way; changed plugins are left disabled
+for review in the Plugins menu.
+
 Uninstall requires the native confirmation and refuses while *any* version of
 that plugin has queued/running jobs. Finish or cancel those jobs first. It removes
 only that managed plugin's version directory. The original Git repository,

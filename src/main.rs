@@ -59,6 +59,7 @@ mod osc8_tests;
 mod pane_transfer;
 mod panes;
 mod pasted_files;
+mod plugin_cli;
 mod plugin_links;
 mod plugin_packages;
 mod plugin_panes;
@@ -357,6 +358,9 @@ fn run() -> Result<()> {
         use std::io::Write;
         std::io::stdout().flush()?;
         std::process::exit(outcome.code());
+    }
+    if raw.get(1).is_some_and(|arg| arg == "plugin") {
+        return plugin_cli::run(&raw[2..]);
     }
     if raw.get(1).is_some_and(|arg| arg == "--migrate-terminals") {
         // Move idle terminals off the retired tmux backend; see docs/native-sources.md.
