@@ -102,6 +102,7 @@ assert not current()['enabled'],'modified managed assets stayed enabled'
 api('plugins.configure',dict(plugin='managed-fixture',enabled=True,expected_digest=p['digest'],expected_revision=listed()['revision']),write=True,ok=False)
 api('plugins.service');done(queued['id'],'rejected');assert calls.read_text()==previous_calls,'modified package code ran'
 update('clean');enable();assert done(run()['id'])['output']['stdout'].strip()=='MANAGED_V2'
+settled=current();assert update('clean').get('unchanged') and current()['path']==settled['path'] and current()['enabled'],'an update with no changes asked for review again'
 # Invalid/stale requests cannot replace the registry or contact arbitrary Git transports.
 revision=listed()['revision']
 api('plugins.install',dict(repository='ext::touch NEVER',reference='HEAD',subdirectory='',expected_revision=revision),write=True,ok=False)

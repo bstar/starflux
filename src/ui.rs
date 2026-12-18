@@ -3122,8 +3122,16 @@ impl Workspace {
                     let plugin = plugin.clone();
                     let reference = values[0].clone();
                     let revision = revision.clone();
+                    let tx = self.tx.clone();
                     self.plugin_request(format!("plugin:{plugin}"), move || {
-                        crate::plugin_packages::update(&plugin, Some(&reference), &revision)
+                        let result =
+                            crate::plugin_packages::update(&plugin, Some(&reference), &revision)?;
+                        if result["unchanged"] == true {
+                            let _ = tx.send(Event::Status(format!(
+                                "{plugin} is already up to date; it stays as it was"
+                            )));
+                        }
+                        Ok(result)
                     });
                     self.plugin_loading("Fetching version / existing jobs keep their files…");
                 }

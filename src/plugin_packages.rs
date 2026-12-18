@@ -515,6 +515,14 @@ pub fn update(plugin: &str, version: Option<&str>, expected: &str) -> Result<Val
         reference(version.unwrap_or(&previous.reference))?,
         subdirectory(&previous.subdirectory)?,
     )?;
+    // The same files under the same reference, installed intact: nothing to
+    // review again, so the plugin stays enabled and no release is added.
+    if source.reference == previous.reference
+        && source.tree_digest == previous.tree_digest
+        && verify(entry, plugin).is_ok()
+    {
+        return Ok(json!({"plugin":plugin,"unchanged":true,"commit":source.commit}));
+    }
     publish(store, stage, manifest, source, expected, Some(plugin))
 }
 pub fn versions(plugin: &str) -> Result<Value> {
