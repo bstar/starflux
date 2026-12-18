@@ -191,6 +191,9 @@ pub enum Action {
         source: Reference,
         size: Size,
     },
+    ClearHistory {
+        source: Reference,
+    },
     Cells {
         source: Reference,
         size: Size,
@@ -998,7 +1001,7 @@ impl Broker {
         }
         match action {
             Action::Hello => Ok(
-                json!({"version":1,"instance":self.instance,"boot":self.boot,"broker_pid":std::process::id(),"broker_start_ticks":start_ticks(std::process::id())?,"capabilities":["retained-pty-v1","cells-stream-v1","launch-digest-v1","screen-history-v1","guarded-input-v1","native-paste-v1","view-grid-v1","image-planes-v1","retirement-eof-v1","retirement-tree-v1","osc8-spans-v1","terminal-metadata-v1","launch-fence-v1","retirement-record-v1","supervised-startup-v1"],"sources":self.sources.len(),"opening":self.opening.len(),"renders":self.renders.len(),"watches":self.watches.len(),"presentation_usage":self.resources.presentation.used(),"transport_usage":self.transport.used(),"io_usage":[self.io_limits.input.used(),self.io_limits.replies.used()]}),
+                json!({"version":1,"instance":self.instance,"boot":self.boot,"broker_pid":std::process::id(),"broker_start_ticks":start_ticks(std::process::id())?,"capabilities":["retained-pty-v1","cells-stream-v1","launch-digest-v1","screen-history-v1","guarded-input-v1","native-paste-v1","view-grid-v1","image-planes-v1","retirement-eof-v1","retirement-tree-v1","osc8-spans-v1","terminal-metadata-v1","launch-fence-v1","retirement-record-v1","supervised-startup-v1","clear-history-v1"],"sources":self.sources.len(),"opening":self.opening.len(),"renders":self.renders.len(),"watches":self.watches.len(),"presentation_usage":self.resources.presentation.used(),"transport_usage":self.transport.used(),"io_usage":[self.io_limits.input.used(),self.io_limits.replies.used()]}),
             ),
             Action::List => Ok(json!(
                 self.sources.values().map(Source::info).collect::<Vec<_>>()
@@ -1162,6 +1165,16 @@ impl Broker {
                 source.master.resize(size.pty())?;
                 source.owner.apply_resize(geometry);
                 source.size = size;
+                source.revision = source.revision.saturating_add(1);
+                Ok(source.info())
+            }
+            Action::ClearHistory { source } => {
+                let source = self.source(&source)?;
+                ensure!(
+                    !source.exit && source.stopping_at.is_none(),
+                    "Source terminal has exited or is closing"
+                );
+                source.owner.clear_history();
                 source.revision = source.revision.saturating_add(1);
                 Ok(source.info())
             }

@@ -1198,6 +1198,15 @@ impl Terminal {
         self.selection = None;
         self.native_dirty = true;
     }
+    /// Forget this view's scrollback and leave history review, then ask the
+    /// program in front to clear or redraw its screen (Ctrl+L).
+    pub fn clear_history(&mut self) -> Result<()> {
+        self.scroll_page(0);
+        self.parser.screen_mut().clear_scrollback();
+        self.selection = None;
+        self.native_dirty = true;
+        self.writer.send(key_bytes("char:l", 2, false))
+    }
     pub fn key_raw(&mut self, code: &str, modifiers: u8) -> Result<()> {
         self.selection = None;
         self.parser.screen_mut().set_scrollback(0);

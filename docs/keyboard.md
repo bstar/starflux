@@ -36,6 +36,7 @@ The default prefix is **Ctrl+B**. Release it, then press the command key. The st
 | Shift+W | Repository worktree picker |
 | w / t | App Space / terminals (App Space requires graphical capabilities) |
 | PageUp / PageDown | Scroll terminal history by a page |
+| k | Clear the pane: forget its scrollback, then send Ctrl+L so the program clears or redraws its screen |
 | End | Return to the live terminal |
 | / / Space | Search terminal history / enter copy mode |
 | = / - / 0 | Increase / decrease / reset terminal font |

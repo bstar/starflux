@@ -286,6 +286,26 @@ impl Workspace {
                     });
                 }
             }
+            "clear-pane" => {
+                ensure!(
+                    self.state.space != Space::Apps,
+                    "Switch to a terminal to clear it"
+                );
+                let pane = self.config.canonical_pane(self.state.selected());
+                let terminal = self
+                    .terminals
+                    .get_mut(&(self.config.workspace.clone(), pane))
+                    .context("Terminal is not open")?;
+                terminal.clear_history()?;
+                let config = self.config.clone();
+                let tx = self.tx.clone();
+                std::thread::spawn(move || {
+                    let request = config.request(pane, "clear-history");
+                    if let Err(error) = crate::native_backend::call(&config, pane, &request) {
+                        let _ = tx.send(Event::Status(format!("Clear history: {error:#}")));
+                    }
+                });
+            }
             "new-tab" => self.action("terminal:new")?,
             "split-right" | "split-down" | "resize-less" | "resize-more" | "focus-left"
             | "focus-right" | "focus-up" | "focus-down" | "move-left" | "move-right"

@@ -782,6 +782,16 @@ fn dispatch(request: Value) -> Result<Value> {
                     size: serde_json::from_value(request["size"].clone())?,
                 }),
                 "stop" => connection.call(source_broker::Action::Close { source }),
+                "clear-history" => {
+                    let hello = connection.call(source_broker::Action::Hello)?;
+                    ensure!(
+                        hello["capabilities"]
+                            .as_array()
+                            .is_some_and(|caps| caps.iter().any(|cap| cap == "clear-history-v1")),
+                        "This terminal's owner predates clearing history; it can clear once the owner restarts"
+                    );
+                    connection.call(source_broker::Action::ClearHistory { source })
+                }
                 _ => anyhow::bail!("Native action is not implemented: {action}"),
             }
         }
@@ -1731,7 +1741,7 @@ pub fn call(
         };
     let mut native = json!({"op":"call","target":target,"action":action,"include_screen":request["include_screen"]});
     match action {
-        "inspect" => (),
+        "inspect" | "clear-history" => (),
         "history" | "capture" => {
             native["action"] = json!(if action == "history" {
                 "history"

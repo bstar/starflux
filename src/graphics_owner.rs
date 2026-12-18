@@ -511,6 +511,10 @@ impl Owner {
     pub fn screen(&self) -> &vt100::Screen {
         self.parser.screen()
     }
+    /// Forget the scrollback; the visible screen stays as it is.
+    pub fn clear_history(&mut self) {
+        self.parser.screen_mut().clear_scrollback();
+    }
     /// The program's own status report and a counter that changes with it.
     pub fn program_status(&self) -> (Option<&crate::program_status::Status>, u64) {
         let callbacks = self.parser.callbacks();
@@ -605,6 +609,22 @@ mod tests {
                 .complete(pool.receive(Duration::from_secs(5)).unwrap())
                 .unwrap()
         );
+    }
+    #[test]
+    fn clearing_history_keeps_the_visible_screen() {
+        let (mut owner, _, _) = setup();
+        let text: String = (0..60).map(|n| format!("line {n}\r\n")).collect();
+        parse(&mut owner, text.as_bytes());
+        let depth = |owner: &mut Owner| {
+            owner.parser.screen_mut().set_scrollback(usize::MAX);
+            let depth = owner.screen().scrollback();
+            owner.parser.screen_mut().set_scrollback(0);
+            depth
+        };
+        assert!(depth(&mut owner) > 0);
+        owner.clear_history();
+        assert_eq!(depth(&mut owner), 0);
+        assert!(owner.screen().contents().contains("line 59"));
     }
     const IMAGE: &[u8] = b"\x1b_Ga=T,f=24,s=1,v=1,i=71,c=2,r=2;ESIz\x1b\\";
     #[test]
