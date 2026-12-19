@@ -1,4 +1,5 @@
 //! Blueprint's semantic palette, matching the HTML treatment's byte-space mixes.
+mod playtronics;
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use starcore::theme::{Builtin, Theme, ThemeFile, Variant, color::Rgb};
@@ -7,6 +8,10 @@ use starcore::theme::{Builtin, Theme, ThemeFile, Variant, color::Rgb};
 /// application reads, so they live here rather than among STAR/CORE's shared
 /// themes.
 pub const FLUX_THEMES: &[Builtin] = &[
+    Builtin {
+        id: "playtronics",
+        toml: include_str!("../themes/playtronics.toml"),
+    },
     Builtin {
         id: "harbor",
         toml: include_str!("../themes/harbor.toml"),
@@ -146,15 +151,27 @@ impl Appearance {
     pub fn load(id: &str) -> Result<Self> {
         let id = retired(id);
         let file = if id == "system" {
-            starcore::theme::system::theme()
-                .map(|(file, _)| file)
-                .unwrap_or(ThemeFile::parse(
+            match starcore::theme::system::theme() {
+                Some((file, source))
+                    if file.meta.name.eq_ignore_ascii_case("playtronics")
+                        || matches!(source, starcore::theme::system::Source::Omarchy(ref path)
+                            if playtronics::is_current(path)) =>
+                {
+                    // Retain System so the next desktop theme change is followed.
+                    let mut theme = Self::load("playtronics")?;
+                    theme.id = id.into();
+                    theme.name = "System / Playtronics".into();
+                    return Ok(theme);
+                }
+                Some((file, _)) => file,
+                None => ThemeFile::parse(
                     starcore::theme::BUILTINS
                         .iter()
                         .find(|b| b.id == "kanagawa")
                         .unwrap()
                         .toml,
-                )?)
+                )?,
+            }
         } else if let Some(b) = builtins().find(|b| b.id == id) {
             ThemeFile::parse(b.toml)?
         } else {
@@ -300,6 +317,18 @@ impl Appearance {
                 .map(|c| c.to_hex())
                 .collect();
         }
+        if id == "playtronics" {
+            let base = b.context("Playtronics needs its graphite surface palette")?;
+            theme.raised = base.base02.to_hex();
+            theme.selection = theme.raised.clone();
+            theme.border = base.base03.to_hex();
+            theme.muted = base.base04.to_hex();
+            theme.grid = theme.bg.clone();
+            theme.accent = readable(playtronics::current(), &surfaces, 4.5).to_hex();
+            theme.term_cursor = theme.accent.clone();
+            theme.term_edge = theme.border.clone();
+            theme.term_selection = mix(bg, base.base0E, 0.28).to_hex();
+        }
         Ok(theme)
     }
     /// This theme drawn in the `shape` setting's chrome.
@@ -312,6 +341,9 @@ impl Appearance {
         self
     }
     pub fn tab_color(&self) -> String {
+        if self.id == "playtronics" || self.name == "System / Playtronics" {
+            return self.ansi[5].clone();
+        }
         let bg = Rgb::parse_hex(&self.bg).unwrap();
         let level = if bg.contrast(Rgb::new(0, 0, 0)) > bg.contrast(Rgb::new(255, 255, 255)) {
             96
@@ -374,6 +406,30 @@ impl Appearance {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    #[ignore = "requires an active Playtronics system theme"]
+    fn active_system_follows_playtronics() {
+        let system = Appearance::load("system").unwrap();
+        assert_eq!(system.id, "system");
+        assert_eq!(system.name, "System / Playtronics");
+        let explicit = Appearance::load("playtronics").unwrap();
+        assert_eq!(system.ansi, explicit.ansi);
+        assert_eq!(system.accent, explicit.accent);
+        assert_eq!(system.bg, explicit.bg);
+    }
+    #[test]
+    fn playtronics_preserves_graphite_and_monitor_inks() {
+        let t = Appearance::load("playtronics").unwrap();
+        assert_eq!(t.bg, "#16181a");
+        assert_eq!(t.panel, "#1e2124");
+        assert_eq!(t.raised, "#272b2f");
+        assert_eq!(t.border, "#3a4046");
+        assert_eq!(t.grid, t.bg);
+        assert_eq!(t.tab_color(), "#b9a0ff");
+        assert_eq!(t.success, "#63d9b0");
+        assert_eq!(t.error, "#ff93ac");
+        assert_eq!(t.ansi[4], "#72bfff");
+    }
     #[test]
     fn paper_settings_open_harbor() {
         assert_eq!(Appearance::load("paper").unwrap().id, "harbor");

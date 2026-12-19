@@ -1,0 +1,31 @@
+[meta]
+name = "Playtronics"
+id = "playtronics"
+variant = "dark"
+[base16]
+base00 = "#16181a"
+base01 = "#1e2124"
+base02 = "#272b2f"
+base03 = "#3a4046"
+base04 = "#9aa3ab"
+base05 = "#e6e8ea"
+base06 = "#eceef0"
+base07 = "#ffffff"
+base08 = "#ff93ac"
+base09 = "#ffc399"
+base0A = "#ffc16c"
+base0B = "#63d9b0"
+base0C = "#83dcd5"
+base0D = "#84d6ff"
+base0E = "#b9a0ff"
+base0F = "#dca882"
+
+[flux]
+shape = "soft"
+[flux.terminal]
+bg = "#16181a"
+fg = "#e6e8ea"
+ansi = [
+ "#16181a", "#ff93ac", "#63d9b0", "#ffc16c", "#72bfff", "#b9a0ff", "#83dcd5", "#e6e8ea",
+ "#9aa3ab", "#ffadc0", "#a3ebcf", "#ffd698", "#84d6ff", "#d0bcff", "#a6eee8", "#ffffff",
+]

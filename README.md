@@ -70,3 +70,12 @@ Next, read [Using the workspace](docs/workspace.md) and
   the inbox, worktrees, agents, App Space, plugins and the Omarchy widget
 - [Reference](docs/README.md#reference): the automation API and release notes
 - [Development](docs/README.md#development): building, testing, architecture and history
+
+### Playtronics
+
+Select **System** to follow an active Omarchy Playtronics theme, or run
+`starflux --theme playtronics` to pin it. Native and cells controllers share
+the [Playtronics specification](https://github.com/bstar/starcore/blob/main/docs/playtronics/README.md).
+Workspace accents affect focus and the cursor. Terminal ANSI roles and the
+graphite background remain stable. Use `starflux --theme system` to resume
+desktop theme detection.
