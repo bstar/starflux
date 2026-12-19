@@ -14,8 +14,8 @@ const CARD_MARGIN: u16 = 18;
 const CARD_PADDING: u16 = 12;
 const SOFT_TEXT_STEP: u16 = 1;
 /// Sidebar names and their detail lines in soft themes, before the step.
-const SOFT_NAME: u16 = 12;
-const SOFT_DETAIL: u16 = 11;
+const SOFT_NAME: u16 = 11;
+const SOFT_DETAIL: u16 = 10;
 static SOFT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// Lay out later windows for a soft theme or a square one.
 pub fn set_soft(soft: bool) {
@@ -601,7 +601,7 @@ impl Pen {
             ),
             text,
             &t.bg,
-            12,
+            11,
             false,
         );
         self.hit(r, action)
@@ -1318,7 +1318,7 @@ fn square_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surfac
     // The session switcher opens below: a drawn triangle says so, just
     // after the label on soft themes, as a pop-up button sets it.
     let arrow_x = if t.soft {
-        16 + face_width("Sessions", 9, TextFace::weight(TextFace::MEDIUM)).ceil() as u16 + 8
+        16 + face_width("Sessions", 8, TextFace::weight(TextFace::MEDIUM)).ceil() as u16 + 8
     } else {
         w.saturating_sub(20)
     };
@@ -1334,11 +1334,11 @@ fn square_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surfac
         },
         &t.fg,
         if t.soft {
-            12
-        } else if w >= 188 {
             11
+        } else if w >= 188 {
+            10
         } else {
-            9
+            8
         },
         TextFace::weight(TextFace::SEMIBOLD).with_caps(),
     );
@@ -1347,21 +1347,21 @@ fn square_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surfac
         R::new(16, 26 + drop, w.saturating_sub(48), 16),
         "Sessions",
         &t.muted,
-        if t.soft { 9 } else { 10 },
+        if t.soft { 8 } else { 9 },
         TextFace::weight(TextFace::MEDIUM),
     );
     p.text(
         R::new(16, 63 + drop, w.saturating_sub(60), 22),
         "Projects",
         &t.fg,
-        if t.soft { 10 } else { 11 },
+        if t.soft { 9 } else { 10 },
         t.soft,
     );
     p.faced_text(
         R::new(content_right.saturating_sub(28), 63 + drop, 28, 22),
         m.project_total.to_string(),
         &t.muted,
-        if t.soft { 10 } else { 11 },
+        if t.soft { 9 } else { 10 },
         TextFace::tabular(),
     );
     let rows = crate::categories::sidebar_capacity(
@@ -1387,7 +1387,7 @@ fn square_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surfac
                     R::new(24, y, w.saturating_sub(32), 12),
                     "Drop at end of portfolio",
                     &t.accent,
-                    9,
+                    8,
                     false,
                 );
             }
@@ -1454,7 +1454,7 @@ fn square_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surfac
                     ink,
                 );
             }
-            p.text(title, name, ink, 12, false);
+            p.text(title, name, ink, 11, false);
             p.text(
                 R::new(18, y + padding + 21, content_right.saturating_sub(18), 12),
                 if drop_target {
@@ -1463,7 +1463,7 @@ fn square_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surfac
                     project.host
                 },
                 if drop_target { &t.accent } else { &t.muted },
-                9,
+                8,
                 false,
             );
             p.hit(
@@ -1553,7 +1553,7 @@ fn square_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surfac
                 R::new(r.x + 3, r.y.saturating_sub(2), 10, 19),
                 mark,
                 &t.warning,
-                16,
+                15,
                 true,
             );
         } else if p.soft && (working || background) {
@@ -1613,7 +1613,7 @@ fn square_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surfac
             // short names no longer spend most of a cycle outside the wave.
             // Soft themes set every name in Medium.
             let bold = selected || working || p.soft;
-            let size = if p.soft { SOFT_NAME } else { 12 };
+            let size = if p.soft { SOFT_NAME } else { 11 };
             for (i, c) in project.name.char_indices() {
                 // Sans labels advance by the font's own widths.
                 let (offset, advance) = if p.soft {
@@ -1623,7 +1623,7 @@ fn square_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surfac
                         width(c.encode_utf8(&mut [0; 4])) + 2,
                     )
                 } else {
-                    ((i as f64 * 7.2).round() as u16, 10)
+                    ((i as f64 * 6.6).round() as u16, 9)
                 };
                 if offset >= label.width {
                     break;
@@ -1669,7 +1669,7 @@ fn square_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surfac
                     label,
                     project.name,
                     &t.activity_color(base, strength),
-                    12,
+                    11,
                     selected || working,
                 );
             }
@@ -1688,7 +1688,7 @@ fn square_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surfac
                 Tone::Accent => &t.accent,
                 Tone::Muted => &t.muted,
             },
-            if p.soft { SOFT_DETAIL } else { 9 },
+            if p.soft { SOFT_DETAIL } else { 8 },
             TextFace::weight(TextFace::MEDIUM).with_tabular(),
         );
         // The entire row is the selection target, including its padding and
@@ -1712,7 +1712,7 @@ fn square_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surfac
                 ),
                 "Drop at end",
                 &t.accent,
-                10,
+                9,
                 false,
             );
         }
@@ -1791,7 +1791,7 @@ fn square_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surfac
                     .count()
             ),
             &t.muted,
-            9,
+            8,
             false,
         );
     }
