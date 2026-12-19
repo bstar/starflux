@@ -2298,7 +2298,10 @@ fn body_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surface)
         }
     }
     p.fill(l.footer, bar);
-    p.fill(R::new(0, l.footer.y, l.width, 1), &t.border);
+    // Soft themes leave the status bar unruled; classic keeps its top line.
+    if !t.soft {
+        p.fill(R::new(0, l.footer.y, l.width, 1), &t.border);
+    }
     p.text(
         R::new(
             14,
