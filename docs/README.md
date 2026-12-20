@@ -16,6 +16,7 @@ The basics:
 Organizing work:
 
 - [Portfolios](categories.md): grouping projects, progress summaries and portfolio agents
+- [Project management](project-management.md) lets one project coordinate others and track reviews
 - [Attention inbox and notifications](attention.md): everything waiting on you, in one place
 - [Git worktrees](worktrees.md): creating, opening and removing worktrees
 - [Saved machines](machines.md): SSH connection profiles
