@@ -86,6 +86,11 @@ impl Workspace {
             self.category_catalog = c;
         }
         self.category_projects = crate::project_state::catalog(&self.config);
+        self.management = crate::management::Board::load(&self.config, &self.category_projects)
+            .unwrap_or_else(|error| {
+                self.note(format!("Project management: {error:#}"));
+                Default::default()
+            });
     }
     pub(super) fn category_rows(&self) -> Vec<CategoryRow> {
         let mut rows = Vec::new();

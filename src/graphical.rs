@@ -335,6 +335,7 @@ mod tests {
             space,
             projects: (0..24)
                 .map(|i| shelf::ProjectTab {
+                    management: None,
                     failed: 0,
                     id: "sample",
                     name: "Rendering project",

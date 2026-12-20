@@ -214,6 +214,7 @@ impl Layout {
 }
 #[derive(serde::Serialize)]
 pub struct ProjectTab<'a> {
+    pub management: Option<String>,
     pub failed: usize,
     pub id: &'a str,
     pub name: &'a str,
@@ -301,6 +302,10 @@ impl ContextMenu {
             self.title.as_str(),
             "Keyboard shortcuts"
                 | "Agent status"
+                | "Project management"
+                | "Add managed project"
+                | "Managed project"
+                | "End management?"
                 | "Attention inbox"
                 | "Attention item"
                 | "Machines"
@@ -833,6 +838,32 @@ pub enum Tone {
 }
 /// The second line of a project row: host plus what its agents are doing.
 pub fn project_detail(project: &ProjectTab<'_>) -> (String, Tone) {
+    if let Some(role) = &project.management {
+        let (state, tone) = if project.failed > 0 {
+            ("Error", Tone::Warning)
+        } else if project.questions > 0 {
+            ("Question", Tone::Warning)
+        } else if project.waiting > 0 {
+            ("Approval", Tone::Warning)
+        } else if project.working > 0 {
+            ("Working", Tone::Accent)
+        } else if project.background > 0 {
+            ("Background", Tone::Muted)
+        } else {
+            ("", Tone::Accent)
+        };
+        let host = if project.host == "local" {
+            String::new()
+        } else {
+            format!("{} · ", project.host)
+        };
+        let suffix = if state.is_empty() {
+            String::new()
+        } else {
+            format!(" · {state}")
+        };
+        return (format!("{host}{role}{suffix}"), tone);
+    }
     let working = project.working > 0;
     let text = if project.failed > 0 {
         format!(
@@ -3810,6 +3841,7 @@ mod tests {
             id: "p",
             name: "starflux",
             host: "vm",
+            management: None,
             working,
             waiting,
             running,
@@ -3863,6 +3895,21 @@ mod tests {
             assert_eq!(project_detail(&project), (text.to_owned(), tone));
             assert_eq!(project_mark(&project), mark);
         }
+    }
+    #[test]
+    fn management_preserves_host_and_attention() {
+        let mut project = tab(0, 0, 1, 1, 0);
+        project.management = Some("Managed by WM".into());
+        assert_eq!(
+            project_detail(&project),
+            ("vm · Managed by WM · Approval".into(), Tone::Warning)
+        );
+        project.host = "local";
+        project.waiting = 0;
+        assert_eq!(
+            project_detail(&project),
+            ("Managed by WM".into(), Tone::Accent)
+        );
     }
     #[test]
     fn tabs_and_frames_share_their_wording() {
@@ -4374,6 +4421,7 @@ mod tests {
                         id,
                         name: id,
                         host: "local",
+                        management: None,
                         working: 0,
                         waiting: 0,
                         running: 0,

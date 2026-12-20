@@ -52,6 +52,10 @@ pub(crate) fn valid(id: &str) -> Result<()> {
     );
     Ok(())
 }
+pub fn management_path(id: &str) -> Result<PathBuf> {
+    valid(id)?;
+    Ok(root()?.join(format!("{id}.management.json")))
+}
 pub fn order_path(config: &Config) -> Result<PathBuf> {
     let id = group(config);
     valid(&id)?;
@@ -457,6 +461,12 @@ pub fn delete_checked(
     }
     {
         let _lock = metadata_lock(id)?;
+        let management = management_path(id)?;
+        let _management_lock =
+            crate::project_sync::Transaction::acquire(management.with_extension("lock"))?;
+        if management.exists() {
+            fs::remove_file(management)?;
+        }
         let path = root()?.join(format!("{id}.json"));
         if path.exists() {
             fs::remove_file(path)?;

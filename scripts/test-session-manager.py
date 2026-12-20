@@ -913,6 +913,25 @@ GLib.MainLoop().run()
             project_dir=tmp/'data/starflux/projects';original=json.loads((project_dir/(name+'.json')).read_text());extra=dict(original,workspace='category-extra',label='Extra project')
             (project_dir/'category-extra.json').write_text(json.dumps(extra));(project_dir/'catalog-version').write_bytes(os.urandom(16))
             wait(lambda:'category-extra' in a.snapshot().get('project_order',[]),'extra fixture did not appear')
+            # Management spans projects in this session, independently of category and view.
+            def choose_management(title,action):
+                menu=wait(lambda:(m if (m:=a.snapshot().get('context_menu')) and m['title']==title else None),title+' menu missing')
+                index=next(i for i,item in enumerate(menu['items']) if item['action']==action)
+                a.action('menu:item:'+str(index))
+            def assignments(client):return client.snapshot()['management']['assignments']
+            a.action('manage:group:'+name)
+            choose_management('Project management','manage:pick:'+name)
+            choose_management('Add managed project','manage:edit:0:add:'+name+':category-extra')
+            wait(lambda:assignments(b).get('category-extra',{}).get('manager')==name,'manager did not sync')
+            choose_management('Project management','manage:member:'+name+':category-extra')
+            choose_management('Managed project','manage:edit:1:review:'+name+':category-extra')
+            wait(lambda:assignments(b)['category-extra']['review'],'review did not sync')
+            shown=json.loads(subprocess.check_output([str(app),'manage','show','category-extra'],env=env))
+            assert shown['manager']==name and shown['members'][0]['review'],shown
+            choose_management('Project management','manage:confirm:'+name)
+            choose_management('End management?','manage:edit:2:end:'+name)
+            wait(lambda:not assignments(a) and not assignments(b),'management did not end')
+            assert alive(original_pid),'management interrupted the source'
             # The spacer belongs to the preceding category, not the next header.
             for source in ['category-extra',name]:
                 rows=cat()['rows'];source_index=next(i for i,r in enumerate(rows) if r['id']==source);target_index=next(i for i,r in enumerate(rows) if r['id']=='category-end:'+gid)
