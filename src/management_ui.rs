@@ -34,6 +34,9 @@ impl Workspace {
         let (title, subtitle) = match parts.as_slice() {
             ["open", id] => {
                 let config = self.management_project(id)?.clone();
+                self.navigation
+                    .collapsed_categories
+                    .remove(&self.sidebar_group(id));
                 return self.reopen_project(config);
             }
             ["edit", version, op, manager, projects @ ..] => {

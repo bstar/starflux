@@ -33,6 +33,16 @@ impl Workspace {
     pub(super) fn category_drop(&mut self, source: &str, gap: usize) -> Result<()> {
         let rows = self.category_rows();
         let target = rows.get(gap);
+        // Dropping on a temporary team must never edit its underlying portfolios.
+        let team_row = |id: &str| {
+            id.starts_with("category:team-")
+                || id.starts_with("category-end:team-")
+                || self.management.team_owner(id).is_some()
+        };
+        if team_row(source) || target.is_some_and(|r| team_row(&r.id)) {
+            self.note("Use Manage projects to change this team".into());
+            return Ok(());
+        }
         if target.is_some_and(|r| r.id == source) {
             return Ok(());
         }
@@ -92,13 +102,41 @@ impl Workspace {
                 Default::default()
             });
     }
+    pub(super) fn sidebar_group(&self, project: &str) -> String {
+        self.management.team_owner(project).map_or_else(
+            || self.category_catalog.category(project).to_owned(),
+            |owner| format!("team-{owner}"),
+        )
+    }
+
+    fn sidebar_groups(&self) -> Vec<crate::categories::Group> {
+        let mut groups = Vec::new();
+        if !self.management.assignments.is_empty() {
+            for p in &self.category_projects {
+                if self.management.members(&p.workspace).next().is_some() {
+                    groups.push(crate::categories::Group {
+                        id: format!("team-{}", p.workspace),
+                        name: format!("{} team", crate::management::label(p)),
+                    });
+                }
+            }
+        }
+        groups.extend(self.category_catalog.all());
+        groups
+    }
+
     pub(super) fn category_rows(&self) -> Vec<CategoryRow> {
         let mut rows = Vec::new();
-        for group in self.category_catalog.all() {
+        for group in self.sidebar_groups() {
+            let owner = group.id.strip_prefix("team-");
+            let belongs = |id: &str| match self.management.team_owner(id) {
+                Some(manager) => owner == Some(manager),
+                None => self.category_catalog.category(id) == group.id,
+            };
             let projects = self
                 .category_projects
                 .iter()
-                .filter(|p| self.category_catalog.category(&p.workspace) == group.id)
+                .filter(|p| belongs(&p.workspace))
                 .collect::<Vec<_>>();
             let hidden = projects
                 .iter()
@@ -139,7 +177,7 @@ impl Workspace {
                     } else {
                         String::new()
                     },
-                    if self.category_catalog.category(&self.config.workspace) == group.id {
+                    if belongs(&self.config.workspace) {
                         " ●"
                     } else {
                         ""
@@ -151,8 +189,13 @@ impl Workspace {
                 project: None,
             });
             if !collapsed {
-                for p in &self.projects {
-                    if self.category_catalog.category(&p.workspace) == group.id {
+                let leader = owner.and_then(|id| self.projects.iter().find(|p| p.workspace == id));
+                for p in leader.into_iter().chain(
+                    self.projects
+                        .iter()
+                        .filter(|p| Some(p.workspace.as_str()) != owner),
+                ) {
+                    if belongs(&p.workspace) {
                         rows.push(CategoryRow {
                             id: p.workspace.clone(),
                             name: p.label.clone().unwrap_or(p.workspace.clone()),
@@ -260,7 +303,7 @@ impl Workspace {
             } else {
                 self.navigation
                     .collapsed_categories
-                    .extend(self.category_catalog.all().into_iter().map(|g| g.id));
+                    .extend(self.sidebar_groups().into_iter().map(|g| g.id));
             }
             self.navigation.dirty = true;
             self.navigation.save(&self.navigation_scope)?;
@@ -315,6 +358,10 @@ impl Workspace {
                 format!("categories:new-for:{project}"),
             ));
             self.category_menu("Move project to portfolio", items);
+            return Ok(true);
+        }
+        if let Some(owner) = command.strip_prefix("details:team-") {
+            self.management_action(&format!("group:{owner}"))?;
             return Ok(true);
         }
         if let Some(id) = command.strip_prefix("details:") {
@@ -372,7 +419,7 @@ impl Workspace {
             self.navigation.open_project(project);
             self.navigation
                 .collapsed_categories
-                .remove(self.category_catalog.category(project));
+                .remove(&self.sidebar_group(project));
             self.context_menu = None;
             self.reopen_project(config)?;
             return Ok(true);

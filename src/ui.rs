@@ -1855,7 +1855,7 @@ impl Workspace {
     fn switch_project(&mut self, id: &str) -> Result<()> {
         self.navigation
             .collapsed_categories
-            .remove(self.category_catalog.category(id));
+            .remove(&self.sidebar_group(id));
         self.navigation.dirty = true;
         if id == self.config.workspace {
             return Ok(());

@@ -919,10 +919,21 @@ GLib.MainLoop().run()
                 index=next(i for i,item in enumerate(menu['items']) if item['action']==action)
                 a.action('menu:item:'+str(index))
             def assignments(client):return client.snapshot()['management']['assignments']
+            def row_ids(client):return [r['id'] for r in cat(client)['rows']]
+            previous=row_ids(a)
+            team='team-'+name
             a.action('manage:group:'+name)
             choose_management('Project management','manage:pick:'+name)
             choose_management('Add managed project','manage:edit:0:add:'+name+':category-extra')
             wait(lambda:assignments(b).get('category-extra',{}).get('manager')==name,'manager did not sync')
+            grouped=row_ids(b)
+            assert grouped[:4]==['category:'+team,name,'category-extra','category-end:'+team],grouped
+            assert grouped.count(name)==grouped.count('category-extra')==1
+            b.action('categories:toggle:'+team)
+            wait(lambda:name not in row_ids(b) and 'category-extra' not in row_ids(b),'team did not collapse')
+            assert name in row_ids(a),'team collapse affected the other view'
+            b.action('categories:toggle:'+team)
+            wait(lambda:row_ids(b)==grouped,'team did not expand')
             choose_management('Project management','manage:member:'+name+':category-extra')
             choose_management('Managed project','manage:edit:1:review:'+name+':category-extra')
             wait(lambda:assignments(b)['category-extra']['review'],'review did not sync')
@@ -931,6 +942,7 @@ GLib.MainLoop().run()
             choose_management('Project management','manage:confirm:'+name)
             choose_management('End management?','manage:edit:2:end:'+name)
             wait(lambda:not assignments(a) and not assignments(b),'management did not end')
+            assert row_ids(a)==previous,'ending management changed portfolio order'
             assert alive(original_pid),'management interrupted the source'
             # The spacer belongs to the preceding category, not the next header.
             for source in ['category-extra',name]:

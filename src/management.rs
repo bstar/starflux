@@ -36,6 +36,15 @@ impl Board {
             .filter(move |(_, a)| a.manager == owner)
     }
 
+    /// A team is a sidebar projection. Portfolio assignments stay untouched.
+    pub fn team_owner<'a>(&'a self, project: &'a str) -> Option<&'a str> {
+        if let Some(a) = self.assignments.get(project) {
+            Some(&a.manager)
+        } else {
+            self.members(project).next().map(|_| project)
+        }
+    }
+
     pub fn summary(&self, id: &str, projects: &[Config]) -> Option<Summary> {
         if let Some(a) = self.assignments.get(id) {
             let manager = projects.iter().find(|p| p.workspace == a.manager)?;

@@ -201,10 +201,8 @@ impl Workspace {
                                 let id = rows[index]
                                     .id
                                     .strip_prefix("category:")
-                                    .unwrap_or_else(|| {
-                                        self.category_catalog.category(&rows[index].id)
-                                    })
-                                    .to_owned();
+                                    .map(str::to_owned)
+                                    .unwrap_or_else(|| self.sidebar_group(&rows[index].id));
                                 if code == "left" {
                                     self.navigation.collapsed_categories.insert(id.clone());
                                 } else {
