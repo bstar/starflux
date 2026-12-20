@@ -1811,7 +1811,10 @@ fn codex_screen(screen: &vt100::Screen) -> CodexScreen {
         };
     }
     let footer = screen.contents_between(rows.saturating_sub(4), 0, rows - 1, cols);
-    if footer.trim() == "end latest" {
+    // Paginated transcripts prefix this shortcut with a status message
+    // such as "Earlier messages available." or a loading notice.
+    let mut words = footer.split_whitespace().rev();
+    if words.next() == Some("latest") && words.next() == Some("end") {
         CodexScreen::Scrolled
     } else if footer.contains("↑/↓ to scroll")
         && footer.contains("pgup/pgdn")
@@ -2446,6 +2449,30 @@ os.write(1, report.hex().encode() + b'\r\n')
         t.update_codex_wheel().unwrap();
         t.update_codex_wheel().unwrap();
         assert_eq!(input.try_recv().unwrap(), b"\x14");
+        assert!(input.is_empty());
+    }
+    #[test]
+    fn reattached_paginated_codex_transcript_scrolls_in_both_directions() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut t = Terminal::spawn(&["cat".into()], temp.path().join("paginated.sock")).unwrap();
+        let (tx, input) = bounded(8);
+        t.writer.tx = tx;
+        // A resumed conversation may already be scrolled when the view
+        // attaches, without any preceding prompt or transcript toggle.
+        t.parser
+            .process(b"\x1b[?25l\x1b[21;1HEarlier messages available.  end latest");
+        for action in ["scroll_up", "scroll_up", "scroll_down"] {
+            t.pane_pointer(Some("codex"), action, 0, [0., 0.], 0)
+                .unwrap();
+        }
+        assert_eq!(input.try_recv().unwrap(), b"\x1b[<64;1;1M");
+        assert_eq!(input.try_recv().unwrap(), b"\x1b[<64;1;1M");
+        assert_eq!(input.try_recv().unwrap(), b"\x1b[<65;1;1M");
+        assert!(t.codex_wheel.is_none());
+        assert!(input.is_empty());
+        t.parser.process(b"\x1b[21;1H\x1b[Jsend latest");
+        t.pane_pointer(Some("codex"), "scroll_up", 0, [0., 0.], 0)
+            .unwrap();
         assert!(input.is_empty());
     }
     #[test]
