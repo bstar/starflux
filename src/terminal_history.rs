@@ -104,6 +104,7 @@ pub struct History {
     edit_ignore_case: bool,
     edit_cursor: usize,
     pending_pages: i32,
+    pending_wheel_rows: usize,
     matches: Vec<(Position, Position)>,
     matched: Option<usize>,
     wrapped: bool,
@@ -191,6 +192,7 @@ impl History {
             edit_ignore_case: false,
             edit_cursor: 0,
             pending_pages: 0,
+            pending_wheel_rows: 0,
             matches: Vec::new(),
             matched: None,
             wrapped: false,
@@ -309,6 +311,10 @@ impl History {
                 next.top() + usize::from(row.min(rows - 1)),
                 column.min(columns - 1),
             );
+        }
+        if self.pending_wheel_rows > 0 {
+            next.cursor.0 = next.cursor.0.saturating_sub(self.pending_wheel_rows);
+            next.reveal();
         }
         if self.pending_pages != 0 {
             let page = i64::from(next.screen.size().0.saturating_sub(1).max(1));
@@ -507,6 +513,13 @@ impl History {
     }
     pub fn pointer(&mut self, action: &str, button: u8, row: u16, col: u16) -> Option<String> {
         if self.loading {
+            // The first wheel tick starts the asynchronous history request.
+            // Apply it and any further motion when the snapshot arrives.
+            self.pending_wheel_rows = match action {
+                "scroll_up" => self.pending_wheel_rows.saturating_add(3),
+                "scroll_down" => self.pending_wheel_rows.saturating_sub(3),
+                _ => self.pending_wheel_rows,
+            };
             return None;
         }
         if action.starts_with("scroll_") {

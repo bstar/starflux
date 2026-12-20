@@ -48,7 +48,8 @@ with ProofDirectory(prefix='starflux-multiwindow-') as tmp:
     workspace='multi-'+secrets.token_hex(4)
     shell=tmp/'shell';shell.write_text("#!/bin/sh\nprintf 'SHARED_TERMINAL_READY\\r\\n'\nexec cat\n");shell.chmod(0o700)
     if args.scrollback:
-        shell.write_text("#!/bin/sh\ni=0\nwhile [ $i -lt 200 ]; do printf 'PLAN_HISTORY_%04d a long plan section before approval\\r\\n' \"$i\"; i=$((i+1)); done\nprintf 'SHARED_TERMINAL_READY -- PLAN_APPROVAL_PENDING\\r\\n'\nexec cat\n")
+        # Keep a fixed prompt below a top-anchored scrolling region, like Codex.
+        shell.write_text("#!/bin/sh\nprintf '\\033[1;15r'\ni=0\nwhile [ $i -lt 200 ]; do printf 'PLAN_HISTORY_%04d a long plan section before approval\\r\\n' \"$i\"; i=$((i+1)); done\nprintf '\\033[r\\033[16;1HSHARED_TERMINAL_READY -- PLAN_APPROVAL_PENDING\\r\\n'\nexec cat\n")
     config=dict(workspace=workspace,host=None,directory=str(tmp),agent=None,executable=str(app),project_host=True)
     (state/(workspace+'.json')).write_text(json.dumps(config))
     other=workspace+'-other'
@@ -398,7 +399,7 @@ App().run([sys.argv[0]])
                     return status if status and not status['loading'] else None
                 wait(review,'wheel must open retained history after attaching to an existing plan')
                 # All 200 plan rows predate this view; history must hold them.
-                assert review()['retained_rows']>200,review()
+                assert review()['retained_rows']>200 and review()['offset']==3,review()
                 # The cursor row is absolute; within the first screen means
                 # the review shows the plan's first line.
                 def at_beginning():return review()['cursor'][0]<reader.scene['viewport']['rows']
@@ -511,7 +512,7 @@ App().run([sys.argv[0]])
         a.action('project:new')
         wait(lambda:a.snapshot().get('modal_open'),'reopen project dialog')
         a.input(dict(kind='paste',text=workspace))
-        for code in ('tab','tab','enter'):a.input(dict(kind='key',code=code,modifiers=0))
+        a.input(dict(kind='key',code='enter',modifiers=2))
         wait(lambda:a.snapshot().get('active_project')==workspace and not a.snapshot().get('modal_open'),'reopen original project without restarting')
         assert a.snapshot()['project_state']['split'] and not b.snapshot()['project_state']['split']
         assert pid()==first_pid,'second window restarted the terminal'

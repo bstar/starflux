@@ -1132,6 +1132,11 @@ impl Terminal {
                     parser.process(line.as_bytes());
                 }
                 history.replace_snapshot(parser.screen(), source, None);
+                // With no older rows, an invisible review would swallow
+                // ordinary terminal input, including Ctrl+D at a shell.
+                if self.wheel_review && history.at_live_end() {
+                    self.scroll_page(0);
+                }
             }
             Err(error) => {
                 history.loading = false;
@@ -2083,6 +2088,31 @@ os.write(1, report.hex().encode() + b'\r\n')
         assert!(!p.screen().contents().contains("MENU"));
     }
     #[test]
+    fn inline_output_above_a_fixed_prompt_enters_scrollback() {
+        let mut parser = vt100::Parser::new(5, 20, 100);
+        // Codex writes at the bottom of a top-anchored scrolling region
+        // and resets the margins before repainting its prompt.
+        parser.process(b"first\r\nsecond\r\nthird\r\nprompt\r\nstatus");
+        parser.process(b"\x1b[1;3r\x1b[3;1H\r\nfourth\x1b[r");
+        assert_eq!(
+            parser.screen().contents(),
+            "second\nthird\nfourth\nprompt\nstatus"
+        );
+        parser.screen_mut().set_scrollback(100);
+        assert_eq!(parser.screen().scrollback(), 1);
+        assert_eq!(
+            parser.screen().contents(),
+            "first\nsecond\nthird\nfourth\nprompt"
+        );
+        parser.screen_mut().set_scrollback(0);
+        // A nested subregion and an alternate screen must not leak into history.
+        parser.process(b"\x1b[2;3r\x1b[3;1H\r\n\x1b[r");
+        parser.process(b"\x1b[?1049h\x1b[1;3r\x1b[3;1H\r\n\x1b[?1049l");
+        parser.screen_mut().set_scrollback(100);
+        assert_eq!(parser.screen().scrollback(), 1);
+        assert!(parser.screen().contents().starts_with("first\n"));
+    }
+    #[test]
     fn erase_scrollback_keeps_the_visible_screen() {
         let mut parser = vt100::Parser::new(4, 40, 100);
         for n in 0..20 {
@@ -2216,6 +2246,23 @@ os.write(1, report.hex().encode() + b'\r\n')
         terminal.scroll_page(0);
         assert_eq!(terminal.parser.screen().scrollback(), 0);
         assert!(terminal.parser.screen().contents().contains("history 19"));
+    }
+    #[test]
+    fn wheel_moves_on_first_tick_and_does_not_trap_an_empty_pane() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut terminal =
+            Terminal::spawn(&["cat".into()], temp.path().join("review.sock")).unwrap();
+        let token = terminal.review(false);
+        terminal.wheel_review = true;
+        terminal.pointer("scroll_up", 0, [0., 0.], 0).unwrap();
+        terminal.review_loaded(token, Ok((b"row\n".repeat(100), "native")));
+        assert_eq!(terminal.review_status().unwrap().offset, 3);
+        let token = terminal.review(false);
+        terminal.wheel_review = true;
+        terminal.pointer("scroll_up", 0, [0., 0.], 0).unwrap();
+        terminal.review_loaded(token, Ok((b"shell prompt".to_vec(), "native")));
+        assert!(terminal.review_status().is_none());
+        assert!(!terminal.review_key("char:d", 2));
     }
     #[test]
     fn history_capture_preserves_query_and_ignores_canceled_or_stale_requests() {
