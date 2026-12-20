@@ -1,0 +1,22 @@
+[package]
+name = "flux-native-preview"
+version = "0.1.0"
+edition = "2024"
+publish = false
+[workspace]
+[dependencies]
+starcore = { git = "https://github.com/bstar/starcore", rev = "15c5cd439a284cd2fbd0fc8ca539077ac2cc6848", default-features = false, features = ["terminal-graphics"] }
+anyhow = "1"
+winit = { version = "0.30", default-features = false, features = ["x11","wayland","wayland-dlopen","rwh_06"] }
+softbuffer = { version = "0.4", default-features = false, features = ["x11","x11-dlopen","wayland","wayland-dlopen"] }
+arboard = { version = "3", default-features = false, features = ["wayland-data-control"] }
+serde_json = "1"
+base64 = "0.22"
+unicode-width = "0.2"
+unicode-segmentation = "1"
+uuid = { version = "1", features = ["v4"] }
+tempfile = "3"
+[patch.crates-io]
+crossterm = { path = "../../vendor/crossterm" }
+[dependencies.vt100]
+path = "../../vendor/vt100"
