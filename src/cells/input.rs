@@ -422,7 +422,10 @@ impl Workspace {
                         self.terminals.get_mut(&(self.config.workspace.clone(), id))
                     {
                         for event in events {
-                            terminal.pointer(
+                            terminal.pane_pointer(
+                                self.health
+                                    .get(&(self.config.workspace.clone(), id))
+                                    .and_then(|h| h["agent"].as_str()),
                                 if event.action == "drag" {
                                     "move"
                                 } else {

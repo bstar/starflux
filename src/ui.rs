@@ -2756,7 +2756,10 @@ impl Workspace {
                 modifiers,
             } => {
                 if let Some(r) = rect {
-                    terminal.pointer(
+                    terminal.pane_pointer(
+                        self.health
+                            .get(&(self.config.workspace.clone(), pane))
+                            .and_then(|h| h["agent"].as_str()),
                         if action == "drag" { "move" } else { &action },
                         button,
                         [position[0] - f64::from(r.x), position[1] - f64::from(r.y)],

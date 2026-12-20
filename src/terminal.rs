@@ -1286,12 +1286,31 @@ impl Terminal {
         point: [f64; 2],
         modifiers: u8,
     ) -> Result<()> {
+        self.pane_pointer(None, action, button, point, modifiers)
+    }
+    pub fn pane_pointer(
+        &mut self,
+        agent: Option<&str>,
+        action: &str,
+        button: u8,
+        point: [f64; 2],
+        modifiers: u8,
+    ) -> Result<()> {
         if action != "move" || self.selection.is_some() {
             self.native_dirty = true;
         }
+        // Inline Codex accepts SGR wheel events in its transcript without
+        // enabling terminal mouse tracking. Leave its composer and other
+        // screens on normal scrollback, and keep Shift for local review.
+        let transcript_wheel = matches!(action, "scroll_up" | "scroll_down")
+            && modifiers == 0
+            && agent == Some("codex")
+            && self.review.is_none()
+            && codex_transcript(self.parser.screen());
         #[cfg(target_os = "linux")]
         if self.native.is_some()
             && self.review.is_none()
+            && !transcript_wheel
             && action == "scroll_up"
             && (self.parser.screen().mouse_protocol_mode() == vt100::MouseProtocolMode::None
                 || modifiers & 1 != 0)
@@ -1335,7 +1354,10 @@ impl Terminal {
             }
             return Ok(());
         }
-        if screen.mouse_protocol_mode() == vt100::MouseProtocolMode::None || modifiers & 1 != 0 {
+        if !transcript_wheel
+            && (screen.mouse_protocol_mode() == vt100::MouseProtocolMode::None
+                || modifiers & 1 != 0)
+        {
             if action.starts_with("scroll_") {
                 self.selection = None;
                 let offset = screen.scrollback();
@@ -1425,7 +1447,11 @@ impl Terminal {
             b += 16;
         }
         self.writer.send(mouse_report(
-            screen.mouse_protocol_encoding(),
+            if transcript_wheel {
+                vt100::MouseProtocolEncoding::Sgr
+            } else {
+                screen.mouse_protocol_encoding()
+            },
             b,
             x,
             y,
@@ -1660,6 +1686,23 @@ fn mouse_button_code(button: u8) -> u8 {
         2 => 1,
         _ => 0,
     }
+}
+
+fn codex_transcript(screen: &vt100::Screen) -> bool {
+    if !screen.hide_cursor()
+        || screen.scrollback() != 0
+        || screen.mouse_protocol_mode() != vt100::MouseProtocolMode::None
+    {
+        return false;
+    }
+    let (rows, cols) = screen.size();
+    let footer = screen.contents_between(rows.saturating_sub(4), 0, rows - 1, cols);
+    // After scrolling away from the bottom, Codex replaces all the
+    // shortcuts with a single hint in the same four-row footer.
+    footer.trim() == "end latest"
+        || (footer.contains("↑/↓ to scroll")
+            && footer.contains("pgup/pgdn")
+            && footer.contains("q close"))
 }
 
 fn mouse_report(
@@ -2246,6 +2289,37 @@ os.write(1, report.hex().encode() + b'\r\n')
         terminal.scroll_page(0);
         assert_eq!(terminal.parser.screen().scrollback(), 0);
         assert!(terminal.parser.screen().contents().contains("history 19"));
+    }
+    #[test]
+    fn only_codex_transcript_receives_unrequested_wheel_reports() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut terminal =
+            Terminal::spawn(&["cat".into()], temp.path().join("transcript.sock")).unwrap();
+        let (tx, input) = bounded(8);
+        terminal.writer.tx = tx;
+        let wheel = |t: &mut Terminal, agent, action: &str, modifiers| {
+            t.pane_pointer(agent, action, 0, [0., 0.], modifiers)
+                .unwrap();
+        };
+        let codex = Some("codex");
+        terminal.parser.process(
+            "\x1b[?25l\x1b[22;1H ↑/↓ to scroll · pgup/pgdn to page\r\n q close · f3 find · esc browse prompts".as_bytes(),
+        );
+        wheel(&mut terminal, None, "scroll_up", 0);
+        wheel(&mut terminal, codex, "scroll_up", 1);
+        assert!(input.is_empty());
+        wheel(&mut terminal, codex, "scroll_up", 0);
+        terminal.parser.process(b"\x1b[21;1H\x1b[Jend latest");
+        wheel(&mut terminal, codex, "scroll_down", 0);
+        assert_eq!(input.try_recv().unwrap(), b"\x1b[<64;1;1M");
+        assert_eq!(input.try_recv().unwrap(), b"\x1b[<65;1;1M");
+        terminal.parser.process(b"\x1b[?25h");
+        wheel(&mut terminal, codex, "scroll_up", 0);
+        terminal
+            .parser
+            .process(b"\x1b[?25l\x1b[2J\x1b[24;1H? for shortcuts");
+        wheel(&mut terminal, codex, "scroll_down", 0);
+        assert!(input.is_empty());
     }
     #[test]
     fn wheel_moves_on_first_tick_and_does_not_trap_an_empty_pane() {
