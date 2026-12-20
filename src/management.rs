@@ -18,6 +18,8 @@ pub struct Board {
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
 pub struct Summary {
+    #[serde(skip)]
+    pub is_manager: bool,
     pub role: String,
     pub status: String,
 }
@@ -49,6 +51,7 @@ impl Board {
         if let Some(a) = self.assignments.get(id) {
             let manager = projects.iter().find(|p| p.workspace == a.manager)?;
             return Some(Summary {
+                is_manager: false,
                 role: format!("Mgr {}", label(manager)),
                 status: if a.review { "Review" } else { "" }.into(),
             });
@@ -57,6 +60,7 @@ impl Board {
         (total > 0).then(|| {
             let ready = self.members(id).filter(|(_, a)| a.review).count();
             Summary {
+                is_manager: true,
                 role: format!("Managing {total}"),
                 status: format!("{ready} ready"),
             }
@@ -247,6 +251,7 @@ mod tests {
         assert_eq!(
             board.summary("wm", &projects).unwrap(),
             Summary {
+                is_manager: true,
                 role: "Managing 2".into(),
                 status: "1 ready".into(),
             }
@@ -254,6 +259,7 @@ mod tests {
         assert_eq!(
             board.summary("fold", &projects).unwrap(),
             Summary {
+                is_manager: false,
                 role: "Mgr STAR/WM".into(),
                 status: "Review".into(),
             }

@@ -1582,6 +1582,11 @@ fn square_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surfac
         let band = R::new(indent, y, content_right.saturating_sub(indent), row);
         // Soft rows are taller: centre the two lines in them.
         let top = y + (row - 34) / 2;
+        let manager = project.management.as_ref().is_some_and(|m| m.is_manager);
+        if manager && !selected && m.project_hover != Some(project.id) {
+            let raised = Appearance::blend(&sidebar.background, &t.fg, 0.055);
+            p.highlight(band, &raised);
+        }
         if m.project_hover == Some(project.id) {
             p.highlight(band, &sidebar.hover);
         }
@@ -1600,6 +1605,17 @@ fn square_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surfac
         } else if selected {
             p.highlight(band, &sidebar.selection);
             p.fill(R::new(r.x, r.y, 2, r.height), &t.accent);
+        }
+        // The manager sits on the team guide, clear of the activity column.
+        if manager {
+            let mid = y + row / 2;
+            for dy in 0..=10u16 {
+                let half = 5 - dy.abs_diff(5);
+                p.fill(
+                    R::new(GUIDE_X - half, mid - 5 + dy, 2 * half + 1, 1),
+                    &t.accent,
+                );
+            }
         }
         let working = project.working > 0;
         let background = !working && project.background > 0;
@@ -1687,6 +1703,11 @@ fn square_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surfac
         } else {
             &t.fg
         };
+        let face = if manager {
+            TextFace::weight(TextFace::SEMIBOLD)
+        } else {
+            name_face()
+        };
         // Soft names are shaped whole, with the font's own kerning and
         // fractional advances; only a working name, whose letters each take
         // the wave's colour, is set letter by letter.
@@ -1694,13 +1715,12 @@ fn square_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surfac
             // Fixed mono positions keep names still as the activity wave passes.
             // A broad crest travels back and forth across the actual name;
             // short names no longer spend most of a cycle outside the wave.
-            // Soft themes set every name in Medium.
-            let bold = selected || working || p.soft;
+            let bold = manager || selected || working || p.soft;
             let size = if p.soft { SOFT_NAME } else { 11 };
             for (i, c) in project.name.char_indices() {
                 // Sans labels advance by the font's own widths.
                 let (offset, advance) = if p.soft {
-                    let width = |s: &str| face_width(s, size, name_face()).ceil() as u16;
+                    let width = |s: &str| face_width(s, size, face).ceil() as u16;
                     (
                         width(&project.name[..i]),
                         width(c.encode_utf8(&mut [0; 4])) + 2,
@@ -1724,7 +1744,7 @@ fn square_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surfac
                     label.height,
                 );
                 if p.soft {
-                    p.faced_text(r, c.to_string(), &color, size, name_face());
+                    p.faced_text(r, c.to_string(), &color, size, face);
                 } else {
                     p.text(r, c.to_string(), &color, size, bold);
                 }
@@ -1745,7 +1765,7 @@ fn square_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surfac
                     project.name,
                     &t.activity_color(base, strength),
                     SOFT_NAME,
-                    name_face(),
+                    face,
                 );
             } else {
                 p.text(
@@ -1753,7 +1773,7 @@ fn square_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surfac
                     project.name,
                     &t.activity_color(base, strength),
                     11,
-                    selected || working,
+                    manager || selected || working,
                 );
             }
         }
@@ -3967,6 +3987,7 @@ mod tests {
     fn management_preserves_host_and_attention() {
         let mut project = tab(0, 0, 1, 1, 0);
         project.management = Some(crate::management::Summary {
+            is_manager: false,
             role: "Mgr STAR/WM".into(),
             status: "Review".into(),
         });

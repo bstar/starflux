@@ -271,6 +271,7 @@ impl Workspace {
             shown += 1;
             let open = row.id == self.config.workspace;
             let hot = self.control(r, format!("project:{}", row.id));
+            let manager = project.management.as_ref().is_some_and(|m| m.is_manager);
             let style = if open {
                 ground.bg(color(&palette.selection))
             } else if hot {
@@ -283,6 +284,9 @@ impl Workspace {
                 for line in 0..cells {
                     put(b, 0, y + line, 1, "▌", style.fg(color(&t.accent)));
                 }
+            }
+            if manager {
+                put(b, 1, y, 1, "◆", style.fg(color(&t.accent)));
             }
             let working = project.working > 0;
             let mark = crate::shelf::project_mark(project)
@@ -339,7 +343,7 @@ impl Workspace {
                     base.clone()
                 };
                 let mut s = style.fg(color(&tint));
-                if open {
+                if open || manager {
                     s = s.add_modifier(Modifier::BOLD);
                 }
                 put(b, x, y, w, &text, s);
