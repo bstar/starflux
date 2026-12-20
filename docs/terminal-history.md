@@ -6,7 +6,15 @@ Press **Ctrl+B**, release it, then **/** to search history or **Space** to enter
 
 Scroll up over a terminal to review its history. Hold **Shift** if the program handles mouse input. The first wheel tick counts even while history loads. If there are no older rows, the terminal stays live. Scroll back to the bottom and down once more, or press **Escape**, to return to live output.
 
-The native owner retains lines that scroll off the top above a fixed prompt, including Codex in inline mode. An owner already running during an upgrade keeps its current parser until it restarts. Lines it discarded cannot be reconstructed from terminal history. In Codex, **Ctrl+T** opens its own transcript, **Page Up** and **Page Down** scroll it, and **q** returns to the prompt.
+### Scrolling a Codex conversation
+
+Press **Ctrl+T** in Codex, then roll the mouse wheel over the transcript. Press **End** to jump to the latest message or **q** to return to the prompt. If STAR/FLUX is already in copy mode, press **Escape** first.
+
+STAR/FLUX forwards plain wheel events when it recognizes the Codex transcript's scroll controls or its `end latest` hint. **Shift** with the wheel still reviews terminal output. If the transcript controls change or the pane is too narrow to show them, **Page Up** and **Page Down** work inside the transcript.
+
+At the prompt, the wheel reviews terminal history. The native owner retains lines that scroll off the top above a fixed prompt, including Codex in inline mode. An owner already running during an upgrade keeps its current parser until it restarts. The Codex transcript can still show conversation messages whose terminal output was discarded.
+
+### Searching and copying
 
 If you page up and commit a search while history is still loading, the search starts from the requested page once the capture arrives.
 
