@@ -932,24 +932,8 @@ const GUIDE_X: u16 = 24;
 /// How far a soft portfolio's projects sit in from loose ones.
 const MEMBER_INDENT: u16 = 18;
 
-/// A seven-pixel triangle centred on (`x`, `mid`), pointing down when
-/// `open` and right when not: drawn in whole pixels, where a text glyph at
-/// label size shrinks to a speck.
-fn disclosure(p: &mut Pen, x: u16, mid: u16, open: bool, color: &str) {
-    for i in 0..4u16 {
-        let r = if open {
-            R::new(x - 3 + i, mid - 2 + i, 7 - 2 * i, 1)
-        } else {
-            R::new(x - 2 + i, mid - 3 + i, 1, 7 - 2 * i)
-        };
-        p.fill(r, color);
-    }
-}
-
 /// A manager above two connected members, aligned with the project guide.
-/// Keep the hierarchy visible even when the disclosure points sideways.
-fn team_mark(p: &mut Pen, mid: u16, open: bool, ink: &str) {
-    disclosure(p, 9, mid, open, ink);
+fn team_mark(p: &mut Pen, mid: u16, ink: &str) {
     let x = GUIDE_X;
     p.rounded(R::new(x - 2, mid - 7, 5, 5), ink, None, 2);
     p.fill(R::new(x, mid - 2, 1, 2), ink);
@@ -1009,7 +993,7 @@ fn folder_heading(
     let collapsed = project.name.starts_with('▸');
     let line = Appearance::blend(ground, &t.fg, 0.55);
     if project.id.starts_with("category:team-") {
-        team_mark(p, mid, !collapsed, &line);
+        team_mark(p, mid, &line);
     } else {
         folder(p, FOLDER_X, mid, !collapsed, ground, &line);
     }
@@ -1394,14 +1378,6 @@ fn square_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surfac
         R::new(0, 0, w.saturating_sub(1), 48 + drop),
         "sessions:open",
     );
-    // The session switcher opens below: a drawn triangle says so, just
-    // after the label on soft themes, as a pop-up button sets it.
-    let arrow_x = if t.soft {
-        16 + face_width("Sessions", 8, TextFace::weight(TextFace::MEDIUM)).ceil() as u16 + 8
-    } else {
-        w.saturating_sub(20)
-    };
-    disclosure(&mut p, arrow_x, 34 + drop, true, &t.muted);
     p.mark(16, 10 + drop, if t.soft { &t.accent } else { &t.fg });
     // The wordmark is SemiBold, its slash raised to sit with the capitals.
     p.faced_text(
@@ -1518,7 +1494,7 @@ fn square_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surfac
             // Native one-pixel strokes keep the disclosure crisp at every font.
             let title = R::new(44, y + padding, content_right.saturating_sub(76), 18);
             if id.starts_with("team-") {
-                team_mark(p, title.y + title.height / 2, !collapsed, ink);
+                team_mark(&mut p, title.y + title.height / 2, ink);
             } else {
                 let size = 11;
                 let glyph = 3;
@@ -3925,6 +3901,11 @@ mod tests {
                 let mut p = Pen::new(252, 26, &t.bg).themed(&t);
                 folder_heading(&mut p, &t, &t.bg, &group, 0, 26, 232, false);
                 p.surface.validate().unwrap();
+                // The folder or hierarchy is the only leading mark in either state.
+                assert!(!p.surface.nodes.iter().any(|n| {
+                    let r = n.rect();
+                    r.x > 0 && r.x + r.width <= 14
+                }));
                 for (x, y) in [(24, 8), (18, 18), (30, 18)] {
                     let node = R::new(x - 2, y - 2, 5, 5);
                     assert_eq!(
