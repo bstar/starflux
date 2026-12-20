@@ -122,6 +122,7 @@ if [[ -n "${STARFLUX_TEST_CLAUDE_BIN:-}" ]]; then
 fi
 python3 scripts/test-native-terminal.py --context-menu
 python3 scripts/test-native-terminal.py --pane-recovery
+python3 scripts/test-native-reboot.py
 python3 scripts/test-session-manager.py --pane-layouts
 python3 scripts/test-session-manager.py --ssh --pane-layouts
 python3 scripts/test-session-manager.py --ssh --cells --pane-layouts

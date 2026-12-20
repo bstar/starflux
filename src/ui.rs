@@ -1238,26 +1238,27 @@ impl Workspace {
                         // command and consumes its launch inside its own
                         // project transaction, so none is passed here.
                         drop(_transaction);
-                        // After a restart, the agent this pane was running
-                        // when the shutdown was announced comes back here.
-                        let restored = crate::native_backend::restore_agent(
+                        match crate::native_backend::restore_after_reboot(
                             &config,
                             pane,
                             epoch.as_deref(),
                             |config| {
                                 let _ = tx.send(Event::Recovered(Box::new(config), pane));
                             },
-                        )
-                        .unwrap_or_else(|error| {
-                            let _ = tx.send(Event::Status(format!(
-                                "{} / terminal {}: Could not bring its agent back: {error:#}",
-                                config.workspace,
-                                pane + 1
-                            )));
-                            false
-                        });
-                        if restored {
-                            return Ok(false);
+                        ) {
+                            Ok(true) => return Ok(false),
+                            Ok(false) => {}
+                            Err(error) => {
+                                // A delayed mount or owner startup can block recovery.
+                                // Retry against the durable epoch, never replay a launch.
+                                let _ = tx.send(Event::EnsureFailed(
+                                    config.workspace.clone(),
+                                    pane,
+                                    format!("Reboot recovery: {error:#}"),
+                                    stopped.clone(),
+                                ));
+                                return Ok(false);
+                            }
                         }
                         config.ensure(pane, None)?;
                         return Ok(true);

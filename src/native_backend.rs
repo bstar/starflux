@@ -1428,7 +1428,7 @@ pub fn ensure_source(_: &crate::runtime::Config, _: usize, _: Option<&str>) -> R
     Ok(false)
 }
 #[cfg(not(target_os = "linux"))]
-pub fn restore_agent(
+pub fn restore_after_reboot(
     _: &crate::runtime::Config,
     _: usize,
     _: Option<&str>,
@@ -1436,14 +1436,11 @@ pub fn restore_agent(
 ) -> Result<bool> {
     Ok(false)
 }
-/// After a restart, bring back the agent a pane was running when the
-/// shutdown was announced, in the same pane, with the command saved for
-/// resuming it. Each record is used once, whatever happens; panes take turns
-/// across every window on this host, with the configured delay between them.
-/// `started` hears of the recovered project before the delay; the result
-/// says whether an agent was started.
+/// Reopen local panes from an earlier boot, even after a shutdown without
+/// notice. Only an exact shutdown record may substitute an agent for the
+/// default shell. The callback lets the view attach before the agent delay.
 #[cfg(target_os = "linux")]
-pub fn restore_agent(
+pub fn restore_after_reboot(
     config: &crate::runtime::Config,
     pane: usize,
     epoch: Option<&str>,
@@ -1464,16 +1461,60 @@ pub fn restore_agent(
     {
         return Ok(false);
     }
-    let Some(saved) = service::saved_agent(&target.namespace, &binding.source_id)? else {
-        return Ok(false);
-    };
+    ensure!(target.namespace == namespace()?, "Native namespace changed");
     let (enabled, delay) = crate::settings::Settings::agent_restore()?;
-    if !enabled {
-        return Ok(false);
+    let command = if enabled {
+        shutdown_command(config, pane, epoch, &target).unwrap_or_else(|error| {
+            tracing::warn!("Cannot read agent resume, restoring a shell: {error:#}");
+            None
+        })
+    } else {
+        None
+    };
+    let turn = if command.is_some() {
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .mode(0o600)
+            .open(crate::project_state::data_root()?.join("agent-restore.lock"))?;
+        file.lock()?;
+        Some(file)
+    } else {
+        None
+    };
+    // Keep the note visible until the new generation is published. Otherwise
+    // a second view could see a missing note and race the agent with a shell.
+    // Publication precedes Open, so even a lost reply cannot replay a resume.
+    let recovered = recover_with(config, pane, epoch, Some(&target), command)?;
+    if turn.is_some() {
+        let _ = service::forget_saved_agent(&target.namespace, &binding.source_id);
     }
-    service::forget_saved_agent(&target.namespace, &binding.source_id)?;
-    if saved.boot != binding.owner.boot || saved.source_epoch != binding.source_epoch {
-        return Ok(false);
+    started(recovered);
+    if turn.is_some() {
+        std::thread::sleep(delay);
+    }
+    Ok(true)
+}
+
+#[cfg(target_os = "linux")]
+fn shutdown_command(
+    config: &crate::runtime::Config,
+    pane: usize,
+    epoch: Option<&str>,
+    target: &Pane,
+) -> Result<Option<(Vec<String>, PathBuf)>> {
+    let binding = &target.binding;
+    let Some(saved) =
+        crate::source_broker::service::saved_agent(&target.namespace, &binding.source_id)?
+    else {
+        return Ok(None);
+    };
+    if saved.version != 1
+        || saved.boot != binding.owner.boot
+        || saved.source_epoch != binding.source_epoch
+    {
+        return Ok(None);
     }
     let command = match crate::agent_state::running_resume(
         config,
@@ -1485,28 +1526,21 @@ pub fn restore_agent(
         Some((argv, cwd)) => crate::program_resume::Command { argv, cwd },
         None => match saved.resume {
             Some(command) => command,
-            None => return Ok(false),
+            None => return Ok(None),
         },
     };
     ensure!(command.valid(), "The saved resume command is invalid");
     let directory = match &command.cwd {
         // A program that ran somewhere that is gone is not brought back
         // somewhere else.
-        Some(cwd) if !Path::new(cwd).is_dir() => return Ok(false),
+        Some(cwd) if !Path::new(cwd).is_dir() => return Ok(None),
         Some(cwd) => PathBuf::from(cwd),
         None => launch_spec(config, pane, None)?.directory,
     };
-    let turn = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .mode(0o600)
-        .open(crate::project_state::data_root()?.join("agent-restore.lock"))?;
-    turn.lock()?;
-    let argv = crate::agent_hooks::with_local_session_hook(command.argv);
-    started(recover_with(config, pane, epoch, Some((argv, directory)))?);
-    std::thread::sleep(delay);
-    Ok(true)
+    Ok(Some((
+        crate::agent_hooks::with_local_session_hook(command.argv),
+        directory,
+    )))
 }
 #[cfg(target_os = "linux")]
 pub fn recover(
@@ -1514,14 +1548,16 @@ pub fn recover(
     pane: usize,
     epoch: Option<&str>,
 ) -> Result<crate::runtime::Config> {
-    recover_with(original, pane, epoch, None)
+    recover_with(original, pane, epoch, None, None)
 }
-/// Recover a pane, starting `command` in it instead of a shell.
+/// Manual recovery can retire a live source. Automatic recovery can only
+/// replace the exact previous-boot binding, without ever sending Close.
 #[cfg(target_os = "linux")]
 fn recover_with(
     original: &crate::runtime::Config,
     pane: usize,
     epoch: Option<&str>,
+    reboot: Option<&Pane>,
     command: Option<(Vec<String>, PathBuf)>,
 ) -> Result<crate::runtime::Config> {
     use crate::{native_protocol::Binding, project_state::ProjectState};
@@ -1557,7 +1593,15 @@ fn recover_with(
     launch.argv = with_desktop_environment(&config, pane, launch.argv);
     let mut sealed = false;
     let mut owner_lost = false;
-    if target.binding.source.is_none() {
+    if let Some(expected) = reboot {
+        ensure!(
+            !config.remote(pane) && &target == expected,
+            "Native pane changed during reboot recovery"
+        );
+        ensure!(launch.directory.is_dir(), "Source directory is unavailable");
+        // replacement-owner checks the slot and retirement evidence itself.
+        owner_lost = true;
+    } else if target.binding.source.is_none() {
         let resolved = rpc(
             &config,
             pane,
@@ -1578,9 +1622,7 @@ fn recover_with(
             target = ready;
         }
     }
-    // Resolve shell/home before touching the old source. No saved agent command
-    // is ever reused by recovery, including after an interrupted request.
-    if !sealed {
+    if !owner_lost && !sealed {
         let retired = rpc(&config, pane, json!({"op":"retire","target":target}))?;
         ensure!(retired["retired"] == true, "Native source is not retired");
         owner_lost = retired["owner_lost"] == true;
