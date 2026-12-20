@@ -946,6 +946,20 @@ fn disclosure(p: &mut Pen, x: u16, mid: u16, open: bool, color: &str) {
     }
 }
 
+/// A manager above two connected members, aligned with the project guide.
+/// Keep the hierarchy visible even when the disclosure points sideways.
+fn team_mark(p: &mut Pen, mid: u16, open: bool, ink: &str) {
+    disclosure(p, 9, mid, open, ink);
+    let x = GUIDE_X;
+    p.rounded(R::new(x - 2, mid - 7, 5, 5), ink, None, 2);
+    p.fill(R::new(x, mid - 2, 1, 2), ink);
+    p.fill(R::new(x - 6, mid, 13, 1), ink);
+    for child in [x - 6, x + 6] {
+        p.fill(R::new(child, mid + 1, 1, 2), ink);
+        p.rounded(R::new(child - 2, mid + 3, 5, 5), ink, None, 2);
+    }
+}
+
 /// Where a soft portfolio's folder mark starts, so its guide (`GUIDE_X`)
 /// falls from the folder's middle.
 const FOLDER_X: u16 = 16;
@@ -994,7 +1008,11 @@ fn folder_heading(
     let mid = y + height / 2;
     let collapsed = project.name.starts_with('▸');
     let line = Appearance::blend(ground, &t.fg, 0.55);
-    folder(p, FOLDER_X, mid, !collapsed, ground, &line);
+    if project.id.starts_with("category:team-") {
+        team_mark(p, mid, !collapsed, &line);
+    } else {
+        folder(p, FOLDER_X, mid, !collapsed, ground, &line);
+    }
     if !collapsed {
         p.fill(
             R::new(GUIDE_X, mid + 15, 1, (y + height).saturating_sub(mid + 15)),
@@ -1499,21 +1517,25 @@ fn square_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surfac
             };
             // Native one-pixel strokes keep the disclosure crisp at every font.
             let title = R::new(44, y + padding, content_right.saturating_sub(76), 18);
-            let size = 11;
-            let glyph = 3;
-            let center = size / 2;
-            let inset = (size - glyph) / 2;
-            let disclosure = R::new(20, title.y + (title.height - size) / 2, size, size);
-            p.border(disclosure, &t.muted);
-            p.fill(
-                R::new(disclosure.x + inset, disclosure.y + center, glyph, 1),
-                ink,
-            );
-            if collapsed {
+            if id.starts_with("team-") {
+                team_mark(p, title.y + title.height / 2, !collapsed, ink);
+            } else {
+                let size = 11;
+                let glyph = 3;
+                let center = size / 2;
+                let inset = (size - glyph) / 2;
+                let disclosure = R::new(20, title.y + (title.height - size) / 2, size, size);
+                p.border(disclosure, &t.muted);
                 p.fill(
-                    R::new(disclosure.x + center, disclosure.y + inset, 1, glyph),
+                    R::new(disclosure.x + inset, disclosure.y + center, glyph, 1),
                     ink,
                 );
+                if collapsed {
+                    p.fill(
+                        R::new(disclosure.x + center, disclosure.y + inset, 1, glyph),
+                        ink,
+                    );
+                }
             }
             p.text(title, name, ink, 11, false);
             p.text(
@@ -3872,6 +3894,28 @@ mod tests {
             background,
         }
     }
+    #[test]
+    fn team_heading_keeps_its_hierarchy_when_collapsed() {
+        let t = Appearance::load("playtronics").unwrap();
+        let mut group = tab(0, 0, 0, 0, 0);
+        for name in ["▾ WM team (3)", "▸ WM team (3)"] {
+            group.name = name;
+            for id in ["category:team-wm", "category:portfolio"] {
+                group.id = id;
+                let mut p = Pen::new(252, 26, &t.bg).themed(&t);
+                folder_heading(&mut p, &t, &t.bg, &group, 0, 26, 232, false);
+                p.surface.validate().unwrap();
+                for (x, y) in [(24, 8), (18, 18), (30, 18)] {
+                    let node = R::new(x - 2, y - 2, 5, 5);
+                    assert_eq!(
+                        p.surface.nodes.iter().any(|n| n.rect() == node),
+                        id == "category:team-wm"
+                    );
+                }
+            }
+        }
+    }
+
     #[test]
     fn project_rows_say_what_their_agents_are_doing() {
         for (project, text, tone, mark) in [

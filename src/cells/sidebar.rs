@@ -31,6 +31,17 @@ pub(super) fn fit(height: u16, offset: usize, ids: &[&str]) -> usize {
 pub(super) fn list_rows(rows: u16) -> (u16, u16) {
     (4, rows.saturating_sub(2))
 }
+/// Use the same three-node silhouette as the graphical team mark.
+fn group_heading<'a>(id: &str, label: &'a str) -> (&'static str, &'a str) {
+    let team = id.starts_with("team-");
+    if let Some(name) = label.strip_prefix("▸ ") {
+        (if team { "▸∴" } else { " ⊞" }, name)
+    } else {
+        let name = label.strip_prefix("▾ ").unwrap_or(label);
+        (if team { "▾∴" } else { " ⊟" }, name)
+    }
+}
+
 impl Workspace {
     pub(super) fn draw_sidebar(&mut self, b: &mut Buffer, side: Rect) {
         let t = self.appearance.clone();
@@ -212,17 +223,13 @@ impl Workspace {
                     ground
                 };
                 fill(b, r, style);
-                let (mark, name) = match row.name.split_at_checked(4) {
-                    Some(("▸ ", rest)) => ("⊞", rest),
-                    Some(("▾ ", rest)) => ("⊟", rest),
-                    _ => ("⊟", row.name.as_str()),
-                };
+                let (mark, name) = group_heading(id, &row.name);
                 let ink = if project.failed > 0 {
                     &t.warning
                 } else {
                     &t.fg
                 };
-                put(b, 1, y, 1, mark, style.fg(color(&t.muted)));
+                put(b, 0, y, 2, mark, style.fg(color(&t.muted)));
                 put(
                     b,
                     3,
@@ -402,6 +409,17 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn team_and_portfolio_marks_keep_the_same_label_column() {
+        for (label, team, portfolio) in [("▸ WM", "▸∴", " ⊞"), ("▾ WM", "▾∴", " ⊟")]
+        {
+            assert_eq!(group_heading("team-wm", label), (team, "WM"));
+            assert_eq!(group_heading("saved", label), (portfolio, "WM"));
+            assert_eq!(width(team), 2);
+            assert_eq!(width(portfolio), 2);
+        }
+    }
+
     #[test]
     fn portfolios_and_projects_take_two_rows() {
         let ids = ["category:a", "p1", "p2", "category-end:a", "p3"];
