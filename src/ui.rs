@@ -291,6 +291,7 @@ pub struct Workspace {
     shared_synced_at: Instant,
     catalog_stamp: Option<std::time::SystemTime>,
     appearance: crate::appearance::Appearance,
+    scroll_speeds: crate::settings::ScrollSpeeds,
     typography: Option<crate::terminal::FontMetrics>,
     chrome_hits: Vec<HitRegion>,
     graphical_cache: crate::graphical::Cache,
@@ -450,7 +451,7 @@ impl Workspace {
                     .find(|c| c.workspace == id)
             })
             .unwrap_or(config);
-        let appearance = crate::settings::Settings::appearance()?;
+        let (appearance, scroll_speeds) = crate::settings::Settings::interface()?;
         crate::shelf::set_soft(appearance.soft);
         let state = ProjectState::load_view(&config, &controller_id)?;
         state.save(&config)?;
@@ -556,6 +557,7 @@ impl Workspace {
             shared_synced_at: Instant::now(),
             catalog_stamp: None,
             appearance,
+            scroll_speeds,
             typography: None,
             chrome_hits: vec![],
             graphical_cache: Default::default(),
@@ -2757,6 +2759,7 @@ impl Workspace {
             } => {
                 if let Some(r) = rect {
                     terminal.pane_pointer(
+                        self.scroll_speeds,
                         self.health
                             .get(&(self.config.workspace.clone(), pane))
                             .and_then(|h| h["agent"].as_str()),
@@ -3822,6 +3825,7 @@ impl Workspace {
                 vec![
                     item("Rename tab…", "", format!("rename-tab:{id}")),
                     item("Focus tab", "", format!("terminal:{id}")),
+                    item("Agent scroll speed…", "", "agent-scroll:menu".into()),
                     item(
                         "Search terminal history",
                         "",
@@ -4509,6 +4513,7 @@ impl Workspace {
             if let Some(next) = next.as_deref().filter(|a| {
                 a.starts_with("terminal-link:")
                     || a.starts_with("terminal-links:")
+                    || a.starts_with("agent-scroll:")
                     || *a == "plugins:open-browser"
                     || *a == "attention:mark"
             }) {
@@ -7127,10 +7132,11 @@ impl Controller for Workspace {
                     self.sort_projects(false);
                     self.catalog_stamp = stamp;
                 }
-                if let Ok(theme) = crate::settings::Settings::appearance()
-                    && theme != self.appearance
-                {
-                    self.apply_theme(theme)
+                if let Ok((theme, speeds)) = crate::settings::Settings::interface() {
+                    self.scroll_speeds = speeds;
+                    if theme != self.appearance {
+                        self.apply_theme(theme)
+                    }
                 }
                 let panes = (0..2)
                     .map(|i| {

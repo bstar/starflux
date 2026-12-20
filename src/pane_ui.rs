@@ -98,7 +98,69 @@ impl Workspace {
         }
         true
     }
+    fn agent_scroll_menu(&mut self, command: &str) -> Result<()> {
+        use crate::shelf::{ContextMenu, MenuItem};
+        const AGENTS: [(&str, &str); 2] = [("codex", "Codex"), ("claude", "Claude Code")];
+        let position = self.context_menu.as_ref().map_or([8, 8], |m| m.position);
+        let (title, items, selected) = if command == "menu" {
+            let items = AGENTS
+                .iter()
+                .map(|(id, label)| MenuItem {
+                    label: format!("{label}…"),
+                    hint: format!("{}×", self.scroll_speeds.multiplier(Some(id))),
+                    action: format!("agent-scroll:{id}"),
+                })
+                .collect();
+            ("Agent scroll speed".into(), items, 0)
+        } else {
+            let (agent, value) = command
+                .split_once(':')
+                .map_or((command, None), |(a, v)| (a, Some(v)));
+            let (_, name) = AGENTS
+                .into_iter()
+                .find(|(id, _)| *id == agent)
+                .context("Unknown scroll speed target")?;
+            if let Some(value) = value {
+                let speed = value.parse::<u8>()?;
+                self.scroll_speeds = crate::settings::Settings::set_scroll_speed(agent, speed)?;
+                self.context_menu = None;
+                self.note(format!("{name} scroll speed set to {speed}×"));
+                return Ok(());
+            }
+            let current = self.scroll_speeds.multiplier(Some(agent));
+            let items = (1..=crate::settings::ScrollSpeeds::MAX)
+                .map(|speed| MenuItem {
+                    label: if speed == 1 {
+                        "1× (default)".into()
+                    } else {
+                        format!("{speed}×")
+                    },
+                    hint: if usize::from(speed) == current {
+                        "Current".into()
+                    } else {
+                        String::new()
+                    },
+                    action: format!("agent-scroll:{agent}:{speed}"),
+                })
+                .collect();
+            (format!("{name} scroll speed"), items, current - 1)
+        };
+        self.release();
+        self.context_menu = Some(ContextMenu {
+            title,
+            position,
+            items,
+            subtitle: "Mouse wheel · All projects".into(),
+            selected: Some(selected),
+        });
+        Ok(())
+    }
+
     pub(super) fn pane_action(&mut self, action: &str) -> Result<bool> {
+        if let Some(command) = action.strip_prefix("agent-scroll:") {
+            self.agent_scroll_menu(command)?;
+            return Ok(true);
+        }
         match action {
             "terminal:copy-mode"
             | "terminal:search-history"

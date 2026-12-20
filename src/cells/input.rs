@@ -423,6 +423,7 @@ impl Workspace {
                     {
                         for event in events {
                             terminal.pane_pointer(
+                                self.scroll_speeds,
                                 self.health
                                     .get(&(self.config.workspace.clone(), id))
                                     .and_then(|h| h["agent"].as_str()),

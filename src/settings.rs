@@ -29,6 +29,28 @@ impl Default for Settings {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ScrollSpeeds {
+    codex: u8,
+    claude: u8,
+}
+
+impl ScrollSpeeds {
+    pub const NORMAL: Self = Self {
+        codex: 1,
+        claude: 1,
+    };
+    pub const MAX: u8 = 8;
+
+    pub fn multiplier(self, agent: Option<&str>) -> usize {
+        match agent {
+            Some("codex") => self.codex.into(),
+            Some("claude") => self.claude.into(),
+            _ => 1,
+        }
+    }
+}
+
 impl Settings {
     pub fn path() -> Result<PathBuf> {
         let directory = std::env::var_os("XDG_CONFIG_HOME")
@@ -69,6 +91,44 @@ impl Settings {
             .unwrap_or(2000)
             .min(60_000);
         (enabled, std::time::Duration::from_millis(delay))
+    }
+
+    pub(crate) fn scroll_speeds(&self) -> ScrollSpeeds {
+        let speed = |key: &str| {
+            self.extra
+                .get(key)
+                .and_then(serde_json::Value::as_u64)
+                .filter(|v| (1..=u64::from(ScrollSpeeds::MAX)).contains(v))
+                .unwrap_or(1) as u8
+        };
+        ScrollSpeeds {
+            codex: speed("codex_scroll_speed"),
+            claude: speed("claude_scroll_speed"),
+        }
+    }
+
+    pub fn interface() -> Result<(crate::appearance::Appearance, ScrollSpeeds)> {
+        let settings = Self::read(&Self::path()?)?;
+        Ok((settings.load()?, settings.scroll_speeds()))
+    }
+
+    pub fn set_scroll_speed(agent: &str, speed: u8) -> Result<ScrollSpeeds> {
+        Self::write_scroll_speed(&Self::path()?, agent, speed)
+    }
+
+    fn write_scroll_speed(path: &Path, agent: &str, speed: u8) -> Result<ScrollSpeeds> {
+        anyhow::ensure!(matches!(agent, "codex" | "claude"), "Unknown agent");
+        anyhow::ensure!(
+            (1..=ScrollSpeeds::MAX).contains(&speed),
+            "Invalid scroll speed"
+        );
+        let mut settings = Self::read(path)?;
+        settings
+            .extra
+            .insert(format!("{agent}_scroll_speed"), speed.into());
+        fs::create_dir_all(path.parent().context("No settings parent")?)?;
+        crate::automation::persist(path, &serde_json::to_vec_pretty(&settings)?)?;
+        Ok(settings.scroll_speeds())
     }
 
     pub fn appearance() -> Result<crate::appearance::Appearance> {
@@ -114,6 +174,29 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scroll_speeds_are_independent_bounded_and_preserve_other_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        fs::write(&path, r#"{"theme":"harbor","restore_agents":false,"codex_scroll_speed":0,"claude_scroll_speed":99}"#).unwrap();
+        assert_eq!(
+            Settings::read(&path).unwrap().scroll_speeds(),
+            ScrollSpeeds::NORMAL
+        );
+        Settings::write_scroll_speed(&path, "codex", 3).unwrap();
+        Settings::write_scroll_speed(&path, "claude", 8).unwrap();
+        assert!(Settings::write_scroll_speed(&path, "codex", 9).is_err());
+        assert!(Settings::write_scroll_speed(&path, "other", 2).is_err());
+        let s = Settings::read(&path).unwrap();
+        assert_eq!(s.theme, "harbor");
+        assert!(!s.restore().0);
+        let speeds = s.scroll_speeds();
+        assert_eq!(speeds.multiplier(Some("codex")), 3);
+        assert_eq!(speeds.multiplier(Some("claude")), 8);
+        assert_eq!(speeds.multiplier(None), 1);
+        assert_eq!(speeds.multiplier(Some("other")), 1);
+    }
 
     #[test]
     fn agents_come_back_paced_unless_turned_off() {

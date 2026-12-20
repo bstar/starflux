@@ -87,6 +87,7 @@ fn primary(action: &str) -> bool {
         || action.starts_with("close-pane:")
         || action.starts_with("terminate-terminal:")
         || action.starts_with("restart-terminal:")
+        || action == "agent-scroll:menu"
         || action == "terminal:new"
         || action.strip_prefix("pane-target:").is_some_and(|rest| {
             rest.ends_with(":split-right")

@@ -1,4 +1,5 @@
 //! PTY-backed terminals drawn as STAR/CORE text surfaces, without a display server.
+use crate::settings::ScrollSpeeds;
 use anyhow::{Context, Result, ensure};
 use crossbeam_channel::{Receiver, Sender, bounded};
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
@@ -1295,7 +1296,14 @@ impl Terminal {
         }
         self.writer.paste(text)
     }
-    fn route_codex_wheel(&mut self, legacy: bool, down: bool, x: u16, y: u16) -> Result<bool> {
+    fn route_codex_wheel(
+        &mut self,
+        legacy: bool,
+        down: bool,
+        x: u16,
+        y: u16,
+        speed: usize,
+    ) -> Result<bool> {
         let screen = self.parser.screen();
         // A current owner can scroll locally. Only check for an explicitly
         // opened transcript, which hides the cursor.
@@ -1323,8 +1331,10 @@ impl Terminal {
                 x,
                 y,
                 false,
-            );
+            )
+            .repeat(speed);
             if start {
+                // Repeat the wheel reports, never the transcript toggle.
                 bytes.insert(0, 0x14);
             }
             self.writer.send(bytes)?;
@@ -1378,10 +1388,11 @@ impl Terminal {
         point: [f64; 2],
         modifiers: u8,
     ) -> Result<()> {
-        self.pane_pointer(None, action, button, point, modifiers)
+        self.pane_pointer(ScrollSpeeds::NORMAL, None, action, button, point, modifiers)
     }
     pub fn pane_pointer(
         &mut self,
+        speeds: ScrollSpeeds,
         agent: Option<&str>,
         action: &str,
         button: u8,
@@ -1397,6 +1408,12 @@ impl Terminal {
         let y = ((point[1] - f64::from(self.padding[1])).max(0.) / f64::from(self.cell_size()[1]))
             as u16
             + 1;
+        let speed = if matches!(action, "scroll_up" | "scroll_down") {
+            speeds.multiplier(agent)
+        } else {
+            1
+        };
+        let wheel_rows = 3 * speed;
         // Codex accepts SGR wheel reports in the transcript without enabling
         // mouse tracking. Send the toggle and first tick in one ordered write.
         if matches!(action, "scroll_up" | "scroll_down")
@@ -1409,7 +1426,7 @@ impl Terminal {
             let legacy = self.native.as_ref().is_some_and(|v| v.legacy_scrollback());
             #[cfg(not(target_os = "linux"))]
             let legacy = false;
-            if self.route_codex_wheel(legacy, action == "scroll_down", x, y)? {
+            if self.route_codex_wheel(legacy, action == "scroll_down", x, y, speed)? {
                 return Ok(());
             }
         }
@@ -1441,9 +1458,13 @@ impl Terminal {
                 self.mouse_button = Some(0);
             }
             if action != "move" || self.mouse_button.is_some() {
-                if let Some(text) =
-                    history.pointer(action, button, y.saturating_sub(1), x.saturating_sub(1))
-                {
+                if let Some(text) = history.pointer(
+                    action,
+                    button,
+                    y.saturating_sub(1),
+                    x.saturating_sub(1),
+                    wheel_rows,
+                ) {
                     self.clipboard = Some(text);
                 }
                 self.native_dirty = true;
@@ -1460,9 +1481,9 @@ impl Terminal {
                 self.parser
                     .screen_mut()
                     .set_scrollback(if action == "scroll_up" {
-                        offset + 3
+                        offset.saturating_add(wheel_rows)
                     } else {
-                        offset.saturating_sub(3)
+                        offset.saturating_sub(wheel_rows)
                     });
             } else {
                 let (rows, cols) = screen.size();
@@ -1542,13 +1563,12 @@ impl Terminal {
         if modifiers & 2 != 0 {
             b += 16;
         }
-        self.writer.send(mouse_report(
-            screen.mouse_protocol_encoding(),
-            b,
-            x,
-            y,
-            action == "up",
-        ))
+        let report = mouse_report(screen.mouse_protocol_encoding(), b, x, y, action == "up");
+        self.writer.send(if speed == 1 {
+            report
+        } else {
+            report.repeat(speed)
+        })
     }
     fn copy_selection(&mut self) {
         if let Some((a, b)) = self.selection.filter(|(a, b)| a == b)
@@ -2412,36 +2432,82 @@ os.write(1, report.hex().encode() + b'\r\n')
         assert!(terminal.parser.screen().contents().contains("history 19"));
     }
     #[test]
+    fn agent_wheel_speed_scales_history_and_reports_but_never_clicks() {
+        let speeds = serde_json::from_str::<crate::settings::Settings>(
+            r#"{"codex_scroll_speed":3,"claude_scroll_speed":2}"#,
+        )
+        .unwrap()
+        .scroll_speeds();
+        let temp = tempfile::tempdir().unwrap();
+        let mut t = Terminal::spawn(&["cat".into()], temp.path().join("speed.sock")).unwrap();
+        let (tx, input) = bounded(8);
+        t.writer.tx = tx;
+        let pointer = |t: &mut Terminal, agent, action| {
+            t.pane_pointer(speeds, agent, action, 0, [0., 0.], 0)
+                .unwrap();
+        };
+        t.parser.process(b"\x1b[?1000h\x1b[?1006h");
+        pointer(&mut t, Some("claude"), "scroll_up");
+        assert_eq!(input.try_recv().unwrap(), b"\x1b[<64;1;1M".repeat(2));
+        pointer(&mut t, Some("claude"), "down");
+        assert_eq!(input.try_recv().unwrap(), b"\x1b[<0;1;1M");
+        pointer(&mut t, None, "scroll_down");
+        assert_eq!(input.try_recv().unwrap(), b"\x1b[<65;1;1M");
+        assert!(input.is_empty());
+        t.parser.process(b"\x1b[?1000l");
+        let token = t.review(false);
+        t.wheel_review = true;
+        pointer(&mut t, Some("codex"), "scroll_up");
+        t.review_loaded(token, Ok((b"row\n".repeat(100), "native")));
+        assert_eq!(t.review_status().unwrap().offset, 9);
+        pointer(&mut t, Some("codex"), "scroll_up");
+        assert_eq!(t.review_status().unwrap().offset, 18);
+        pointer(&mut t, Some("codex"), "scroll_down");
+        assert_eq!(t.review_status().unwrap().offset, 9);
+    }
+    #[test]
     fn only_legacy_owners_need_automatic_codex_transcript_scrolling() {
         let temp = tempfile::tempdir().unwrap();
         let mut t = Terminal::spawn(&["cat".into()], temp.path().join("auto.sock")).unwrap();
         let (tx, input) = bounded(8);
         t.writer.tx = tx;
         let wheel = |t: &mut Terminal, action: &str| {
-            t.route_codex_wheel(true, action == "scroll_down", 1, 1)
+            t.route_codex_wheel(true, action == "scroll_down", 1, 1, 3)
                 .unwrap();
         };
         t.parser
             .process("\x1b[21;1H› draft\x1b[23;1H GPT-6 · project\x1b[21;8H".as_bytes());
-        t.pane_pointer(None, "scroll_up", 0, [0., 0.], 0).unwrap();
-        t.pane_pointer(Some("codex"), "scroll_up", 0, [0., 0.], 1)
+        t.pane_pointer(ScrollSpeeds::NORMAL, None, "scroll_up", 0, [0., 0.], 0)
             .unwrap();
+        t.pane_pointer(
+            ScrollSpeeds::NORMAL,
+            Some("codex"),
+            "scroll_up",
+            0,
+            [0., 0.],
+            1,
+        )
+        .unwrap();
         // New owners retain inline output. The wheel stays local to this
         // window and does not toggle a shared Codex transcript.
-        assert!(!t.route_codex_wheel(false, false, 1, 1).unwrap());
+        assert!(!t.route_codex_wheel(false, false, 1, 1, 3).unwrap());
         assert!(t.codex_wheel.is_none());
         wheel(&mut t, "scroll_down");
         assert!(input.is_empty());
         wheel(&mut t, "scroll_up");
         wheel(&mut t, "scroll_up");
-        assert_eq!(input.try_recv().unwrap(), b"\x14\x1b[<64;1;1M");
-        assert_eq!(input.try_recv().unwrap(), b"\x1b[<64;1;1M");
+        let up = b"\x1b[<64;1;1M".repeat(3);
+        assert_eq!(
+            input.try_recv().unwrap(),
+            [b"\x14".as_slice(), &up].concat()
+        );
+        assert_eq!(input.try_recv().unwrap(), up);
         t.parser.process(b"\x1b[?25l\x1b[21;1H\x1b[J");
         t.update_codex_wheel().unwrap();
         t.parser.process(b"end latest");
         t.update_codex_wheel().unwrap();
         wheel(&mut t, "scroll_down");
-        assert_eq!(input.try_recv().unwrap(), b"\x1b[<65;1;1M");
+        assert_eq!(input.try_recv().unwrap(), b"\x1b[<65;1;1M".repeat(3));
         t.update_codex_wheel().unwrap();
         assert!(input.is_empty());
         t.parser
@@ -2462,7 +2528,7 @@ os.write(1, report.hex().encode() + b'\r\n')
         t.parser
             .process(b"\x1b[?25l\x1b[21;1HEarlier messages available.  end latest");
         for action in ["scroll_up", "scroll_up", "scroll_down"] {
-            t.pane_pointer(Some("codex"), action, 0, [0., 0.], 0)
+            t.pane_pointer(ScrollSpeeds::NORMAL, Some("codex"), action, 0, [0., 0.], 0)
                 .unwrap();
         }
         assert_eq!(input.try_recv().unwrap(), b"\x1b[<64;1;1M");
@@ -2471,8 +2537,15 @@ os.write(1, report.hex().encode() + b'\r\n')
         assert!(t.codex_wheel.is_none());
         assert!(input.is_empty());
         t.parser.process(b"\x1b[21;1H\x1b[Jsend latest");
-        t.pane_pointer(Some("codex"), "scroll_up", 0, [0., 0.], 0)
-            .unwrap();
+        t.pane_pointer(
+            ScrollSpeeds::NORMAL,
+            Some("codex"),
+            "scroll_up",
+            0,
+            [0., 0.],
+            0,
+        )
+        .unwrap();
         assert!(input.is_empty());
     }
     #[test]
@@ -2483,7 +2556,7 @@ os.write(1, report.hex().encode() + b'\r\n')
         let (tx, input) = bounded(8);
         terminal.writer.tx = tx;
         let wheel = |t: &mut Terminal, agent, action: &str, modifiers| {
-            t.pane_pointer(agent, action, 0, [0., 0.], modifiers)
+            t.pane_pointer(ScrollSpeeds::NORMAL, agent, action, 0, [0., 0.], modifiers)
                 .unwrap();
         };
         let codex = Some("codex");

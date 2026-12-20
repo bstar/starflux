@@ -511,22 +511,29 @@ impl History {
         self.reveal();
         Outcome::Stay
     }
-    pub fn pointer(&mut self, action: &str, button: u8, row: u16, col: u16) -> Option<String> {
+    pub fn pointer(
+        &mut self,
+        action: &str,
+        button: u8,
+        row: u16,
+        col: u16,
+        wheel_rows: usize,
+    ) -> Option<String> {
         if self.loading {
             // The first wheel tick starts the asynchronous history request.
             // Apply it and any further motion when the snapshot arrives.
             self.pending_wheel_rows = match action {
-                "scroll_up" => self.pending_wheel_rows.saturating_add(3),
-                "scroll_down" => self.pending_wheel_rows.saturating_sub(3),
+                "scroll_up" => self.pending_wheel_rows.saturating_add(wheel_rows),
+                "scroll_down" => self.pending_wheel_rows.saturating_sub(wheel_rows),
                 _ => self.pending_wheel_rows,
             };
             return None;
         }
         if action.starts_with("scroll_") {
             let top = if action == "scroll_up" {
-                self.top().saturating_sub(3)
+                self.top().saturating_sub(wheel_rows)
             } else {
-                (self.top() + 3).min(self.maximum)
+                self.top().saturating_add(wheel_rows).min(self.maximum)
             };
             self.cursor.0 =
                 top + (self.cursor.0 - self.top()).min(usize::from(self.screen.size().0 - 1));
