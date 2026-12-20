@@ -225,6 +225,12 @@ impl Drop for AttachmentChild {
         let _ = self.0.wait();
     }
 }
+// Only a transcript opened by a wheel gesture may close automatically.
+struct CodexWheel {
+    opening: Option<std::time::Instant>,
+    down: Option<std::time::Instant>,
+}
+
 pub struct Terminal {
     metadata: crate::graphics_owner::metadata::Metadata,
     clipboard_seen: u64,
@@ -266,6 +272,7 @@ pub struct Terminal {
     // The review was opened by the wheel, so wheeling past its live end
     // closes it again.
     wheel_review: bool,
+    codex_wheel: Option<CodexWheel>,
     history_request: Option<u64>,
     mouse_button: Option<u8>,
     clipboard: Option<String>,
@@ -387,6 +394,7 @@ impl Terminal {
             review: None,
             review_token: 0,
             wheel_review: false,
+            codex_wheel: None,
             history_request: None,
             mouse_button: None,
             clipboard: None,
@@ -455,6 +463,7 @@ impl Terminal {
             review: None,
             review_token: 0,
             wheel_review: false,
+            codex_wheel: None,
             history_request: None,
             mouse_button: None,
             clipboard: None,
@@ -552,7 +561,9 @@ impl Terminal {
         }
         #[cfg(target_os = "linux")]
         if let Some(native) = &self.native {
-            if let Some(snapshot) = native.take() {
+            let snapshot = native.take();
+            let changed = snapshot.is_some();
+            if let Some(snapshot) = snapshot {
                 if let Some(text) = snapshot
                     .metadata
                     .clipboard_after(&mut self.clipboard_seen, snapshot.clipboard_floor)
@@ -575,6 +586,9 @@ impl Terminal {
                 .store(self.parser.screen().bracketed_paste(), Ordering::Release);
             if let Some(error) = native.error() {
                 anyhow::bail!("{error}");
+            }
+            if changed {
+                self.update_codex_wheel()?;
             }
             return Ok(());
         }
@@ -1244,6 +1258,7 @@ impl Terminal {
         self.writer.send(key_bytes("char:l", 2, false))
     }
     pub fn key_raw(&mut self, code: &str, modifiers: u8) -> Result<()> {
+        self.codex_wheel = None;
         self.selection = None;
         self.parser.screen_mut().set_scrollback(0);
         self.native_dirty = true;
@@ -1257,6 +1272,7 @@ impl Terminal {
         self.writer.paste(text)
     }
     pub fn key(&mut self, code: &str, modifiers: u8) -> Result<()> {
+        self.codex_wheel = None;
         if self.review_key(code, modifiers) {
             return Ok(());
         }
@@ -1279,6 +1295,37 @@ impl Terminal {
         }
         self.writer.paste(text)
     }
+    fn update_codex_wheel(&mut self) -> Result<()> {
+        let Some(wheel) = &mut self.codex_wheel else {
+            return Ok(());
+        };
+        if self.exited || self.review.is_some() {
+            self.codex_wheel = None;
+            return Ok(());
+        }
+        match codex_screen(self.parser.screen()) {
+            CodexScreen::Latest
+                if wheel
+                    .down
+                    .is_some_and(|t| t.elapsed() < Duration::from_secs(2)) =>
+            {
+                self.codex_wheel = None;
+                self.writer.send(vec![0x14])?;
+            }
+            CodexScreen::Latest | CodexScreen::Scrolled => wheel.opening = None,
+            CodexScreen::Prompt
+                if wheel
+                    .opening
+                    .is_none_or(|t| t.elapsed() >= Duration::from_secs(1)) =>
+            {
+                self.codex_wheel = None
+            }
+            // A redraw can arrive in pieces, with the old footer erased
+            // before the new one arrives. Only act on a recognized screen.
+            CodexScreen::Other | CodexScreen::Prompt => {}
+        }
+        Ok(())
+    }
     pub fn pointer(
         &mut self,
         action: &str,
@@ -1299,18 +1346,61 @@ impl Terminal {
         if action != "move" || self.selection.is_some() {
             self.native_dirty = true;
         }
-        // Inline Codex accepts SGR wheel events in its transcript without
-        // enabling terminal mouse tracking. Leave its composer and other
-        // screens on normal scrollback, and keep Shift for local review.
-        let transcript_wheel = matches!(action, "scroll_up" | "scroll_down")
+        let screen = self.parser.screen();
+        let x = ((point[0] - f64::from(self.padding[0])).max(0.) / f64::from(self.cell_size()[0]))
+            as u16
+            + 1;
+        let y = ((point[1] - f64::from(self.padding[1])).max(0.) / f64::from(self.cell_size()[1]))
+            as u16
+            + 1;
+        // Codex accepts SGR wheel reports in the transcript without enabling
+        // mouse tracking. Send the toggle and first tick in one ordered write.
+        if matches!(action, "scroll_up" | "scroll_down")
             && modifiers == 0
             && agent == Some("codex")
+            && !self.exited
             && self.review.is_none()
-            && codex_transcript(self.parser.screen());
+        {
+            let view = codex_screen(screen);
+            let down = action == "scroll_down";
+            let opening = self
+                .codex_wheel
+                .as_ref()
+                .and_then(|w| w.opening)
+                .is_some_and(|t| t.elapsed() < Duration::from_secs(1));
+            let start = view == CodexScreen::Prompt && !down && !opening;
+            if start
+                || (opening && view == CodexScreen::Prompt)
+                || matches!(view, CodexScreen::Latest | CodexScreen::Scrolled)
+            {
+                if down && view == CodexScreen::Latest && self.codex_wheel.take().is_some() {
+                    return self.writer.send(vec![0x14]);
+                }
+                let mut bytes = mouse_report(
+                    vt100::MouseProtocolEncoding::Sgr,
+                    if down { 65 } else { 64 },
+                    x,
+                    y,
+                    false,
+                );
+                if start {
+                    bytes.insert(0, 0x14);
+                }
+                self.writer.send(bytes)?;
+                if start {
+                    self.codex_wheel = Some(CodexWheel {
+                        opening: Some(std::time::Instant::now()),
+                        down: None,
+                    });
+                } else if let Some(wheel) = &mut self.codex_wheel {
+                    wheel.down = down.then(std::time::Instant::now);
+                }
+                return Ok(());
+            }
+        }
         #[cfg(target_os = "linux")]
         if self.native.is_some()
             && self.review.is_none()
-            && !transcript_wheel
             && action == "scroll_up"
             && (self.parser.screen().mouse_protocol_mode() == vt100::MouseProtocolMode::None
                 || modifiers & 1 != 0)
@@ -1319,12 +1409,6 @@ impl Terminal {
             self.wheel_review = true;
         }
         let screen = self.parser.screen();
-        let x = ((point[0] - f64::from(self.padding[0])).max(0.) / f64::from(self.cell_size()[0]))
-            as u16
-            + 1;
-        let y = ((point[1] - f64::from(self.padding[1])).max(0.) / f64::from(self.cell_size()[1]))
-            as u16
-            + 1;
         if self.wheel_review
             && action == "scroll_down"
             && self.review.as_ref().is_some_and(|h| h.at_live_end())
@@ -1354,10 +1438,7 @@ impl Terminal {
             }
             return Ok(());
         }
-        if !transcript_wheel
-            && (screen.mouse_protocol_mode() == vt100::MouseProtocolMode::None
-                || modifiers & 1 != 0)
-        {
+        if screen.mouse_protocol_mode() == vt100::MouseProtocolMode::None || modifiers & 1 != 0 {
             if action.starts_with("scroll_") {
                 self.selection = None;
                 let offset = screen.scrollback();
@@ -1447,11 +1528,7 @@ impl Terminal {
             b += 16;
         }
         self.writer.send(mouse_report(
-            if transcript_wheel {
-                vt100::MouseProtocolEncoding::Sgr
-            } else {
-                screen.mouse_protocol_encoding()
-            },
+            screen.mouse_protocol_encoding(),
             b,
             x,
             y,
@@ -1688,21 +1765,47 @@ fn mouse_button_code(button: u8) -> u8 {
     }
 }
 
-fn codex_transcript(screen: &vt100::Screen) -> bool {
-    if !screen.hide_cursor()
-        || screen.scrollback() != 0
-        || screen.mouse_protocol_mode() != vt100::MouseProtocolMode::None
-    {
-        return false;
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CodexScreen {
+    Prompt,
+    Latest,
+    Scrolled,
+    Other,
+}
+
+fn codex_screen(screen: &vt100::Screen) -> CodexScreen {
+    if screen.scrollback() != 0 || screen.mouse_protocol_mode() != vt100::MouseProtocolMode::None {
+        return CodexScreen::Other;
     }
     let (rows, cols) = screen.size();
+    if !screen.hide_cursor() {
+        // The composer keeps the cursor on or below its leading chevron.
+        // Typing a draft hides the shortcut hint but leaves the status line.
+        let (row, _) = screen.cursor_position();
+        let prompt = screen.contents_between(row.saturating_sub(8), 0, row, cols);
+        let status = screen.contents_between(rows.saturating_sub(2), 0, rows - 1, cols);
+        return if row < rows.saturating_sub(1)
+            && row >= rows.saturating_sub(12)
+            && prompt.lines().any(|line| line.starts_with("› "))
+            && (status.contains("? for shortcuts")
+                || (status.contains("GPT-") && status.contains('·')))
+        {
+            CodexScreen::Prompt
+        } else {
+            CodexScreen::Other
+        };
+    }
     let footer = screen.contents_between(rows.saturating_sub(4), 0, rows - 1, cols);
-    // After scrolling away from the bottom, Codex replaces all the
-    // shortcuts with a single hint in the same four-row footer.
-    footer.trim() == "end latest"
-        || (footer.contains("↑/↓ to scroll")
-            && footer.contains("pgup/pgdn")
-            && footer.contains("q close"))
+    if footer.trim() == "end latest" {
+        CodexScreen::Scrolled
+    } else if footer.contains("↑/↓ to scroll")
+        && footer.contains("pgup/pgdn")
+        && footer.contains("q close")
+    {
+        CodexScreen::Latest
+    } else {
+        CodexScreen::Other
+    }
 }
 
 fn mouse_report(
@@ -2291,7 +2394,43 @@ os.write(1, report.hex().encode() + b'\r\n')
         assert!(terminal.parser.screen().contents().contains("history 19"));
     }
     #[test]
-    fn only_codex_transcript_receives_unrequested_wheel_reports() {
+    fn plain_wheel_opens_codex_history_once_and_returns_to_the_prompt() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut t = Terminal::spawn(&["cat".into()], temp.path().join("auto.sock")).unwrap();
+        let (tx, input) = bounded(8);
+        t.writer.tx = tx;
+        let wheel = |t: &mut Terminal, action: &str| {
+            t.pane_pointer(Some("codex"), action, 0, [0., 0.], 0)
+                .unwrap();
+        };
+        t.parser
+            .process("\x1b[21;1H› draft\x1b[23;1H GPT-6 · project\x1b[21;8H".as_bytes());
+        t.pane_pointer(None, "scroll_up", 0, [0., 0.], 0).unwrap();
+        t.pane_pointer(Some("codex"), "scroll_up", 0, [0., 0.], 1)
+            .unwrap();
+        wheel(&mut t, "scroll_down");
+        assert!(input.is_empty());
+        wheel(&mut t, "scroll_up");
+        wheel(&mut t, "scroll_up");
+        assert_eq!(input.try_recv().unwrap(), b"\x14\x1b[<64;1;1M");
+        assert_eq!(input.try_recv().unwrap(), b"\x1b[<64;1;1M");
+        t.parser.process(b"\x1b[?25l\x1b[21;1H\x1b[J");
+        t.update_codex_wheel().unwrap();
+        t.parser.process(b"end latest");
+        t.update_codex_wheel().unwrap();
+        wheel(&mut t, "scroll_down");
+        assert_eq!(input.try_recv().unwrap(), b"\x1b[<65;1;1M");
+        t.update_codex_wheel().unwrap();
+        assert!(input.is_empty());
+        t.parser
+            .process("\x1b[21;1H\x1b[J↑/↓ to scroll · pgup/pgdn\r\nq close".as_bytes());
+        t.update_codex_wheel().unwrap();
+        t.update_codex_wheel().unwrap();
+        assert_eq!(input.try_recv().unwrap(), b"\x14");
+        assert!(input.is_empty());
+    }
+    #[test]
+    fn manually_opened_codex_transcript_receives_only_wheel_reports() {
         let temp = tempfile::tempdir().unwrap();
         let mut terminal =
             Terminal::spawn(&["cat".into()], temp.path().join("transcript.sock")).unwrap();
