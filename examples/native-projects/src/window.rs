@@ -1,7 +1,7 @@
 use winit::platform::wayland::WindowAttributesExtWayland;
 // Native event routing. Workspace commands and modal input are consumed
 // before considering the focused source. No terminal bytes become actions.
-use crate::{App, CH, CW, Layout, chrome};
+use crate::{App, Layout, chrome};
 use anyhow::{Result, anyhow};
 use std::{
     sync::Arc,
@@ -25,10 +25,10 @@ struct WindowState {
     drag: Option<(usize, u16, u16)>,
     error: Option<anyhow::Error>,
 }
-pub fn run() -> Result<()> {
+pub fn run(app: App) -> Result<()> {
     let events = EventLoop::new()?;
     let mut state = WindowState {
-        app: App::new()?,
+        app,
         window: None,
         buffer: None,
         mods: ModifiersState::empty(),
@@ -83,7 +83,11 @@ impl WindowState {
             events.create_window(
                 Window::default_attributes()
                     .with_name("starflux", "starflux")
-                    .with_title("STAR/FLUX · Private workspace")
+                    .with_title(if self.app.live {
+                        "STAR/FLUX · Native"
+                    } else {
+                        "STAR/FLUX · Private workspace"
+                    })
                     .with_window_icon(Some(icon))
                     .with_inner_size(PhysicalSize::new(1240, 800))
                     .with_min_inner_size(PhysicalSize::new(440, 440)),
@@ -110,14 +114,6 @@ impl WindowState {
         }
         let (w, h) = (size.width as u16, size.height as u16);
         let l = Layout::new(&self.app, w, h);
-        let point = |i, x: u16, y: u16| {
-            l.panes.iter().find(|(id, _)| *id == i).map(|(_, r)| {
-                (
-                    (y.saturating_sub(r.y) / CH).min(r.height / CH - 1),
-                    (x.saturating_sub(r.x) / CW).min(r.width / CW - 1),
-                )
-            })
-        };
         let (x, y) = self.mouse;
         let target = l
             .panes
@@ -176,10 +172,13 @@ impl WindowState {
                     return Ok(());
                 };
                 if let Some(p) = a.panes.get_mut(&(a.project, i))
-                    && let Some(end) = point(i, self.mouse.0, self.mouse.1)
+                    && let Some((_, area)) = l.panes.iter().find(|(id, _)| *id == i)
+                    && let Some(end) = p.point(*area, self.mouse.0, self.mouse.1)
                 {
-                    if p.selection.is_none() {
-                        p.select(point(i, sx, sy).unwrap(), true)
+                    if p.selection.is_none()
+                        && let Some(start) = p.point(*area, sx, sy)
+                    {
+                        p.select(start, true)
                     }
                     p.select(end, false)
                 }
@@ -196,9 +195,11 @@ impl WindowState {
                     .map(|h| h.action.clone())
                 {
                     a.action(&cmd)?
+                } else if a.menu.is_some() {
+                    a.action("close")?
                 } else if let Some(i) = target {
                     a.focus(i);
-                    a.capture = a.project != 2;
+                    a.capture = a.available();
                     a.copy = false;
                     a.search = None;
                     a.chrome = None;
@@ -216,13 +217,28 @@ impl WindowState {
                 state: ElementState::Released,
                 ..
             } => self.drag = None,
-            WindowEvent::MouseWheel { delta, .. } if a.menu.is_none() && target.is_some() => {
+            WindowEvent::MouseWheel { delta, .. } => {
                 let amount = match delta {
                     MouseScrollDelta::LineDelta(_, y) => y * 3.,
                     MouseScrollDelta::PixelDelta(p) => p.y as f32 / 20.,
                 };
-                if let Some(p) = a.panes.get_mut(&(a.project, target.unwrap())) {
-                    p.scroll(&mut a.broker, amount.round() as isize)?
+                let delta = amount.round() as isize;
+                if let Some(menu) = a.menu {
+                    a.choice = a
+                        .choice
+                        .saturating_add_signed(-delta)
+                        .min(menu.entries(a).len().saturating_sub(1));
+                    a.chrome = None;
+                } else if x < l.side {
+                    a.sidebar_scroll = a.sidebar_scroll.saturating_add_signed(-delta);
+                    a.clamp_sidebar();
+                    a.chrome = None;
+                } else if let Some(id) = target
+                    && let Some(p) = a.panes.get_mut(&(a.project, id))
+                    && let Err(e) = p.scroll(&mut a.broker, delta)
+                {
+                    a.notice = Some(format!("Scroll unavailable · {e}"));
+                    a.chrome = None;
                 }
             }
             _ => return Ok(()),
@@ -241,16 +257,23 @@ fn key(a: &mut App, e: KeyEvent, m: ModifiersState) -> Result<()> {
         return a.action("release");
     }
     if let Some(menu) = a.menu {
-        let list = menu.entries();
+        let list = menu.entries(a);
         match k {
             Key::Named(Escape) => a.action("close")?,
             Key::Named(Enter) => a.action(&list[a.choice].1)?,
             Key::Named(ArrowDown | Tab) => a.choice = (a.choice + 1) % list.len(),
+            Key::Named(PageDown) => a.choice = (a.choice + 7).min(list.len() - 1),
+            Key::Named(PageUp) => a.choice = a.choice.saturating_sub(7),
+            Key::Named(Home) => a.choice = 0,
+            Key::Named(End) => a.choice = list.len() - 1,
             Key::Named(ArrowUp) => a.choice = (a.choice + list.len() - 1) % list.len(),
             _ => {}
         }
         a.chrome = None;
         return Ok(());
+    }
+    if k == Key::Named(F5) {
+        return a.action("refresh");
     }
     if k == Key::Named(F6) {
         return a.action("capture");
@@ -278,6 +301,8 @@ fn key(a: &mut App, e: KeyEvent, m: ModifiersState) -> Result<()> {
     if ctrl && shift {
         match text.to_ascii_lowercase().as_str() {
             "l" => return a.action("layout"),
+            "s" => return a.action("sessions"),
+            "p" => return a.action("projects"),
             "c" => return a.action("yank"),
             "v" => return a.action("paste"),
             _ => {}
@@ -295,7 +320,9 @@ fn key(a: &mut App, e: KeyEvent, m: ModifiersState) -> Result<()> {
             _ => {}
         }
         let cmd = match text {
-            "i" => "inbox",
+            "s" => "sessions",
+            "t" => "tabs",
+            "m" => "layout",
             "P" => "projects",
             "v" | "z" => "split",
             "n" => "next",
@@ -308,9 +335,18 @@ fn key(a: &mut App, e: KeyEvent, m: ModifiersState) -> Result<()> {
             "2" => "tab1",
             "3" => "tab2",
             "]" | "[" => {
+                let ids: Vec<_> = a
+                    .catalog
+                    .groups
+                    .iter()
+                    .flat_map(|g| g.items.iter())
+                    .copied()
+                    .collect();
+                let at = ids.iter().position(|&i| i == a.project).unwrap_or_default();
+                let n = ids.len();
                 return a.action(&format!(
                     "project{}",
-                    (a.project + if text == "]" { 1 } else { 7 }) % 8
+                    ids[(at + if text == "]" { 1 } else { n - 1 }) % n]
                 ));
             }
             _ => "",
@@ -344,7 +380,16 @@ fn key(a: &mut App, e: KeyEvent, m: ModifiersState) -> Result<()> {
     if !a.capture {
         return Ok(());
     }
+    let app_cursor = a
+        .panes
+        .get(&a.key())
+        .and_then(|p| p.watch.as_ref())
+        .is_some_and(|w| w.application_cursor());
     let bytes = match k {
+        Key::Named(ArrowUp) if app_cursor => "\x1bOA",
+        Key::Named(ArrowDown) if app_cursor => "\x1bOB",
+        Key::Named(ArrowRight) if app_cursor => "\x1bOC",
+        Key::Named(ArrowLeft) if app_cursor => "\x1bOD",
         Key::Named(Enter) => "\r",
         Key::Named(Backspace) => "\x7f",
         Key::Named(Tab) => "\t",

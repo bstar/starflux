@@ -1,4 +1,6 @@
-//! Opt-in native FLUX workspace. Uses only private fixture sources.
+//! Native viewer. Only an explicit fixture run may create disposable PTYs.
+mod catalog;
+use catalog::Catalog;
 mod broker;
 mod chrome;
 mod terminal;
@@ -6,14 +8,9 @@ mod window;
 use anyhow::Result;
 use broker::{Broker, CH, CW};
 use chrome::{Chrome, Layout};
-use starcore::terminal_graphics::renderer::SurfaceOverlayRenderer;
+use starcore::terminal_graphics::renderer::{Backend, SceneRenderer, SurfaceOverlayRenderer};
 use std::{collections::HashMap, time::Instant};
 use terminal::Pane;
-const PROJECTS: [&str; 8] = [
-    "Meridian", "Atlas UI", "Relay", "Tidepool", "Waypoint", "Ember", "Quarry", "Orbit",
-];
-const TABS: [&str; 3] = ["Codex", "Claude Code", "Shell"];
-
 #[derive(Clone, Copy, PartialEq, Debug)]
 struct Project {
     tab: usize,
@@ -23,35 +20,64 @@ struct Project {
 #[derive(Clone, Copy)]
 enum Menu {
     Projects,
-    Inbox,
+    Sessions,
+    Tabs,
     Help,
 }
 impl Menu {
     fn title(self) -> &'static str {
         match self {
             Self::Projects => "Switch project",
-            Self::Inbox => "Attention inbox",
+            Self::Sessions => "Switch session",
+            Self::Tabs => "Switch terminal",
             Self::Help => "Keyboard shortcuts",
         }
     }
-    fn entries(self) -> Vec<(String, String)> {
+    fn entries(self, a: &App) -> Vec<(String, String)> {
         match self {
             Self::Projects => {
-                return PROJECTS
+                let mut v = vec![(
+                    format!("Sessions   ·   {}", a.catalog.session_name),
+                    "sessions".into(),
+                )];
+                for g in &a.catalog.groups {
+                    v.extend(g.items.iter().map(|&i| {
+                        (
+                            format!("{}    ·    {}", a.catalog.projects[i].name, g.name),
+                            format!("project{i}"),
+                        )
+                    }));
+                }
+                return v;
+            }
+            Self::Sessions => {
+                return a
+                    .catalog
+                    .sessions
                     .iter()
                     .enumerate()
-                    .map(|(i, p)| (p.to_string(), format!("project{i}")))
+                    .map(|(i, s)| {
+                        (
+                            format!("{}    ·    {} projects", s.name, s.count),
+                            format!("session{i}"),
+                        )
+                    })
                     .collect();
             }
-            // Trusted fixture metadata only. Opening a notice never writes to a PTY.
-            Self::Inbox => vec![
-                ("Atlas UI     ·    Question pending", "question"),
-                ("Meridian     ·    Approval pending", "approval"),
-                ("Relay     ·    Backend disconnected", "project2"),
-            ],
+            Self::Tabs => {
+                return a
+                    .item()
+                    .tabs
+                    .iter()
+                    .enumerate()
+                    .map(|(i, t)| (t.label.clone(), format!("tab{i}")))
+                    .collect();
+            }
             Self::Help => vec![
                 ("F6     Capture / release", "capture"),
-                ("Ctrl+B   i     Attention inbox", "inbox"),
+                ("Ctrl+B   s     Switch session", "sessions"),
+                ("Ctrl+B   t     Switch terminal", "tabs"),
+                ("F5     Refresh workspace", "refresh"),
                 ("Ctrl+B   Shift+P     Switch project", "projects"),
                 ("Ctrl+B   v     Toggle split", "split"),
                 ("Ctrl+B   n     Next agent", "next"),
@@ -81,8 +107,13 @@ impl Slide {
 struct App {
     compact: bool,
     project: usize,
-    projects: [Project; 8],
-    groups: [bool; 3],
+    projects: Vec<Project>,
+    groups: Vec<bool>,
+    live: bool,
+    catalog: Catalog,
+    sidebar_scroll: usize,
+    notice: Option<String>,
+    remembered: HashMap<String, (String, usize)>,
     search: Option<String>,
     capture: bool,
     clipboard: Option<arboard::Clipboard>,
@@ -96,7 +127,7 @@ struct App {
     slide: Option<Slide>,
     chrome: Option<Chrome>,
     paint: SurfaceOverlayRenderer,
-    chrome_paint: std::cell::RefCell<SurfaceOverlayRenderer>,
+    chrome_paint: std::cell::RefCell<SceneRenderer>,
 }
 impl App {
     fn clipboard(&mut self) -> Option<&mut arboard::Clipboard> {
@@ -105,16 +136,21 @@ impl App {
         }
         self.clipboard.as_mut()
     }
+    #[cfg(test)]
     fn new() -> Result<Self> {
-        Ok(Self {
+        Self::start(Catalog::fixture(), false)
+    }
+    fn start(catalog: Catalog, live: bool) -> Result<Self> {
+        let mut app = Self {
             compact: false,
-            project: 0,
-            projects: [Project {
-                tab: 0,
-                peer: 1,
-                split: false,
-            }; 8],
-            groups: [true; 3],
+            project: catalog.active,
+            groups: catalog.groups.iter().map(|g| g.expanded).collect(),
+            projects: Self::views(&catalog),
+            catalog,
+            live,
+            sidebar_scroll: 0,
+            notice: None,
+            remembered: HashMap::new(),
             search: None,
             capture: true,
             clipboard: None,
@@ -123,14 +159,83 @@ impl App {
             menu: None,
             choice: 0,
             panes: HashMap::new(),
-            broker: Broker::new()?,
+            broker: if live {
+                Broker::live()?
+            } else {
+                Broker::new()?
+            },
             reduced: std::env::args().any(|arg| arg == "--reduced-motion")
                 || std::env::var_os("STARFLUX_REDUCED_MOTION").is_some(),
             slide: None,
             chrome: None,
-            chrome_paint: std::cell::RefCell::new(SurfaceOverlayRenderer::new("DejaVu Sans Mono")),
+            chrome_paint: std::cell::RefCell::new(SceneRenderer::new(Backend::Cpu)?),
             paint: SurfaceOverlayRenderer::new("DejaVu Sans Mono"),
-        })
+        };
+        app.enter(app.project);
+        Ok(app)
+    }
+    fn views(catalog: &Catalog) -> Vec<Project> {
+        catalog
+            .projects
+            .iter()
+            .map(|p| Project {
+                tab: p.active,
+                peer: usize::from(p.active == 0 && p.tabs.len() > 1),
+                split: false,
+            })
+            .collect()
+    }
+    fn item(&self) -> &catalog::Item {
+        &self.catalog.projects[self.project]
+    }
+    fn available(&self) -> bool {
+        if self.live {
+            self.item().tabs[self.current().tab].source.is_some()
+        } else {
+            self.item().status.is_empty()
+        }
+    }
+    fn switch_session(&mut self, index: usize) {
+        if !self.live {
+            return;
+        }
+        let id = &self.catalog.sessions[index].id;
+        let next = match Catalog::load(Some(id)) {
+            Ok(c) => c,
+            Err(e) => {
+                self.notice = Some(e.to_string());
+                return;
+            }
+        };
+        self.remembered.insert(
+            self.catalog.sessions[self.catalog.selected].id.clone(),
+            (
+                self.item().id.clone(),
+                self.item().tabs[self.current().tab].slot,
+            ),
+        );
+        let active = self
+            .remembered
+            .get(id)
+            .and_then(|(key, _)| next.projects.iter().position(|p| &p.id == key))
+            .unwrap_or(next.active);
+        self.panes.clear();
+        self.groups = next.groups.iter().map(|g| g.expanded).collect();
+        self.projects = Self::views(&next);
+        if let Some((key, slot)) = self.remembered.get(id)
+            && next.projects[active].id == *key
+            && let Some(tab) = next.projects[active]
+                .tabs
+                .iter()
+                .position(|t| t.slot == *slot)
+        {
+            self.projects[active].tab = tab;
+            self.projects[active].peer =
+                usize::from(tab == 0 && next.projects[active].tabs.len() > 1);
+        }
+        self.catalog = next;
+        self.sidebar_scroll = 0;
+        self.enter(active);
     }
     fn current(&self) -> Project {
         self.projects[self.project]
@@ -154,11 +259,29 @@ impl App {
             p.peer = p.tab
         }
         p.tab = i;
-        self.copy = false
+        self.search = None;
+        self.copy = false;
+        self.notice = None;
+        self.capture = self.available();
+        self.chrome = None
     }
     fn enter(&mut self, j: usize) {
         self.project = j;
-        self.capture = j != 2;
+        self.capture = self.available();
+        self.search = None;
+        self.notice = None;
+        let mut row = 0;
+        for (g, open) in self.catalog.groups.iter().zip(&mut self.groups) {
+            if let Some(at) = g.items.iter().position(|&i| i == j) {
+                *open = true;
+                let selected = row + at + 1;
+                if selected < self.sidebar_scroll || selected > self.sidebar_scroll + 10 {
+                    self.sidebar_scroll = selected.saturating_sub(4)
+                }
+                break;
+            }
+            row += 1 + if *open { g.items.len() } else { 0 };
+        }
         self.copy = false;
         self.slide = None;
     }
@@ -168,12 +291,11 @@ impl App {
         self.choice = 0;
         self.prefix = false;
         let tab = self.current().tab;
-        let digit = || {
-            cmd.as_bytes()
-                .last()
-                .copied()
-                .unwrap_or(b'0')
-                .saturating_sub(b'0') as usize
+        let count = self.item().tabs.len();
+        let parse = |prefix: &str, limit: usize| {
+            cmd.strip_prefix(prefix)
+                .and_then(|s| s.parse::<usize>().ok())
+                .filter(|i| *i < limit)
         };
         match cmd {
             "layout" => {
@@ -182,26 +304,31 @@ impl App {
             }
             "projects" => {
                 self.menu = Some(Menu::Projects);
-                self.choice = self.project
+                self.choice = Menu::Projects
+                    .entries(self)
+                    .iter()
+                    .position(|(_, cmd)| *cmd == format!("project{}", self.project))
+                    .unwrap_or_default()
             }
             "help" => self.menu = Some(Menu::Help),
-            "inbox" => self.menu = Some(Menu::Inbox),
-            "approval" => {
-                self.enter(0);
-                self.focus(1)
+            "sessions" => {
+                self.menu = Some(Menu::Sessions);
+                self.choice = self.catalog.selected;
             }
-            "question" => {
-                self.enter(1);
-                self.focus(0)
+            "tabs" => {
+                self.menu = Some(Menu::Tabs);
+                self.choice = tab;
             }
+            "refresh" => self.switch_session(self.catalog.selected),
+            "split" if count < 2 => self.notice = Some("This project has one terminal".into()),
             "split" => self.projects[self.project].split = !self.current().split,
-            "next" => self.focus((tab + 1) % 3),
-            "prev" => self.focus((tab + 2) % 3),
+            "next" => self.focus((tab + 1) % count),
+            "prev" => self.focus((tab + count - 1) % count),
             "cycle" => {
                 if self.current().split {
                     self.focus(self.current().peer)
                 } else {
-                    self.focus((tab + 1) % 3)
+                    self.focus((tab + 1) % count)
                 }
             }
             "release" => {
@@ -209,11 +336,14 @@ impl App {
                 self.copy = false
             }
             "capture" => {
-                self.capture = !self.capture && self.project != 2;
+                self.capture = !self.capture && self.available();
+                if self.capture {
+                    self.notice = None;
+                }
                 self.copy = false
             }
             "search" => {
-                if self.project != 2 {
+                if self.available() {
                     self.search = Some(String::new());
                     self.copy = true;
                     self.capture = false;
@@ -227,7 +357,7 @@ impl App {
             }
             "end" => {
                 self.copy = false;
-                self.capture = self.project != 2;
+                self.capture = self.available();
                 let key = self.key();
                 if let Some(p) = self.panes.get_mut(&key) {
                     p.live()
@@ -252,14 +382,36 @@ impl App {
                     self.input(&s, true)?
                 }
             }
-            _ if cmd.starts_with("project") && digit() < 8 => self.enter(digit()),
-            _ if cmd.starts_with("tab") && digit() < 3 => self.focus(digit()),
-            _ if cmd.starts_with("group") && digit() < 3 => {
-                self.groups[digit()] = !self.groups[digit()]
+            _ => {
+                if let Some(i) = parse("session", self.catalog.sessions.len()) {
+                    self.switch_session(i)
+                } else if let Some(i) = parse("project", self.projects.len()) {
+                    self.enter(i)
+                } else if let Some(i) = parse("zoom", count) {
+                    self.focus(i);
+                    self.projects[self.project].split = false;
+                } else if let Some(i) = parse("tab", count) {
+                    self.focus(i)
+                } else if let Some(i) = parse("group", self.groups.len()) {
+                    self.groups[i] = !self.groups[i];
+                    self.clamp_sidebar();
+                }
             }
-            _ => {}
         }
         Ok(())
+    }
+    fn clamp_sidebar(&mut self) {
+        let rows: usize = if self.compact {
+            self.projects.len()
+        } else {
+            self.catalog
+                .groups
+                .iter()
+                .zip(&self.groups)
+                .map(|(g, &open)| 1 + if open { g.items.len() } else { 0 })
+                .sum()
+        };
+        self.sidebar_scroll = self.sidebar_scroll.min(rows.saturating_sub(1));
     }
     fn find(&mut self) {
         let k = self.key();
@@ -272,19 +424,32 @@ impl App {
     }
     fn input(&mut self, s: &str, paste: bool) -> Result<()> {
         let k = self.key();
-        if self.capture && self.menu.is_none() && !self.copy && self.project != 2 {
+        if self.capture && self.menu.is_none() && !self.copy && self.available() {
             let Some(p) = self.panes.get_mut(&k) else {
                 return Ok(());
             };
+            if self.live && !p.watch.as_ref().is_some_and(|w| w.ready_for_input()) {
+                return Ok(());
+            }
             p.live();
-            self.broker.input(&p.source, s, paste)?
+            if let Err(e) = self.broker.input(&p.source, s, paste) {
+                self.capture = false;
+                self.notice = Some(format!("Input unavailable · {e}"));
+                self.chrome = None;
+            }
         }
         Ok(())
     }
     fn scroll(&mut self, n: isize) -> Result<()> {
         let k = self.key();
-        if let Some(p) = self.panes.get_mut(&k) {
-            p.scroll(&mut self.broker, n)?
+        if let Some(p) = self.panes.get_mut(&k)
+            && let Err(e) = p.scroll(&mut self.broker, n)
+        {
+            if !self.live {
+                return Err(e);
+            }
+            self.notice = Some(format!("History unavailable · {e}"));
+            self.chrome = None;
         }
         Ok(())
     }
@@ -296,26 +461,87 @@ impl App {
                 p.cache_clear()
             }
         }
-        if project != 2 {
-            for &(i, r) in &l.panes {
-                let grid = ((r.width / CW).clamp(2, 512), (r.height / CH).clamp(1, 192));
-                let slot = self.panes.entry((project, i));
-                let pane = match slot {
-                    std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
-                    std::collections::hash_map::Entry::Vacant(e) => e.insert(Pane::new(
-                        self.broker.open(PROJECTS[project], TABS[i], grid)?,
-                    )),
-                };
-                pane.attach(&mut self.broker, grid)?;
+        for &(i, r) in &l.panes {
+            let grid = ((r.width / CW).clamp(2, 512), (r.height / CH).clamp(1, 192));
+            let item = &self.catalog.projects[project];
+            let tab = &item.tabs[i];
+            let pane = match self.panes.entry((project, i)) {
+                std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
+                std::collections::hash_map::Entry::Vacant(e) => {
+                    let source = if self.live {
+                        let Some(src) = &tab.source else {
+                            if i == self.projects[project].tab {
+                                self.capture = false;
+                                self.notice =
+                                    Some("No attached local terminal · F5 to refresh".into());
+                            }
+                            continue;
+                        };
+                        src.clone()
+                    } else if item.status.is_empty() {
+                        self.broker.open(&item.name, &tab.label, grid)?
+                    } else {
+                        continue;
+                    };
+                    e.insert(Pane::new(source))
+                }
+            };
+            if let Err(e) = pane.attach(&mut self.broker, grid) {
+                if !self.live {
+                    return Err(e);
+                }
+                if i == self.projects[project].tab {
+                    self.capture = false;
+                    self.notice = Some(format!("Unavailable · {e}"));
+                }
             }
         }
         Ok(())
     }
     fn poll(&mut self) -> Result<bool> {
         let mut dirty = false;
-        for p in self.panes.values_mut() {
-            if let Some(w) = &mut p.watch {
-                dirty |= w.poll()?
+        let selected = self.key();
+        for (key, p) in &mut self.panes {
+            if p.watch.is_none() {
+                continue;
+            }
+            match p.poll() {
+                Ok(d) => {
+                    dirty |= d;
+                    if d && self.live
+                        && let Some(agent) = p.watch.as_ref().and_then(|w| w.agent_label())
+                    {
+                        let tab = &mut self.catalog.projects[key.0].tabs[key.1];
+                        if tab
+                            .label
+                            .strip_prefix("Terminal ")
+                            .is_some_and(|s| s.parse::<usize>().is_ok())
+                        {
+                            tab.label = agent.into();
+                            self.chrome = None;
+                            self.slide = None;
+                        }
+                    }
+                }
+                Err(e) if !self.live => return Err(e),
+                Err(e) => {
+                    eprintln!("STAR/FLUX viewer: {e}");
+                    if *key == selected && p.watch.as_ref().is_some_and(|w| !w.is_closed()) {
+                        self.notice = Some("History unavailable · return to live output".into());
+                        self.chrome = None;
+                    }
+                    dirty = true
+                }
+            }
+            if self.live
+                && selected == *key
+                && p.watch.as_ref().is_none_or(|w| w.is_closed())
+                && self.capture
+            {
+                self.capture = false;
+                self.notice = Some("Terminal disconnected · F5 to reconnect".into());
+                self.chrome = None;
+                dirty = true;
             }
         }
         Ok(dirty)
@@ -341,12 +567,7 @@ impl App {
         if (pos - tab as f32).abs() < 0.001 {
             self.slide = None
         }
-        let x = l.tab_x(0) + (pos * l.tab_w as f32).round() as u16;
-        for y in l.tab_y + 42..l.tab_y + 44 {
-            let start = y as usize * w as usize + x as usize;
-            out[start..start + l.tab_w as usize]
-                .fill(u32::from_str_radix(&chrome::TAB[tab][1..], 16)?);
-        }
+        chrome::underline(self, &l, out, pos);
         for &(i, r) in &l.panes {
             if let Some(p) = self.panes.get_mut(&(self.project, i)) {
                 p.draw(
@@ -359,13 +580,62 @@ impl App {
             }
         }
         if let Some((r, img)) = &c.overlay {
+            // Composite the review design's #080a0db0 scrim over both the
+            // application chrome and the live grid, before painting the menu.
+            for pixel in out.iter_mut() {
+                let mix = |shift: u32, tint: u32| {
+                    ((((*pixel >> shift) & 255) * 79 + tint * 176 + 127) / 255) << shift
+                };
+                *pixel = mix(16, 8) | mix(8, 10) | mix(0, 13);
+            }
             terminal::blit(out, w as usize, img, r.x, r.y)
         }
         Ok(())
     }
 }
 fn main() -> Result<()> {
-    window::run()
+    let mut args = std::env::args().skip(1);
+    let mut fixture = false;
+    let mut session = None;
+    let mut project = None;
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--fixture" => fixture = true,
+            "--session" => {
+                session = Some(
+                    args.next()
+                        .ok_or_else(|| anyhow::anyhow!("Missing session id"))?,
+                )
+            }
+            "--project" => {
+                project = Some(
+                    args.next()
+                        .ok_or_else(|| anyhow::anyhow!("Missing project id"))?,
+                )
+            }
+            "--reduced-motion" => {}
+            "--help" | "-h" => {
+                println!(
+                    "Usage: starflux-native [--session ID] [--project ID] [--reduced-motion] [--fixture]"
+                );
+                return Ok(());
+            }
+            _ => anyhow::bail!("Unknown option: {arg}"),
+        }
+    }
+    let mut catalog = if fixture {
+        Catalog::fixture()
+    } else {
+        Catalog::load(session.as_deref())?
+    };
+    if let Some(id) = project {
+        catalog.active = catalog
+            .projects
+            .iter()
+            .position(|p| p.id == id || p.name == id)
+            .ok_or_else(|| anyhow::anyhow!("Unknown project {id}"))?;
+    }
+    window::run(App::start(catalog, !fixture)?)
 }
 #[cfg(test)]
 mod tests;

@@ -1,6 +1,6 @@
 //! Viewer state belongs to a source, never to a particular chrome layout.
 use crate::broker::*;
-use anyhow::Result;
+use anyhow::{Result, anyhow};
 use serde_json::Value;
 use starcore::{
     image::{Rgba, RgbaImage},
@@ -14,14 +14,28 @@ use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 type Point = (u16, u16); // row, column
 type Selection = (Point, Point);
+type CachedRow = (Row, Option<(u16, u16)>, RgbaImage);
+
+struct PendingHistory {
+    rx: std::sync::mpsc::Receiver<Result<vt100::Parser>>,
+    offset: usize,
+    query: String,
+}
+
 pub struct Pane {
     pub source: Value,
     pub watch: Option<Watch>,
     pub selection: Option<Selection>,
     frozen: Option<Vec<Option<Row>>>,
     review: Option<vt100::Parser>,
+    pending: Option<PendingHistory>,
+    freeze_cursor: Option<[u16; 2]>,
+    review_top: u16,
+    viewport: Grid,
+    live_source: bool,
     pub offset: usize,
-    cache: Vec<Option<(Row, Option<(u16, u16)>, RgbaImage)>>,
+    cache: Vec<Option<CachedRow>>,
+    cache_view: (u16, u16, u16),
 }
 impl Pane {
     pub fn cache_clear(&mut self) {
@@ -34,46 +48,114 @@ impl Pane {
             selection: None,
             frozen: None,
             review: None,
+            pending: None,
+            freeze_cursor: None,
+            review_top: 0,
+            viewport: (0, 0),
+            live_source: false,
             offset: 0,
             cache: vec![],
+            cache_view: (0, 0, 0),
         }
     }
     pub fn attach(&mut self, b: &mut Broker, grid: Grid) -> Result<()> {
-        if self.watch.as_ref().is_none_or(|w| w.grid != grid) {
+        self.live_source = b.is_live();
+        if self.watch.is_none() || (!self.live_source && self.viewport != grid) {
             self.watch = None;
             self.watch = Some(b.watch(&self.source, grid)?);
             self.cache.clear();
         }
+        self.viewport = grid;
         Ok(())
     }
+
+    pub fn poll(&mut self) -> Result<bool> {
+        let updated = self
+            .watch
+            .as_mut()
+            .map(Watch::poll)
+            .transpose()?
+            .unwrap_or(false);
+        if let Some(pending) = &self.pending {
+            match pending.rx.try_recv() {
+                Ok(result) => {
+                    let pending = self.pending.take().unwrap();
+                    self.review = Some(result?);
+                    self.apply_review(pending.offset);
+                    self.find(&pending.query);
+                    return Ok(true);
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => (),
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.pending = None;
+                    return Err(anyhow!("Terminal history request disconnected"));
+                }
+            }
+        }
+        Ok(updated)
+    }
+
     pub fn live(&mut self) {
         self.review = None;
         self.frozen = None;
+        self.pending = None;
+        self.freeze_cursor = None;
         self.selection = None;
         self.offset = 0
     }
     pub fn scroll(&mut self, b: &mut Broker, by: isize) -> Result<()> {
         let Some(w) = &self.watch else { return Ok(()) };
-        let next = self.offset.saturating_add_signed(by);
+        let next = self
+            .pending
+            .as_ref()
+            .map_or(self.offset, |p| p.offset)
+            .saturating_add_signed(by);
         if next == 0 {
             self.live();
             return Ok(());
         }
         if self.review.is_none() {
-            let mut parser = vt100::Parser::new(w.grid.1, w.grid.0, 1100);
-            let bytes = b.history(&self.source)?;
-            parser.process(bytes.strip_suffix(b"\r\n").unwrap_or(&bytes));
-            self.review = Some(parser)
+            if let Some(pending) = &mut self.pending {
+                pending.offset = next;
+                return Ok(());
+            }
+            if w.rows.is_empty() || w.is_closed() {
+                return Ok(());
+            }
+            self.freeze_cursor = w.viewport_cursor();
+            self.review_top = self.live_top();
+            match b.history(&self.source, w.grid)? {
+                History::Ready(parser) => self.review = Some(*parser),
+                History::Pending(rx) => {
+                    self.pending = Some(PendingHistory {
+                        rx,
+                        offset: next,
+                        query: String::new(),
+                    });
+                    return Ok(());
+                }
+            }
         }
+        self.apply_review(next);
+        Ok(())
+    }
+
+    fn apply_review(&mut self, offset: usize) {
         let parser = self.review.as_mut().unwrap();
-        parser.screen_mut().set_scrollback(next);
+        self.review_top = self
+            .review_top
+            .min(parser.screen().size().0.saturating_sub(1));
+        parser.screen_mut().set_scrollback(offset);
         self.offset = parser.screen().scrollback();
         self.selection = None;
-        self.frozen = Some(history_rows(parser.screen()));
-        Ok(())
+        self.frozen = Some(history_rows(parser.screen(), self.review_top));
     }
     pub fn find(&mut self, query: &str) {
         self.selection = None;
+        if let Some(pending) = &mut self.pending {
+            query.clone_into(&mut pending.query);
+            return;
+        }
         if query.is_empty() {
             return;
         }
@@ -84,10 +166,10 @@ impl Pane {
         screen.set_scrollback(usize::MAX);
         let max = screen.scrollback();
         let (h, _) = screen.size();
-        for n in 0..max + h as usize {
-            let offset = n.saturating_sub(h as usize - 1);
+        for absolute in (0..max + usize::from(h)).rev() {
+            let offset = max.saturating_sub(absolute);
             screen.set_scrollback(offset);
-            let y = (h as usize - 1).saturating_sub(n) as u16;
+            let y = absolute.saturating_sub(max) as u16;
             let line = screen
                 .rows(0, screen.size().1)
                 .nth(y as usize)
@@ -95,10 +177,13 @@ impl Pane {
             if let Some(index) = line.find(query) {
                 let start = line[..index].width() as u16;
                 self.offset = offset;
-                self.frozen = Some(history_rows(screen));
+                self.review_top = y.saturating_sub(self.viewport.1.saturating_sub(1));
+                let local_y = y - self.review_top;
+                self.freeze_cursor = Some([start, local_y]);
+                self.frozen = Some(history_rows(screen, self.review_top));
                 self.selection = Some((
-                    (y, start),
-                    (y, start + (query.width() as u16).saturating_sub(1)),
+                    (local_y, start),
+                    (local_y, start + (query.width() as u16).saturating_sub(1)),
                 ));
                 return;
             }
@@ -108,7 +193,8 @@ impl Pane {
     pub fn select(&mut self, point: Point, start: bool) {
         if start {
             if self.review.is_none() {
-                self.frozen = self.watch.as_ref().map(|w| w.rows.clone())
+                self.frozen = Some(self.rows().to_vec());
+                self.freeze_cursor = self.watch.as_ref().and_then(Watch::viewport_cursor);
             }
             self.selection = Some((point, point))
         } else if let Some(sel) = &mut self.selection {
@@ -118,8 +204,49 @@ impl Pane {
     pub fn rows(&self) -> &[Option<Row>] {
         self.frozen
             .as_deref()
-            .or_else(|| self.watch.as_ref().map(|w| w.rows.as_slice()))
+            .or_else(|| {
+                self.watch
+                    .as_ref()?
+                    .rows
+                    .get(usize::from(self.live_top())..)
+            })
             .unwrap_or_default()
+    }
+
+    fn live_top(&self) -> u16 {
+        let Some(watch) = self.watch.as_ref() else {
+            return 0;
+        };
+        let visible = self.viewport.1;
+        let max_top = watch.grid.1.saturating_sub(visible);
+        let below = visible.saturating_sub(1).min(3);
+        watch.viewport_cursor().map_or(0, |[_, row]| {
+            (row + 1 + below).saturating_sub(visible).min(max_top)
+        })
+    }
+
+    fn horizontal(&self, area: R, columns: u16) -> (u16, u16, u16) {
+        let cw = if self.live_source {
+            (area.width / columns).clamp(7, CW)
+        } else {
+            CW
+        };
+        let visible = (area.width / cw).min(columns);
+        let cursor = if self.frozen.is_some() {
+            self.freeze_cursor
+        } else {
+            self.watch.as_ref().and_then(Watch::viewport_cursor)
+        };
+        let left = cursor.map_or(0, |[x, _]| (x + 1).saturating_sub(visible));
+        (cw, visible, left.min(columns - visible))
+    }
+
+    pub fn point(&self, area: R, x: u16, y: u16) -> Option<Point> {
+        let (cw, visible, left) = self.horizontal(area, self.watch.as_ref()?.grid.0);
+        let col = x.checked_sub(area.x)? / cw;
+        let row = y.checked_sub(area.y)? / CH;
+        (col < visible && row < area.height / CH && usize::from(row) < self.rows().len())
+            .then_some((row, left + col))
     }
     fn range(&self, y: u16) -> Option<(u16, u16)> {
         let (a, b) = self.selection?;
@@ -157,18 +284,35 @@ impl Pane {
         focused: bool,
     ) -> Result<()> {
         let Some(w) = &self.watch else { return Ok(()) };
-        let (cols, rows) = w.grid;
-        self.cache.resize_with(rows as usize, || None);
-        for i in 0..rows as usize {
+        let (cw, cols, left) = self.horizontal(area, w.grid.0);
+        let top = self.live_top();
+        if cols == 0 {
+            return Ok(());
+        }
+        let rows = area.height / CH;
+        if self.cache_view != (cw, cols, left) {
+            self.cache.clear();
+            self.cache_view = (cw, cols, left);
+        }
+        self.cache.resize_with(usize::from(rows), || None);
+        let visible = self
+            .frozen
+            .as_deref()
+            .unwrap_or_else(|| w.rows.get(usize::from(top)..).unwrap_or_default());
+        for (i, row) in visible.iter().take(usize::from(rows)).enumerate() {
             let range = self.range(i as u16);
-            let Some(Some(row)) = self.frozen.as_ref().unwrap_or(&w.rows).get(i) else {
+            let Some(row) = row else {
                 continue;
             };
             if self.cache[i]
                 .as_ref()
                 .is_none_or(|(old, sel, _)| old != row || *sel != range)
             {
-                self.cache[i] = Some((row.clone(), range, render_row(paint, row, cols, range)?))
+                self.cache[i] = Some((
+                    row.clone(),
+                    range,
+                    render_row(paint, row, (cw, cols, left), range)?,
+                ))
             }
             let pix = &self.cache[i].as_ref().unwrap().2;
             blit(out, stride, pix, area.x, area.y + i as u16 * CH)
@@ -176,11 +320,12 @@ impl Pane {
         if focused
             && self.frozen.is_none()
             && let Some([x, y]) = w.cursor
-            && x < cols
-            && y < rows
+            && (left..left + cols).contains(&x)
+            && (top..top + rows).contains(&y)
         {
-            let start = (area.y + y * CH + CH - 2) as usize * stride + (area.x + x * CW) as usize;
-            out[start..start + CW as usize].fill(0x84d6ff);
+            let start = usize::from(area.y + (y - top) * CH + CH - 2) * stride
+                + usize::from(area.x + (x - left) * cw);
+            out[start..start + usize::from(cw)].fill(0x84d6ff);
         }
         Ok(())
     }
@@ -214,15 +359,15 @@ fn hex(c: [u8; 3]) -> String {
 fn render_row(
     paint: &mut SurfaceOverlayRenderer,
     row: &Row,
-    cols: u16,
+    (cw, cols, left): (u16, u16, u16),
     sel: Option<(u16, u16)>,
 ) -> Result<RgbaImage> {
-    let mut surface = Surface::new(cols * CW, CH, hex(BG)).with_physical_text();
+    let mut surface = Surface::new(cols * cw, CH, hex(BG)).with_physical_text();
     glyphs(row, |x, width, g, run| {
-        if x >= cols {
+        if x < left || x + width > left + cols {
             return;
         }
-        let rect = R::new(x * CW, 0, width.min(cols - x) * CW, CH);
+        let rect = R::new((x - left) * cw, 0, width * cw, CH);
         let (mut fg, mut bg) = (run.foreground, run.background);
         if run.attributes & 16 != 0 {
             std::mem::swap(&mut fg, &mut bg)
@@ -240,7 +385,7 @@ fn render_row(
             surface.fill(rect, &hex(bg), 0)
         }
         if g != " " {
-            surface.text(rect, g, &hex(fg), 14, run.attributes & 1 != 0);
+            surface.text(rect, g, &hex(fg), cw + 5, run.attributes & 1 != 0);
             if let Some(Primitive::Text { mono, .. }) = surface.nodes.last_mut() {
                 *mono = true
             }
@@ -249,7 +394,7 @@ fn render_row(
             surface.fill(R::new(rect.x, CH - 2, rect.width, 1), &hex(fg), 0)
         }
     });
-    let base = RgbaImage::from_pixel((cols * CW).into(), CH.into(), Rgba([22, 24, 26, 255]));
+    let base = RgbaImage::from_pixel((cols * cw).into(), CH.into(), Rgba([22, 24, 26, 255]));
     paint.render(&base, &surface)
 }
 fn color(c: vt100::Color, default: [u8; 3]) -> [u8; 3] {
@@ -265,9 +410,9 @@ fn color(c: vt100::Color, default: [u8; 3]) -> [u8; 3] {
         }
     }
 }
-fn history_rows(s: &vt100::Screen) -> Vec<Option<Row>> {
+fn history_rows(s: &vt100::Screen, top: u16) -> Vec<Option<Row>> {
     let (rows, cols) = s.size();
-    (0..rows)
+    (top..rows)
         .map(|y| {
             let mut row = Row {
                 index: y,

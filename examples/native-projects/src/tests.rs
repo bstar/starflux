@@ -73,9 +73,15 @@ fn switch_preserves_pty_draft_split_scroll_selection_and_routing() -> Result<()>
         a.action("layout")?;
         a.sync(&Layout::new(&a, width, 880))?;
         wait(&mut a, |a| {
-            [0, 1]
-                .iter()
-                .all(|&i| a.panes[&(0, i)].watch.as_ref().unwrap().rows[0].is_some())
+            [0, 1].iter().all(|&i| {
+                a.panes[&(0, i)]
+                    .watch
+                    .as_ref()
+                    .unwrap()
+                    .rows
+                    .first()
+                    .is_some_and(Option::is_some)
+            })
         })?;
         assert_eq!(a.current(), state);
         assert_eq!(a.panes[&(0, 0)].source, first);
@@ -111,14 +117,17 @@ fn render_both_widths_and_overlays() -> Result<()> {
     for (w, h) in [(440, 440), (440, 840), (1500, 880)] {
         for compact in [false, true] {
             a.compact = compact;
-            for action in ["close", "split", "inbox", "projects", "help"] {
+            for action in ["close", "split", "sessions", "tabs", "projects", "help"] {
                 a.action(action)?;
                 let mut out = vec![0; w * h];
                 a.draw(w as u16, h as u16, &mut out)?;
                 let chrome = a.chrome.as_ref().unwrap();
                 chrome.hits.validate()?;
                 assert!(chrome.hits.hits.iter().any(|h| h.action == "layout"));
-                assert_eq!(out[(h - 40) * w], 0x3a4046);
+                assert_eq!(
+                    out[(h - 40) * w],
+                    if a.menu.is_some() { 0x16191d } else { 0x353b40 }
+                );
             }
         }
     }
@@ -153,5 +162,93 @@ fn quiet_input_under_stream_and_history_search() -> Result<()> {
     assert!(!text(&a, 0).contains("echo-"));
     assert!(!text(&a, 0).contains("sample 099"));
     println!("Quiet PTY input to parsed response (ms, 5 ms polling): {latencies:?}");
+    Ok(())
+}
+
+#[test]
+fn menu_uses_complete_indices_and_current_portfolio_order() -> Result<()> {
+    let mut c = Catalog::fixture();
+    for i in 8..55 {
+        let mut item = Catalog::fixture().projects.remove(0);
+        item.id = format!("project-{i}");
+        item.name = format!("Project {i}");
+        c.projects.push(item);
+        c.groups[2].items.push(i);
+    }
+    let mut a = App::start(c, false)?;
+    a.action("project42")?;
+    assert_eq!(a.project, 42);
+    a.action("projects")?;
+    let menu = a.menu.unwrap();
+    assert_eq!(menu.entries(&a)[a.choice].1, "project42");
+    a.action("project999")?;
+    assert_eq!(a.project, 42);
+    a.action("sessions")?;
+    assert_eq!(a.menu.unwrap().entries(&a)[a.choice].1, "session0");
+    a.action("close")?;
+    a.action("split")?;
+    a.action("zoom1")?;
+    assert!(!a.current().split);
+    assert_eq!(a.current().tab, 1);
+    Ok(())
+}
+
+/// Explicit local check. No PTY input, resize, launch or workspace writes.
+#[test]
+#[ignore = "requires an existing local FLUX workspace and broker"]
+fn observe_existing_workspace() -> Result<()> {
+    let mut a = App::start(Catalog::load(None)?, true)?;
+    let sid = a.catalog.selected;
+    let project = a.item().id.clone();
+    let name = a.item().name.clone();
+    let source = a.item().tabs[a.current().tab].source.clone();
+    let observe = |a: &mut App| -> Result<()> {
+        for compact in [false, true] {
+            a.compact = compact;
+            a.chrome = None;
+            let mut pixels = vec![0; 1343 * 1020];
+            a.draw(1343, 1020, &mut pixels)?;
+            wait(a, |a| {
+                a.panes
+                    .get(&a.key())
+                    .and_then(|p| p.watch.as_ref())
+                    .is_some_and(|w| {
+                        !w.rows.is_empty() && w.rows.iter().flatten().any(|r| !r.runs.is_empty())
+                    })
+            })?;
+            a.draw(1343, 1020, &mut pixels)?;
+            assert!(a.notice.is_none(), "{:?}", a.notice);
+            assert_eq!(a.panes[&a.key()].source, *source.as_ref().unwrap());
+            let hits = &a.chrome.as_ref().unwrap().hits;
+            hits.validate()?;
+            assert!(hits.hits.iter().any(|h| h.action == "sessions"));
+            assert!(!hits.hits.iter().any(|h| h.action == "inbox"));
+            a.action("sessions")?;
+            a.draw(1343, 1020, &mut pixels)?;
+            let hits = &a.chrome.as_ref().unwrap().hits;
+            let row = hits
+                .hits
+                .iter()
+                .find(|h| h.action == format!("session{sid}"))
+                .unwrap();
+            assert_eq!(
+                hits.hit(row.rect.x + 2, row.rect.y + 2).unwrap().action,
+                row.action
+            );
+            a.action("close")?;
+        }
+        Ok(())
+    };
+    observe(&mut a)?;
+    let second = (sid + 1) % a.catalog.sessions.len();
+    if second != sid {
+        a.action(&format!("session{second}"))?;
+        assert_eq!(a.catalog.selected, second);
+        assert!(a.panes.is_empty());
+        a.action(&format!("session{sid}"))?;
+        assert_eq!(a.item().id, project);
+        observe(&mut a)?;
+    }
+    println!("Restored project {name} and original PTY in both layouts");
     Ok(())
 }

@@ -802,6 +802,8 @@ dependencies = [
  "anyhow",
  "arboard",
  "base64",
+ "libc",
+ "serde",
  "serde_json",
  "softbuffer",
  "starcore",
