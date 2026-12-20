@@ -850,6 +850,26 @@ impl Workspace {
             })
             .collect()
     }
+    fn can_close_tab(&self, pane: usize) -> bool {
+        !self.config.externally_owned(pane)
+            && self.native_retirement_supported(pane)
+            && self
+                .health
+                .get(&(self.config.workspace.clone(), pane))
+                .is_some_and(|h| h["alive"] == true)
+    }
+    fn middle_click_tab(&mut self, hit: &str) -> Result<bool> {
+        let Some(pane) = hit
+            .strip_prefix("terminal:")
+            .and_then(|s| s.parse::<usize>().ok())
+        else {
+            return Ok(false);
+        };
+        if self.can_close_tab(pane) {
+            self.action(&format!("terminate-terminal:{pane}"))?;
+        }
+        Ok(true)
+    }
     fn native_retirement_supported(&self, pane: usize) -> bool {
         !self.state.native_sources.contains_key(&pane)
             || self
@@ -3919,16 +3939,6 @@ impl Workspace {
                     .then(|| item("Move to project…", "", format!("pane-project:{id}:menu"))),
                 )
                 .chain(
-                    (!self.config.externally_owned(id) && self.native_retirement_supported(id))
-                        .then(|| {
-                            item(
-                                "Terminate terminal…",
-                                "Stop terminal",
-                                format!("terminate-terminal:{id}"),
-                            )
-                        }),
-                )
-                .chain(
                     (self
                         .state
                         .plugin_overlay
@@ -3971,6 +3981,20 @@ impl Workspace {
         };
         self.release();
         let mut items = items;
+        if let Some(id) = target
+            .and_then(|t| t.strip_prefix("terminal:"))
+            .and_then(|id| id.parse::<usize>().ok())
+            .filter(|id| self.can_close_tab(*id))
+        {
+            items.insert(
+                1,
+                item(
+                    "Close tab…",
+                    "Stop terminal",
+                    format!("terminate-terminal:{id}"),
+                ),
+            );
+        }
         if self.cells {
             let project = target.and_then(|t| t.strip_prefix("project:"));
             if let Some(id) = project {
@@ -5348,6 +5372,11 @@ impl Workspace {
             },
             space: self.state.space,
             projects,
+            closable_terminals: terminals
+                .iter()
+                .map(|(pane, _)| *pane)
+                .filter(|pane| self.can_close_tab(*pane))
+                .collect(),
             terminals,
             terminal_status,
             terminal: self.state.terminal,
@@ -5818,7 +5847,14 @@ impl Workspace {
                         }
                     }
                 } else {
-                    self.open_context_menu(hit.as_deref(), [point[0] as u16, point[1] as u16]);
+                    let tab = hit
+                        .as_deref()
+                        .and_then(|s| s.strip_prefix("terminate-terminal:"))
+                        .map(|id| format!("terminal:{id}"));
+                    self.open_context_menu(
+                        tab.as_deref().or(hit.as_deref()),
+                        [point[0] as u16, point[1] as u16],
+                    );
                 }
                 return Ok(());
             }
@@ -5933,6 +5969,7 @@ impl Workspace {
                 }
                 Input::Pointer {
                     action,
+                    button,
                     pixel,
                     x,
                     y,
@@ -5950,6 +5987,9 @@ impl Workspace {
                         .find(|h| h.rect.contains(point[0] as u16, point[1] as u16))
                         .map(|h| h.action.clone());
                     if let Some(action) = action {
+                        if button == 2 && self.middle_click_tab(&action)? {
+                            return Ok(());
+                        }
                         self.action(&action)?;
                     }
                 }

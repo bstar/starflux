@@ -85,6 +85,7 @@ fn key_action(action: &str) -> Option<&'static str> {
 fn primary(action: &str) -> bool {
     action.starts_with("rename-tab:")
         || action.starts_with("close-pane:")
+        || action.starts_with("terminate-terminal:")
         || action.starts_with("restart-terminal:")
         || action == "terminal:new"
         || action.strip_prefix("pane-target:").is_some_and(|rest| {

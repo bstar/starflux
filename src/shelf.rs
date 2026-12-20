@@ -354,6 +354,7 @@ pub struct Model<'a> {
     pub projects: Vec<ProjectTab<'a>>,
     pub terminals: Vec<(usize, String)>,
     pub terminal_status: std::collections::BTreeMap<usize, String>,
+    pub closable_terminals: std::collections::BTreeSet<usize>,
     pub terminal: usize,
     pub terminal_font_size: String,
     pub split: bool,
@@ -607,7 +608,17 @@ impl Pen {
         );
         self.hit(r, action)
     }
-    fn tab(&mut self, r: R, text: &str, action: impl Into<String>, t: &Appearance, selected: bool) {
+    fn tab(
+        &mut self,
+        r: R,
+        text: &str,
+        action: impl Into<String>,
+        t: &Appearance,
+        selected: bool,
+        close: Option<usize>,
+    ) {
+        let reserved = if close.is_some() { 22 } else { 0 };
+        self.hit(r, action);
         // The active tab interrupts the shared baseline with a square, open-bottom
         // outline. All labels share the same centered text box and neutral ink.
         let ink = t.tab_color();
@@ -627,7 +638,7 @@ impl Pen {
                 R::new(
                     pill.x + radius,
                     pill.y,
-                    pill.width.saturating_sub(2 * radius),
+                    pill.width.saturating_sub(2 * radius + reserved),
                     pill.height,
                 ),
                 text,
@@ -635,29 +646,32 @@ impl Pen {
                 12,
                 selected,
             );
-            self.hit(r, action);
-            return;
+        } else {
+            if selected {
+                self.fill(r, &t.bg);
+                self.fill(R::new(r.x, r.y, r.width, 1), &ink);
+                self.fill(R::new(r.x, r.y, 1, r.height), &ink);
+                self.fill(R::new(r.x + r.width - 1, r.y, 1, r.height), &ink);
+            }
+            let inset = 2;
+            self.centered_text(
+                R::new(
+                    r.x + 12,
+                    r.y + inset,
+                    r.width.saturating_sub(24 + reserved),
+                    r.height.saturating_sub(4),
+                ),
+                text,
+                &ink,
+                12,
+                false,
+            );
         }
-        if selected {
-            self.fill(r, &t.bg);
-            self.fill(R::new(r.x, r.y, r.width, 1), &ink);
-            self.fill(R::new(r.x, r.y, 1, r.height), &ink);
-            self.fill(R::new(r.x + r.width - 1, r.y, 1, r.height), &ink);
+        if let Some(id) = close {
+            let button = R::new(r.x + r.width - 29, r.y, 24, r.height);
+            self.centered_text(button, "×", &t.muted, 14, false);
+            self.hit(button, format!("terminate-terminal:{id}"));
         }
-        let inset = 2;
-        self.centered_text(
-            R::new(
-                r.x + 12,
-                r.y + inset,
-                r.width.saturating_sub(24),
-                r.height.saturating_sub(4),
-            ),
-            text,
-            &ink,
-            12,
-            false,
-        );
-        self.hit(r, action);
     }
     fn diagonal_grid(&mut self, bounds: R, color: &str) {
         const PERIOD: u16 = 34; // 24px perpendicular spacing, rotated by 45°.
@@ -2087,7 +2101,15 @@ fn body_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surface)
             .collect::<Vec<_>>();
         let widths: Vec<_> = labels
             .iter()
-            .map(|label| (label.chars().count() as u16 * 8 + 34).clamp(90, 240))
+            .zip(&m.terminals)
+            .map(|(label, (id, _))| {
+                let extra = if m.closable_terminals.contains(id) {
+                    22
+                } else {
+                    0
+                };
+                (label.chars().count() as u16 * 8 + 34 + extra).clamp(90, 240)
+            })
             .collect();
         let available = l.width.saturating_sub(controls + x + TAB_TAIL + 12);
         let overflow = widths.iter().map(|w| u32::from(*w)).sum::<u32>() > u32::from(available);
@@ -2153,6 +2175,7 @@ fn body_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surface)
                 format!("terminal:{id}"),
                 t,
                 *id == m.terminal,
+                m.closable_terminals.contains(id).then_some(*id),
             );
             x += width
         }
@@ -2294,6 +2317,7 @@ fn body_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surface)
                 app.action.clone(),
                 t,
                 app.selected,
+                None,
             );
             x += 160;
         }
@@ -3961,6 +3985,7 @@ mod tests {
             "terminal:1",
             &theme,
             true,
+            None,
         );
         let radius = (SOFT_TAB_HEIGHT - 6) / 2;
         for node in &pen.surface.nodes {
@@ -3971,6 +3996,29 @@ mod tests {
                     "{rect:?}"
                 );
             }
+        }
+    }
+    #[test]
+    fn tab_close_hit_is_separate_from_the_label_in_both_shapes() {
+        for soft in [true, false] {
+            let mut theme = Appearance::load("harbor").unwrap();
+            theme.soft = soft;
+            let mut pen = Pen::new(400, 100, "transparent").themed(&theme);
+            let tab = R::new(10, 10, 130, 32);
+            pen.tab(tab, "Shell", "terminal:7", &theme, true, Some(7));
+            let action = |x| {
+                pen.surface
+                    .hits
+                    .iter()
+                    .rev()
+                    .find(|h| h.rect.contains(x, 25))
+                    .unwrap()
+                    .action
+                    .as_str()
+            };
+            assert_eq!(action(50), "terminal:7");
+            assert_eq!(action(123), "terminate-terminal:7");
+            pen.surface.validate().unwrap();
         }
     }
     #[test]
@@ -3986,6 +4034,7 @@ mod tests {
                 "terminal:1",
                 &theme,
                 true,
+                None,
             );
             pen.surface.validate().unwrap();
             let rounded = pen
@@ -4143,6 +4192,7 @@ mod tests {
                     projects: vec![],
                     terminals: vec![(0, "Shell".into())],
                     terminal_status: Default::default(),
+                    closable_terminals: Default::default(),
                     terminal: 0,
                     terminal_font_size: "16px".into(),
                     split: false,
@@ -4333,6 +4383,7 @@ mod tests {
                     .collect(),
                 terminals: vec![(0, "Shell".into())],
                 terminal_status: Default::default(),
+                closable_terminals: Default::default(),
                 terminal: 0,
                 terminal_font_size: "14.7px".into(),
                 split: false,

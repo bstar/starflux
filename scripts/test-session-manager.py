@@ -2661,10 +2661,23 @@ GLib.MainLoop().run()
             assert staged.exists(),'reader removed an unpublished temporary action'
             assert len(a.snapshot()['project_state']['terminals'])==4,('unpublished action changed membership',a.snapshot()['project_state']['terminals'])
             staged.unlink();a.key('escape');wait(lambda:not a.snapshot().get('context_menu'),'queue publication test did not close help')
-            a.action('terminate-terminal:1');wait(lambda:a.snapshot().get('modal_open'),'termination confirmation missing')
+            def click_tab(action,button):
+                if args.cells:
+                    a.action('terminate-terminal:1')
+                    return
+                tile,rect=wait(lambda:next(((c['rect'],h['rect']) for c in a.scene['components'] if c['kind']=='surface'
+                                      for h in c['surface'].get('hits',[]) if h['action']==action),None),
+                          'missing tab control '+action)
+                # Hit rectangles are relative to the cropped surface tile.
+                v=a.scene['viewport']
+                point=[tile['x']*v['width']//v['columns']+rect['x']+rect['width']//2,
+                       tile['y']*v['height']//v['rows']+rect['y']+rect['height']//2]
+                for event in ('down','up'):
+                    a.input(dict(kind='pointer',action=event,button=button,x=point[0]//10,y=point[1]//20,pixel=point,modifiers=0))
+            click_tab('terminate-terminal:1',0);wait(lambda:a.snapshot().get('modal_open'),'termination confirmation missing')
             a.key('escape');wait(lambda:not a.snapshot().get('modal_open'),'termination did not cancel')
             assert alive(pids[1]),'canceling termination stopped a terminal'
-            a.action('terminate-terminal:1');wait(lambda:a.snapshot().get('modal_open'),'stale confirmation test did not open')
+            click_tab('terminal:1',2);wait(lambda:a.snapshot().get('modal_open'),'stale confirmation test did not open')
             b.action('terminal:1');wait(lambda:b.snapshot()['active']==1,'other view did not select termination target')
             b.key('char:d',2);wait(lambda:1 not in a.snapshot()['project_state']['terminals'],'old terminal did not exit')
             b.action('terminal:new');wait(lambda:b.snapshot()['active']==1 and 1 in a.snapshot()['project_state']['terminals'],'terminal slot did not recycle')

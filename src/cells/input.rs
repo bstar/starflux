@@ -282,6 +282,9 @@ impl Workspace {
                 if action == "down"
                     && let Some(control) = &hit
                 {
+                    if button == 2 && self.middle_click_tab(&control.action)? {
+                        return Ok(());
+                    }
                     if button == 1 {
                         self.open_context_menu(Some(&control.action), [x, y]);
                     } else {

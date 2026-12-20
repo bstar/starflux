@@ -348,6 +348,7 @@ mod tests {
                 .collect(),
             terminals: vec![(0, "Agent".into()), (1, "Build".into())],
             terminal_status: Default::default(),
+            closable_terminals: Default::default(),
             terminal: 0,
             terminal_font_size: "12pt".into(),
             split: false,
