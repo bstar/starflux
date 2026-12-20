@@ -6,6 +6,14 @@ Press **Ctrl+B**, release it, then **/** to search history or **Space** to enter
 
 Scroll up over a terminal to review its history. Hold **Shift** if the program handles mouse input. The first wheel tick counts even while history loads. If there are no older rows, the terminal stays live. Scroll back to the bottom and down once more, or press **Escape**, to return to live output.
 
+### Adjusting wheel speed for Codex and Claude Code
+
+Right-click a terminal tab and choose **Agent scroll speed…** → **Codex** or **Claude Code**. Choose **1×** (default) through **8×**. Each agent has its own setting across all projects. Changes take effect in open tabs and leave ordinary shell scrolling unchanged.
+
+At **2×**, one wheel tick moves six rows through STAR/FLUX history instead of three. When the agent handles scrolling, it receives two wheel events per tick and controls how far each event moves.
+
+STAR/FLUX stores these multipliers as integers in `codex_scroll_speed` and `claude_scroll_speed` in `~/.config/starflux/config.json`. Missing or out-of-range values use **1×**.
+
 ### Scrolling a Codex conversation
 
 Roll the mouse wheel up over the Codex prompt to review retained terminal output. On updated native owners this stays in your window, even when another window is attached to the same terminal. Scroll down past the bottom or press **Escape** to return to the prompt.
