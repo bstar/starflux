@@ -214,7 +214,7 @@ impl Layout {
 }
 #[derive(serde::Serialize)]
 pub struct ProjectTab<'a> {
-    pub management: Option<String>,
+    pub management: Option<crate::management::Summary>,
     pub failed: usize,
     pub id: &'a str,
     pub name: &'a str,
@@ -837,8 +837,9 @@ pub enum Tone {
     Warning,
 }
 /// The second line of a project row: host plus what its agents are doing.
-pub fn project_detail(project: &ProjectTab<'_>) -> (String, Tone) {
-    if let Some(role) = &project.management {
+pub fn project_detail(project: &ProjectTab<'_>, fits: impl Fn(&str) -> bool) -> (String, Tone) {
+    if let Some(summary) = &project.management {
+        let role = &summary.role;
         let (state, tone) = if project.failed > 0 {
             ("Error", Tone::Warning)
         } else if project.questions > 0 {
@@ -850,19 +851,33 @@ pub fn project_detail(project: &ProjectTab<'_>) -> (String, Tone) {
         } else if project.background > 0 {
             ("Background", Tone::Muted)
         } else {
-            ("", Tone::Accent)
+            (summary.status.as_str(), Tone::Accent)
         };
-        let host = if project.host == "local" {
-            String::new()
-        } else {
-            format!("{} · ", project.host)
-        };
-        let suffix = if state.is_empty() {
-            String::new()
-        } else {
-            format!(" · {state}")
-        };
-        return (format!("{host}{role}{suffix}"), tone);
+        // Keep the manager legible before spending space on host or status.
+        let mut text = role.clone();
+        if !fits(&text)
+            && let Some(short) = role.strip_prefix("Mgr STAR/")
+        {
+            text = format!("Mgr {short}");
+        }
+        if !state.is_empty() {
+            let full = format!("{text} · {state}");
+            if fits(&full) {
+                text = full;
+            } else if state == "Review" {
+                let short = format!("{text} · Rev");
+                if fits(&short) {
+                    text = short;
+                }
+            }
+        }
+        if project.host != "local" {
+            let remote = format!("{} · {text}", project.host);
+            if fits(&remote) {
+                text = remote;
+            }
+        }
+        return (text, tone);
     }
     let working = project.working > 0;
     let text = if project.failed > 0 {
@@ -1720,12 +1735,20 @@ fn square_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surfac
                 );
             }
         }
-        let (detail, tone) = project_detail(project);
+        let room = content_right.saturating_sub(44 + indent);
+        let face = TextFace::weight(TextFace::MEDIUM).with_tabular();
+        let (detail, tone) = project_detail(project, |text| {
+            if p.soft {
+                face_width(text, SOFT_DETAIL, face) <= f32::from(room)
+            } else {
+                unicode_width::UnicodeWidthStr::width(text) * 5 <= usize::from(room)
+            }
+        });
         p.faced_text(
             R::new(
                 44 + indent,
                 if p.soft { top + 24 } else { top + 21 },
-                content_right.saturating_sub(44 + indent),
+                room,
                 if p.soft { 15 } else { 13 },
             ),
             detail,
@@ -1735,7 +1758,7 @@ fn square_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surfac
                 Tone::Muted => &t.muted,
             },
             if p.soft { SOFT_DETAIL } else { 8 },
-            TextFace::weight(TextFace::MEDIUM).with_tabular(),
+            face,
         );
         // The entire row is the selection target, including its padding and
         // activity mark. More specific controls are layered after this target.
@@ -3892,24 +3915,31 @@ mod tests {
                 None,
             ),
         ] {
-            assert_eq!(project_detail(&project), (text.to_owned(), tone));
+            assert_eq!(project_detail(&project, |_| true), (text.to_owned(), tone));
             assert_eq!(project_mark(&project), mark);
         }
     }
     #[test]
     fn management_preserves_host_and_attention() {
         let mut project = tab(0, 0, 1, 1, 0);
-        project.management = Some("Managed by WM".into());
+        project.management = Some(crate::management::Summary {
+            role: "Mgr STAR/WM".into(),
+            status: "Review".into(),
+        });
+        let detail = |p: &ProjectTab<'_>, room| {
+            project_detail(p, |s| unicode_width::UnicodeWidthStr::width(s) <= room)
+        };
         assert_eq!(
-            project_detail(&project),
-            ("vm · Managed by WM · Approval".into(), Tone::Warning)
+            detail(&project, 32),
+            ("vm · Mgr STAR/WM · Approval".into(), Tone::Warning)
         );
+        assert_eq!(detail(&project, 11), ("Mgr STAR/WM".into(), Tone::Warning));
         project.host = "local";
         project.waiting = 0;
-        assert_eq!(
-            project_detail(&project),
-            ("Managed by WM".into(), Tone::Accent)
-        );
+        assert_eq!(detail(&project, 20).0, "Mgr STAR/WM · Review");
+        assert_eq!(detail(&project, 17).0, "Mgr STAR/WM · Rev");
+        assert_eq!(detail(&project, 11).0, "Mgr STAR/WM");
+        assert_eq!(detail(&project, 8).0, "Mgr WM");
     }
     #[test]
     fn tabs_and_frames_share_their_wording() {

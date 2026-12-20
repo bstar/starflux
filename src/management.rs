@@ -16,6 +16,12 @@ pub struct Board {
     pub assignments: BTreeMap<String, Assignment>,
 }
 
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub struct Summary {
+    pub role: String,
+    pub status: String,
+}
+
 pub fn label(c: &Config) -> &str {
     c.label.as_deref().unwrap_or(&c.workspace)
 }
@@ -30,16 +36,21 @@ impl Board {
             .filter(move |(_, a)| a.manager == owner)
     }
 
-    pub fn summary(&self, id: &str, projects: &[Config]) -> Option<String> {
+    pub fn summary(&self, id: &str, projects: &[Config]) -> Option<Summary> {
         if let Some(a) = self.assignments.get(id) {
             let manager = projects.iter().find(|p| p.workspace == a.manager)?;
-            let state = if a.review { " · Review" } else { "" };
-            return Some(format!("Managed by {}{state}", label(manager)));
+            return Some(Summary {
+                role: format!("Mgr {}", label(manager)),
+                status: if a.review { "Review" } else { "" }.into(),
+            });
         }
         let total = self.members(id).count();
         (total > 0).then(|| {
             let ready = self.members(id).filter(|(_, a)| a.review).count();
-            format!("Managing {total} · {ready} ready")
+            Summary {
+                role: format!("Managing {total}"),
+                status: format!("{ready} ready"),
+            }
         })
     }
 
@@ -226,11 +237,17 @@ mod tests {
         let board = Board::read(&path, &projects).unwrap();
         assert_eq!(
             board.summary("wm", &projects).unwrap(),
-            "Managing 2 · 1 ready"
+            Summary {
+                role: "Managing 2".into(),
+                status: "1 ready".into(),
+            }
         );
         assert_eq!(
             board.summary("fold", &projects).unwrap(),
-            "Managed by STAR/WM · Review"
+            Summary {
+                role: "Mgr STAR/WM".into(),
+                status: "Review".into(),
+            }
         );
         assert_eq!(board.summary("other", &projects), None);
         assert!(Board::save_edit(&path, &projects, Some(1), "end", "wm", &[]).is_err());

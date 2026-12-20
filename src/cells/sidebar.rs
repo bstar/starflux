@@ -338,7 +338,7 @@ impl Workspace {
                 put(b, x, y, w, &text, s);
                 x += w;
             }
-            let (detail, tone) = crate::shelf::project_detail(project);
+            let (detail, tone) = crate::shelf::project_detail(project, |s| width(s) <= room);
             let tone = match tone {
                 crate::shelf::Tone::Warning => &t.warning,
                 crate::shelf::Tone::Accent => &t.accent,
