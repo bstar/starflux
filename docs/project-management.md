@@ -12,8 +12,16 @@ terminals, agents, repository and portfolio.
    jump to its manager, or change its review state. You can also right-click
    a child project and choose **Managed project…**.
 
-The manager's sidebar row shows the group size and ready count. Each child row
-names the manager. The group menu shows the current agent activity when opened.
+Active teams appear above your portfolios in the sidebar. Each team lists the
+manager first, followed by its open projects in their existing order. Collapse
+the team to save space or open its menu to manage membership. Projects appear
+only once. Their saved portfolio assignments stay intact, so removing a project
+or ending management puts it back in its original portfolio.
+
+The manager's sidebar row shows the group size and ready count. A child row
+shows the manager as **Mgr STAR/WM**, for example. Narrow rows shorten or hide
+the status to keep the manager visible. The group menu shows the current agent
+activity when opened.
 An error, question, approval request or working agent takes precedence over the
 review label there. The ready count always reflects the explicit review state.
 
