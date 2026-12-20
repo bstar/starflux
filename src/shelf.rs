@@ -2,6 +2,7 @@
 use crate::{appearance::Appearance, project_state::Space};
 use starcore::native_surface::{HitRegion, PixelRect as R, Primitive, Surface, TextFace};
 
+const FOOTER_HEIGHT: u16 = 40;
 const TAB_HEIGHT: u16 = 31;
 /// Soft tabs are 32px pills inside a 3px margin.
 const SOFT_TAB_HEIGHT: u16 = 38;
@@ -103,7 +104,7 @@ impl Layout {
             } else {
                 (28 + TAB_TOP_PADDING).min(height.saturating_sub(header + 1))
             };
-            let bottom = height.saturating_sub(24).max(header + tab_h + 1);
+            let bottom = height.saturating_sub(FOOTER_HEIGHT).max(header + tab_h + 1);
             let mut canvas = R::new(
                 0,
                 header + tab_h,
@@ -137,7 +138,7 @@ impl Layout {
                         TAB_TOP_PADDING
                     }),
                 ),
-                footer: R::new(0, height.saturating_sub(24), width, 24),
+                footer: R::new(0, height.saturating_sub(FOOTER_HEIGHT), width, FOOTER_HEIGHT),
             };
         }
         let side = if width >= 1100 {
@@ -169,7 +170,7 @@ impl Layout {
         let y = header_height(soft).min(height.saturating_sub(100));
         let bar = bar_height(soft);
         let shelf_h = 0;
-        let bottom = height.saturating_sub(28 + shelf_h);
+        let bottom = height.saturating_sub(FOOTER_HEIGHT + shelf_h);
         let frame = R::new(x, y, w, bottom.saturating_sub(y).max(1));
         let tab_h = if space == Space::Apps {
             0
@@ -207,7 +208,7 @@ impl Layout {
             canvas,
             shelf: R::new(x, bottom.saturating_add(10), w, shelf_h.saturating_sub(12)),
             tabs: R::new(x, y + bar, w, tab_h),
-            footer: R::new(0, height.saturating_sub(28), width, 28),
+            footer: R::new(0, height.saturating_sub(FOOTER_HEIGHT), width, FOOTER_HEIGHT),
         }
     }
 }
@@ -2305,7 +2306,7 @@ fn body_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surface)
     p.text(
         R::new(
             14,
-            l.footer.y + 5,
+            l.footer.y + (FOOTER_HEIGHT - 22) / 2,
             l.width
                 .saturating_sub(if m.transferring { 120 } else { 190 }),
             22,
@@ -2317,7 +2318,7 @@ fn body_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surface)
     );
     if m.transferring {
         p.button(
-            R::new(l.width.saturating_sub(110), l.footer.y + 2, 96, 24),
+            R::new(l.width.saturating_sub(110), l.footer.y + (FOOTER_HEIGHT - 24) / 2, 96, 24),
             "Cancel",
             "cancel-transfer",
             t,
@@ -2325,7 +2326,7 @@ fn body_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surface)
         );
     } else {
         p.text(
-            R::new(l.width.saturating_sub(185), l.footer.y + 5, 170, 20),
+            R::new(l.width.saturating_sub(185), l.footer.y + (FOOTER_HEIGHT - 20) / 2, 170, 20),
             "Ctrl+Esc / release",
             &t.muted,
             11,
@@ -3516,7 +3517,7 @@ fn compact_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surfa
     p.text(
         R::new(
             6,
-            l.footer.y + 2,
+            l.footer.y + (FOOTER_HEIGHT - 20) / 2,
             l.footer
                 .width
                 .saturating_sub(if m.transferring { 90 } else { 12 }),
@@ -3529,7 +3530,7 @@ fn compact_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surfa
     );
     if m.transferring {
         p.button(
-            R::new(l.width.saturating_sub(84), l.footer.y, 80, 24),
+            R::new(l.width.saturating_sub(84), l.footer.y + (FOOTER_HEIGHT - 24) / 2, 80, 24),
             "Cancel",
             "cancel-transfer",
             t,
