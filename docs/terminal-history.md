@@ -4,6 +4,10 @@ Press **Ctrl+B**, release it, then **/** to search history or **Space** to enter
 
 **Ctrl+B PageUp** also opens review and pages into retained backend history. **Ctrl+B PageDown** pages toward the bottom; **Ctrl+B End** returns to live output.
 
+Scroll up over a terminal to review its history. Hold **Shift** if the program handles mouse input. The first wheel tick counts even while history loads. If there are no older rows, the terminal stays live. Scroll back to the bottom and down once more, or press **Escape**, to return to live output.
+
+The native owner retains lines that scroll off the top above a fixed prompt, including Codex in inline mode. An owner already running during an upgrade keeps its current parser until it restarts. Lines it discarded cannot be reconstructed from terminal history. In Codex, **Ctrl+T** opens its own transcript, **Page Up** and **Page Down** scroll it, and **q** returns to the prompt.
+
 If you page up and commit a search while history is still loading, the search starts from the requested page once the capture arrives.
 
 Review takes a frozen snapshot of retained backend history, including output from before the frontend attached. It reads the native terminal's retained history, or an imported tmux or agent-multiplexer pane without changing its copy mode. Capture runs asynchronously; you can type the search query while it loads. The program continues running and other frontends can still interact with it. New output does not move the text being reviewed. Escape returns to the live screen. Switching away can discard the frontend's attachment and its review; resizing the terminal ends review so its geometry stays correct.

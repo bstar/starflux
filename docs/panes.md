@@ -47,7 +47,7 @@ The project limit remains 32 terminals. Layouts use minimum pane sizes based on 
 
 ## Terminating a terminal
 
-Choose **Terminate terminal…** in the tab menu and type **TERMINATE**. The confirmation names the target and applies to that terminal in all windows. This ends the terminal; closing a split pane only changes its presentation. App Space workers have separate ownership.
+Click **×** on a graphical terminal tab, middle-click the tab, or choose **Close tab…** from its right-click menu. **Ctrl+B**, then **x** opens the active tab's menu. Check the terminal name and type **TERMINATE** to stop it in all windows. **Escape** cancels. To hide only a split pane and keep the terminal running, use **Ctrl+B**, then **!**.
 
 Termination verifies the terminal generation and the process identity, including its process start time. If the target was replaced while confirmation was open, the operation is rejected. Ordinary backend termination runs outside the UI's model lock and the host verifies identity again before stopping its session. Completion cannot remove a newly reused slot or stop its new monitor.
 

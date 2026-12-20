@@ -33,6 +33,10 @@ terminal cache tests, native plugin UI fixtures and actual cells-client PTY
 fixtures. Workspace membership excludes this crate, so upstream development-only
 dependencies are not introduced. The STAR/KIT pin is unchanged.
 
+The primary grid keeps rows scrolled off the top of the screen even when an
+application sets a bottom margin above a fixed prompt. Regions beginning below
+the first row and the alternate grid do not contribute to scrollback.
+
 `CSI 3 J` erases the normal screen's scrollback, as in xterm, and
 `Screen::clear_scrollback` does the same for a clear requested outside the
 program. The visible screen is left alone.
