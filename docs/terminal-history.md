@@ -8,11 +8,11 @@ Scroll up over a terminal to review its history. Hold **Shift** if the program h
 
 ### Scrolling a Codex conversation
 
-Roll the mouse wheel up over the Codex prompt to read earlier messages. Keep scrolling to move through the conversation. Scrolling down to the latest message returns you to the prompt and preserves your draft. Press **q** to return immediately.
+Roll the mouse wheel up over the Codex prompt to review retained terminal output. On updated native owners this stays in your window, even when another window is attached to the same terminal. Scroll down past the bottom or press **Escape** to return to the prompt.
 
-STAR/FLUX opens the transcript automatically only when it recognizes the foreground Codex process and its prompt. Codex displays that transcript in every window attached to the same terminal. If you open it yourself with **Ctrl+T**, scrolling to the bottom leaves it open. Use **q** to close it.
+For conversation messages beyond terminal history, press **Ctrl+T** and scroll inside the Codex transcript. Use **q** to close it. Codex displays the transcript in every window attached to this terminal.
 
-Hold **Shift** while scrolling to review terminal output in your window alone. Press **Escape** to leave copy mode. If the pane is too narrow to show the usual Codex controls, **Ctrl+T** followed by **Page Up** or **Page Down** still works.
+Older native owners can discard output above a fixed prompt. When connected to one, STAR/FLUX automatically opens the transcript on wheel-up at a recognized Codex prompt and closes it on scrolling back to the latest message. **Shift** with the wheel still selects local terminal history. This fallback ends when the owner upgrades, normally at the next reboot.
 
 ### Searching and copying
 
