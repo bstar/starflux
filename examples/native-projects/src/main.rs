@@ -1,5 +1,8 @@
 //! Native viewer. Only an explicit fixture run may create disposable PTYs.
 mod catalog;
+mod presenter;
+mod production_input;
+mod production_paint;
 use catalog::Catalog;
 mod broker;
 mod chrome;
@@ -635,7 +638,14 @@ fn main() -> Result<()> {
             .position(|p| p.id == id || p.name == id)
             .ok_or_else(|| anyhow::anyhow!("Unknown project {id}"))?;
     }
-    window::run(App::start(catalog, !fixture)?)
+    if fixture {
+        return window::run(App::start(catalog, false)?);
+    }
+    presenter::run(
+        &catalog.workspace,
+        &catalog.projects[catalog.active].id,
+        catalog.size,
+    )
 }
 #[cfg(test)]
 mod tests;

@@ -7,7 +7,7 @@ publish = false
 [dependencies]
 libc = "0.2"
 serde = { version = "1", features = ["derive"] }
-starcore = { git = "https://github.com/bstar/starcore", rev = "15c5cd439a284cd2fbd0fc8ca539077ac2cc6848", default-features = false, features = ["terminal-graphics"] }
+starcore = { git = "https://github.com/bstar/starcore", rev = "15c5cd439a284cd2fbd0fc8ca539077ac2cc6848", default-features = false, features = ["terminal-graphics", "gpu-renderer"] }
 anyhow = "1"
 winit = { version = "0.30", default-features = false, features = ["x11","wayland","wayland-dlopen","rwh_06"] }
 softbuffer = { version = "0.4", default-features = false, features = ["x11","x11-dlopen","wayland","wayland-dlopen"] }

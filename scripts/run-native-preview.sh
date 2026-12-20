@@ -11,5 +11,7 @@ if [[ ! -x "$viewer" || ! -f "$target/run-env.sh" ]]; then
   echo './scripts/dev build --release --locked --manifest-path examples/native-projects/Cargo.toml --target-dir "$PWD/target/flux-preview"' >&2
   exit 1
 fi
+export STARFLUX_HOST_LD_LIBRARY_PATH="${STARFLUX_HOST_LD_LIBRARY_PATH-${LD_LIBRARY_PATH-}}"
+export STARFLUX_NATIVE_CONTROLLER="$root/scripts/run-local.sh"
 source "$target/run-env.sh"
 exec "$viewer" "$@"

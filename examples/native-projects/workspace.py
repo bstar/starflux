@@ -1,0 +1,164 @@
+"""Exercise a real controller on an isolated Wayland seat with disposable PTYs."""
+import json
+import os
+from pathlib import Path
+import socket
+import struct
+import subprocess as sp
+import tempfile
+import time
+
+repo = Path(__file__).resolve().parents[2]
+controller = repo / "scripts/run-local.sh"
+viewer = repo / "scripts/run-native-preview.sh"
+
+
+def wait(predicate):
+    for _ in range(200):
+        if value := predicate():
+            return value
+        time.sleep(.05)
+    raise AssertionError(f"timeout at line {predicate.__code__.co_firstlineno}")
+
+
+def retire(data):
+    owner = data / "starflux/native-sources/owner.json"
+    if not owner.exists():
+        return
+    instance = json.loads(owner.read_text())["owner"]["instance"]
+    token = json.loads(owner.with_name("token.json").read_text())
+    with socket.socket(socket.AF_UNIX) as peer:
+        peer.settimeout(5)
+        peer.connect(str(owner.with_name("broker.sock")))
+        request = dict(version=1, id=1, token=token, action=dict(op="shutdown", instance=instance))
+        peer.sendall((json.dumps(request)+"\n").encode())
+        assert json.loads(peer.makefile("rb").readline(65536))["ok"]
+
+
+with tempfile.TemporaryDirectory(prefix="flux-wl-", dir="/tmp") as tmp:
+    root = Path(tmp)
+    data = root / "data"
+    state = root / "starflux"
+    state.mkdir(mode=0o700)
+    (state / "config.json").write_text(json.dumps(dict(theme="playtronics")))
+    shell = root / "shell"
+    shell.write_text("#!/usr/bin/python3\nimport sys\nprint('NATIVE_READY',flush=True)\n"
+                     "for line in sys.stdin:print('REPLY='+line.strip(),flush=True)\n")
+    shell.chmod(0o700)
+    for name, session in [("original", "base"), ("other", "extra")]:
+        (state / (name + ".json")).write_text(json.dumps(dict(
+            workspace=name, label=name.title(), collection=session, host=None, directory=tmp,
+            agent=None, executable=str(controller), project_host=True, native_terminals=True,
+            desktop_helper=str(controller))))
+    env = dict(HOME=tmp, PATH=os.environ["PATH"], LANG="C.UTF-8", TMPDIR=tmp,
+               XDG_RUNTIME_DIR=tmp, XDG_CONFIG_HOME=tmp, XDG_DATA_HOME=str(data),
+               XDG_CACHE_HOME=tmp, XDG_STATE_HOME=tmp, WLR_BACKENDS="headless",
+               WLR_HEADLESS_OUTPUTS="1", WLR_RENDERER="pixman", SHELL=str(shell),
+               DBUS_SESSION_BUS_ADDRESS="unix:path="+tmp+"/none")
+    (root / "sway.conf").write_text("xwayland disable\ndefault_border none\n"
+                                   "output HEADLESS-1 mode 1343x960\nseat seat0 fallback true\n")
+
+    def call(*args):
+        return sp.check_output(args, env=env, cwd=root, timeout=5)
+
+    def snapshot():
+        try:
+            return json.loads(next(state.glob("v-*.state.json")).read_text())
+        except (StopIteration, FileNotFoundError, json.JSONDecodeError):
+            return {}
+
+    def shot(name):
+        if directory := os.environ.get("FLUX_PROOF_IMAGES"):
+            time.sleep(.3)
+            (Path(directory) / (name+".png")).write_bytes(call("grim", "-"))
+
+    def click(x, y):
+        with socket.socket(socket.AF_UNIX) as client:
+            client.settimeout(3)
+            client.connect(str(root/env['WAYLAND_DISPLAY']))
+
+            def send(obj, opcode, payload=b''):
+                client.sendall(struct.pack('=II', obj, ((8 + len(payload)) << 16) | opcode) + payload)
+
+            send(1, 1, struct.pack('=I', 2))  # wl_display.get_registry
+            send(1, 0, struct.pack('=I', 3))  # wl_display.sync
+            with client.makefile('rb') as connection:
+                while True:
+                    obj, header = struct.unpack('=II', connection.read(8))
+                    payload = connection.read((header >> 16) - 8)
+                    assert obj != 3, 'virtual pointer protocol unavailable'
+                    if obj == 2 and payload[8:].split(b'\0')[0] == b'zwlr_virtual_pointer_manager_v1':
+                        send(2, 0, payload[:-4] + struct.pack('=II', 1, 4))  # bind v1
+                        break
+            send(4, 0, struct.pack('=II', 0, 5))  # create_virtual_pointer
+
+            def move(x, y):
+                stamp = int(time.monotonic() * 1000) & 0xffffffff
+                send(5, 1, struct.pack('=5I', stamp, x, y, 1343, 960))
+                send(5, 4)  # frame
+
+            move(0, 0)
+            time.sleep(.15)
+            move(x, y)
+            time.sleep(.2)
+            for pressed in (1, 0):
+                stamp = int(time.monotonic() * 1000) & 0xffffffff
+                send(5, 2, struct.pack('=3I', stamp, 0x110, pressed))
+                send(5, 4)
+                time.sleep(.1)
+
+    sway = sp.Popen(["sway", "-c", "sway.conf"], cwd=root, env=env, stdin=sp.DEVNULL)
+    try:
+        env["SWAYSOCK"] = str(wait(lambda: next(root.glob("sway-ipc*.sock"), None)))
+        env["WAYLAND_DISPLAY"] = wait(lambda: next(
+            (p.name for p in root.glob("wayland-*") if p.is_socket()), None))
+        process = sp.Popen([viewer, "--session", "base"], cwd=root, env=env, stdin=sp.DEVNULL)
+        try:
+            wait(lambda: "NATIVE_READY" in str(snapshot().get("direct_terminals")))
+            wait(lambda: b'"starflux"' in call("swaymsg", "-rt", "get_tree"))
+            shot("workspace")
+            assert snapshot()["active_project"] == "original"
+            call("wtype", "-s", "300", "-d", "25", "quiet", "-k", "Return", "-s", "200")
+            wait(lambda: "REPLY=quiet" in str(snapshot().get("direct_terminals")))
+            folded = snapshot()["categories"]["collapsed"]
+            click(22, 117)
+            wait(lambda: snapshot().get("categories", {}).get("collapsed", folded) != folded)
+            shot("folded")
+            click(22, 117)
+            wait(lambda: snapshot().get("categories", {}).get("collapsed") == folded)
+            click(45, 42)
+            wait(lambda: snapshot().get("modal_open"))
+            shot("sessions")
+            call("wtype", "-s", "250", "-k", "Escape", "-s", "200")
+            wait(lambda: snapshot().get("modal_open") is False)
+            click(45, 42)
+            wait(lambda: snapshot().get("modal_open"))
+            click(74, 162)
+            wait(lambda: snapshot().get("active_project") == "other")
+            wait(lambda: "NATIVE_READY" in str(snapshot().get("direct_terminals")))
+            click(45, 42)
+            wait(lambda: snapshot().get("modal_open"))
+            click(74, 119)
+            wait(lambda: snapshot().get("active_project") == "original")
+            wait(lambda: "REPLY=quiet" in str(snapshot().get("direct_terminals")))
+            call("swaymsg", "output HEADLESS-1 mode 700x780")
+            wait(lambda: snapshot().get("viewport", {}).get("width") == 700)
+            shot("narrow-native")
+            call("swaymsg", '[app_id="^starflux$"] kill')
+            assert process.wait(timeout=5) == 0
+            print("PASS production controller, input, session menu, resize and detach")
+        except BaseException:
+            shot("failure")
+            for log in state.glob("v-*.log"):
+                print(log.read_text()[-500:])
+            print("viewer exit", process.poll(), "state", {
+                k: snapshot().get(k) for k in ("status","viewport","modal_open")})
+            raise
+        finally:
+            if process.poll() is None:
+                process.terminate()
+                process.wait(timeout=5)
+            retire(data)
+    finally:
+        sway.terminate()
+        sway.wait(timeout=5)

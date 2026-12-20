@@ -36,6 +36,8 @@ pub struct Session {
     pub count: usize,
 }
 pub struct Catalog {
+    pub workspace: String,
+    pub size: Option<[u32; 2]>,
     pub sessions: Vec<Session>,
     pub selected: usize,
     pub session_name: String,
@@ -359,6 +361,13 @@ impl Catalog {
         }
         portfolio("uncategorized", "Unassigned", true);
         Ok(Self {
+            workspace: owner.unwrap_or(&projects[active].id).into(),
+            size: serde_json::from_value::<[u32; 2]>(serde_json::json!([
+                view["viewport"]["width"],
+                view["viewport"]["height"]
+            ]))
+            .ok()
+            .filter(|size| size.iter().all(|v| (440..=8192).contains(v))),
             session_name: session.name.clone(),
             selected,
             sessions,
@@ -401,6 +410,8 @@ impl Catalog {
             })
             .collect();
         Self {
+            workspace: "private".into(),
+            size: None,
             projects,
             groups,
             active: 0,

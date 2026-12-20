@@ -1,60 +1,60 @@
 # Native STAR/FLUX viewer
 
-Open a second view of your saved STAR/FLUX workspace on Linux. It reads the
-local session catalog, project order, portfolio membership and managed teams.
-The session selector replaces Inbox. The viewer starts in the default session
-and follows the last active project at launch when its controller is running.
-Use `--session ID` and `--project ID` to select another starting point.
+The native Linux window displays the same workspace scene as graphical
+STAR/FLUX. The production controller supplies the project tree, open and
+closed folder marks, activity spinners, tabs, menus, footer and hit regions.
+STAR/CORE rasterizes the scene and the viewer composites terminal row updates
+beneath its overlays. Each window has a private controller connection and
+uses the existing terminal owners. There is no presentation PTY.
 
 ## Build and launch
 
-From the repository root, run the following commands.
+Build the controller and viewer from the same checkout.
 
 ```sh
 ./scripts/prepare-runtime
+./scripts/dev build --release --locked --bin starflux
 ./scripts/dev build --release --locked --manifest-path examples/native-projects/Cargo.toml --target-dir "$PWD/target/flux-preview"
 ./scripts/run-native-preview.sh
 ```
 
-For a local shortcut, link `scripts/run-native-preview.sh` to
+For a shortcut, link `scripts/run-native-preview.sh` to
 `~/.local/bin/starflux-native`. The regular `starflux` command remains available.
+Use `--session ID` and `--project ID` to choose a saved starting point. The
+default follows the active project in the default session when available.
+A running controller supplies the initial window dimensions. The initial
+terminal grid uses the measured Playtronics 9 pt JetBrains Mono metrics.
+The scene renderer prefers GPU acceleration and falls back to CPU.
+Set `STAR_GRAPHICS_RENDERER=cpu` to test the software path.
 
-## Navigation
+Click **Sessions** below the brand to switch sessions. Click a portfolio
+folder to open or close it. Use the [workspace shortcuts](../../docs/keyboard.md)
+and **Ctrl+Esc** to release terminal input. Typing in a terminal goes to its
+actual process. Closing the viewer detaches its private frontend. The
+workspace controller can start or resize terminals as in graphical FLUX.
 
-- Click the session name or press Ctrl+Shift+S to change sessions.
-- Click a portfolio heading to expand or collapse it. Scroll the sidebar or
-  press Ctrl+Shift+P to find a project. Arrow keys, Page Up, Page Down, Home,
-  End and Enter work in the picker.
-- Use Ctrl+Shift+L to alternate between the project and compact layouts.
-- Press Ctrl+B, release, then press s for sessions, t for terminals, n or p to
-  cycle tabs, v for a split using an existing tab, or m to change layout.
-- F5 reloads saved metadata and reattaches the selected terminal. F6 toggles
-  input capture. Ctrl+Esc releases it. Ctrl+Shift+Q closes this viewer.
-
-The terminal shows live local PTY output, including the application's own
-prompt, transcript and ANSI styling. **Typing while captured goes to that
-running process.** Closing the viewer detaches its watches. It never creates
-a replacement shell for a missing terminal or resizes another view's PTY.
-A small window displays a portion of the retained grid around its cursor.
-The viewer does not start offline projects, connect to SSH hosts, edit saved
-portfolios or implement App Space. Use the full workspace for those actions.
+The native window advertises terminal cells and graphical surfaces.
+Embedded App Space, its audio transport and terminal image planes are
+unavailable in this viewer. The controller hides controls that require those
+capabilities. Font size adjustment is local to the window. The font family
+picker has no alternate families yet.
 
 ## Verification
 
-The sample workspace requires `--fixture`. Its Python PTYs run under an
-isolated broker and never access your saved projects. Build that broker
-before running the fixture tests.
-
 ```sh
 ./scripts/dev build --release --locked --example native-source-broker
-./scripts/dev test --locked --manifest-path examples/native-projects/Cargo.toml --target-dir "$PWD/target/flux-preview"
+./scripts/dev test --release --locked --manifest-path examples/native-projects/Cargo.toml --target-dir "$PWD/target/flux-preview"
+python3 examples/native-projects/workspace.py
 (source target/run-env.sh && python3 examples/native-projects/wayland.py)
 ```
 
-The optional `observe_existing_workspace` test requires a live local terminal
-in the default session. It checks project and session round trips, both
-layouts, and the source identity without sending terminal input.
+The production integration test starts a private headless Sway seat, two
+sessions, and a disposable echo process. It verifies terminal input,
+portfolio collapse and reopen, session switching in both directions, retained
+output, resize and detach. Set `FLUX_PROOF_IMAGES` to an existing private
+directory to retain screenshots. The Wayland tests use Sway, grim and wtype.
 
-```sh
-./scripts/dev test --locked --manifest-path examples/native-projects/Cargo.toml --target-dir "$PWD/target/flux-preview" observe_existing_workspace -- --ignored
-```
+The earlier isolated layout experiment is accessible only with `--fixture`.
+The second smoke test covers that fixture. The optional ignored
+`observe_existing_workspace` test observes a real local source without
+sending terminal input.

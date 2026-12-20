@@ -1,0 +1,465 @@
+//! Native presentation of the production workspace. FLUX owns all chrome,
+//! navigation and PTYs. A fresh frontend ID never takes over a dock connection.
+use crate::{production_input::Controls, production_paint::Paint};
+use anyhow::{Context, Result, anyhow, ensure};
+use starcore::terminal_graphics::{
+    capabilities::{Capabilities, TerminalTypography},
+    protocol::{
+        ClientMessage as SendMsg, Input, ServerMessage as Msg, VERSION, Viewport, read_message,
+        write_message,
+    },
+};
+use std::{
+    io::BufReader,
+    process::{Child, Command, Stdio},
+    sync::{
+        Arc,
+        mpsc::{self, Receiver},
+    },
+    thread,
+};
+use winit::{
+    application::ApplicationHandler,
+    dpi::PhysicalSize,
+    event::WindowEvent,
+    event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy},
+    platform::wayland::WindowAttributesExtWayland,
+    window::{Icon, Window, WindowId},
+};
+
+const BASE: u32 = 9000;
+const SIZES: [[u16; 2]; 23] = [
+    [6, 14],
+    [7, 15],
+    [7, 16],
+    [8, 18],
+    [8, 19],
+    [9, 20],
+    [10, 22],
+    [10, 23],
+    [11, 24],
+    [11, 26],
+    [12, 27],
+    [13, 28],
+    [13, 30],
+    [14, 31],
+    [14, 32],
+    [15, 33],
+    [16, 35],
+    [16, 36],
+    [17, 37],
+    [17, 39],
+    [18, 40],
+    [18, 41],
+    [19, 43],
+];
+fn grid(size: PhysicalSize<u32>, points: u32, generation: u64) -> Result<Viewport> {
+    // As in the graphical terminal, expose whole cells and leave the residual
+    // pixels to the window background. This keeps tiled surfaces pixel-aligned.
+    let px = (points * 4 + 1500) / 3000;
+    let [mut w, mut h] = SIZES[(px.clamp(10, 32) - 10) as usize].map(u32::from);
+    if !(10..=32).contains(&px) {
+        w = (px * 3 + 2) / 5;
+        h = (px * 4 + 1) / 3;
+    }
+    let width = size.width.min(8192);
+    let height = size.height.min(8192).min(32_000_000 / width.max(1));
+    while (width / w) * (height / h) > starcore::terminal_graphics::protocol::MAX_CELLS as u32 {
+        w += 1;
+        h += 2;
+    }
+    let columns = width / w;
+    let rows = height / h;
+    Ok(Viewport {
+        width: columns * w,
+        height: rows * h,
+        columns: columns as u16,
+        rows: rows as u16,
+        generation,
+    }
+    .validate()?)
+}
+fn capabilities() -> Result<Capabilities> {
+    let mut caps: Capabilities = serde_json::from_value(serde_json::json!({
+        "image_transport":"none","pixel_geometry":"measured","pointer_precision":"cells",
+        "pixel_mouse":true,"keyboard":true,"paste":true,"presentation_ack":true,
+        "native_surfaces":true,"physical_text":true,"native_paths":true,"native_gradients":true,
+        "pixel_layout":true,"cell_presentation":false,"native_terminal_cells":true,
+        "canvas_focus_v1":true,"native_font_millipoints":BASE
+    }))?;
+    caps.terminal_typography = Some(TerminalTypography {
+        millipixels: 12000,
+        cell: SIZES[2],
+        sizes: SIZES,
+    });
+    Ok(caps)
+}
+struct Relay {
+    child: Child,
+    rx: Receiver<Result<Msg>>,
+    view: String,
+    sequence: u64,
+    ready: bool,
+}
+impl Relay {
+    fn start(workspace: &str, proxy: EventLoopProxy<()>) -> Result<Self> {
+        let view = format!("v-{}", &uuid::Uuid::new_v4().simple().to_string()[..24]);
+        let mut cmd = Command::new(
+            std::env::var_os("STARFLUX_NATIVE_CONTROLLER").unwrap_or_else(|| "starflux".into()),
+        );
+        cmd.args(["--graphical-relay", &format!("{workspace}@{view}")])
+            .env_remove("KITTY_WINDOW_ID")
+            .env_remove("KITTY_LISTEN_ON")
+            .env_remove("STAR_TERMINAL_RENDERER")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped());
+        if std::env::args().any(|arg| arg == "--reduced-motion") {
+            cmd.env("STARFLUX_REDUCED_MOTION", "1");
+        }
+        let mut child = cmd
+            .spawn()
+            .context("Start STAR/FLUX workspace controller")?;
+        let mut reader = BufReader::new(child.stdout.take().unwrap());
+        // Bound undisplayed deltas without dropping rows or cursor updates.
+        let (tx, rx) = mpsc::sync_channel(12);
+        thread::spawn(move || {
+            loop {
+                let msg = match read_message::<Msg>(&mut reader) {
+                    Ok(Some(msg)) => Ok(msg),
+                    Ok(None) => Err(anyhow!("STAR/FLUX controller disconnected")),
+                    Err(e) => Err(e.into()),
+                };
+                let end = matches!(msg, Err(_) | Ok(Msg::Closed));
+                if tx.send(msg).is_err() || proxy.send_event(()).is_err() || end {
+                    break;
+                }
+            }
+        });
+        Ok(Self {
+            child,
+            rx,
+            view,
+            sequence: 0,
+            ready: false,
+        })
+    }
+    fn send(&mut self, msg: SendMsg) -> Result<()> {
+        write_message(&msg, self.child.stdin.as_mut().unwrap()).context("Write STAR/FLUX input")
+    }
+    fn input(&mut self, target: (u64, u64), input: Input) -> Result<()> {
+        self.sequence += 1;
+        self.send(SendMsg::Input {
+            id: self.sequence,
+            revision: target.0,
+            generation: target.1,
+            input,
+        })
+    }
+}
+impl Drop for Relay {
+    fn drop(&mut self) {
+        // EOF detaches only this private controller. Keep the PTY owners alive.
+        drop(self.child.stdin.take());
+        for _ in 0..40 {
+            if self.child.try_wait().ok().flatten().is_some() {
+                return;
+            }
+            thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+struct Presenter {
+    window: Option<Arc<Window>>,
+    buffer: Option<softbuffer::Surface<Arc<Window>, Arc<Window>>>,
+    relay: Relay,
+    controls: Controls,
+    paint: Paint,
+    requested: Option<Viewport>,
+    pending: Option<u64>,
+    presented: (u64, u64),
+    project: Option<String>,
+    points: u32,
+    initial: [u32; 2],
+    clipboard: Option<arboard::Clipboard>,
+    error: Option<anyhow::Error>,
+}
+pub fn run(workspace: &str, project: &str, size: Option<[u32; 2]>) -> Result<()> {
+    let events = EventLoop::<()>::with_user_event().build()?;
+    let mut app = Presenter {
+        window: None,
+        buffer: None,
+        controls: Controls::default(),
+        paint: Paint::new()?,
+        relay: Relay::start(workspace, events.create_proxy())?,
+        requested: None,
+        pending: None,
+        presented: (0, 0),
+        project: (workspace != project).then(|| project.to_owned()),
+        points: BASE,
+        initial: size.unwrap_or([1343, 960]),
+        clipboard: None,
+        error: None,
+    };
+    events.run_app(&mut app)?;
+    app.error.map_or(Ok(()), Err)
+}
+impl Presenter {
+    fn start(&mut self, events: &ActiveEventLoop) -> Result<()> {
+        if self.window.is_some() {
+            return Ok(());
+        }
+        let icon = Icon::from_rgba(crate::chrome::logo().as_raw().clone(), 32, 32)?;
+        let win = Arc::new(
+            events.create_window(
+                Window::default_attributes()
+                    .with_name("starflux", "starflux")
+                    .with_title("STAR/FLUX")
+                    .with_window_icon(Some(icon))
+                    .with_inner_size(PhysicalSize::new(self.initial[0], self.initial[1]))
+                    .with_min_inner_size(PhysicalSize::new(440, 440)),
+            )?,
+        );
+        let ctx = softbuffer::Context::new(win.clone()).map_err(|e| anyhow!("{e}"))?;
+        self.buffer =
+            Some(softbuffer::Surface::new(&ctx, win.clone()).map_err(|e| anyhow!("{e}"))?);
+        win.set_ime_allowed(true);
+        self.window = Some(win);
+        self.resize()
+    }
+    fn resize(&mut self) -> Result<()> {
+        let size = self.window.as_ref().unwrap().inner_size();
+        if size.width < 32 || size.height < 64 {
+            return Ok(());
+        }
+        let mut viewport = grid(
+            size,
+            self.points,
+            self.requested.map_or(1, |v| v.generation),
+        )?;
+        if self.requested == Some(viewport) {
+            self.window.as_ref().unwrap().request_redraw();
+            return Ok(());
+        }
+        if self.requested.is_some() {
+            viewport.generation += 1;
+            self.relay
+                .input(self.presented, Input::Resize { viewport })?;
+        } else {
+            self.relay.send(SendMsg::Hello {
+                version: VERSION,
+                viewport,
+                client: self.relay.view.clone(),
+                capabilities: Some(capabilities()?),
+            })?;
+        }
+        self.requested = Some(viewport);
+        self.pending = None;
+        Ok(())
+    }
+    fn font(&mut self, size: u32) -> Result<()> {
+        self.points = if size == 0 {
+            BASE
+        } else {
+            size.clamp(6000, 32000)
+        };
+        self.paint.terminal_font((self.points * 4 + 1) / 3);
+        self.resize()?;
+        let report = serde_json::json!({"family":"JetBrainsMono Nerd Font","millipoints":self.points,"families":[]});
+        self.relay.input(
+            self.presented,
+            Input::Notice {
+                message: format!("starflux-font-v1:{report}"),
+            },
+        )
+    }
+    fn receive(&mut self, events: &ActiveEventLoop) -> Result<()> {
+        for _ in 0..12 {
+            let Ok(msg) = self.relay.rx.try_recv() else {
+                break;
+            };
+            let msg = msg?;
+            match msg {
+                Msg::Hello {
+                    session, version, ..
+                } => {
+                    ensure!(
+                        !self.relay.ready && session == self.relay.view && version == VERSION,
+                        "Wrong STAR/FLUX presentation session"
+                    );
+                    self.relay.ready = true;
+                    if let Some(id) = self.project.take() {
+                        self.relay.input(
+                            self.presented,
+                            Input::Notice {
+                                message: format!("action:project:{id}"),
+                            },
+                        )?;
+                    }
+                    self.font(BASE)?;
+                }
+                Msg::Error { message } => anyhow::bail!("STAR/FLUX controller: {message}"),
+                Msg::Closed => {
+                    events.exit();
+                    break;
+                }
+                _ if !self.relay.ready => anyhow::bail!("Expected STAR/FLUX handshake"),
+                Msg::Scene { scene } if Some(scene.viewport) == self.requested => {
+                    self.pending = Some(scene.revision);
+                    self.paint.scene(scene)?;
+                    self.window.as_ref().unwrap().request_redraw();
+                }
+                Msg::TerminalCells { frame }
+                    if self
+                        .requested
+                        .is_some_and(|v| v.generation == frame.generation) =>
+                {
+                    self.paint.cells(frame)?;
+                    self.window.as_ref().unwrap().request_redraw();
+                }
+                Msg::FocusCanvas { canvas } => {
+                    for input in self.controls.focus(&canvas) {
+                        self.relay.input(self.presented, input)?;
+                    }
+                }
+                Msg::Clipboard { text } => {
+                    if self.clipboard.is_none() {
+                        self.clipboard = arboard::Clipboard::new().ok();
+                    }
+                    if let Some(c) = &mut self.clipboard {
+                        let _ = c.set_text(text);
+                    }
+                }
+                Msg::TerminalFont { size_millipoints } => self.font(size_millipoints)?,
+                Msg::Osc72 { id, meta, payload } => {
+                    if id != 0 {
+                        self.relay.send(SendMsg::EffectAck { id })?;
+                    }
+                    if meta == "starflux-font-v1"
+                        && let Some(data) = payload
+                        && let Ok(req) = serde_json::from_str::<serde_json::Value>(&data)
+                    {
+                        if req["op"] == "size" {
+                            self.font(req["delta"].as_i64().map_or(BASE, |n| {
+                                (self.points as i64 + n).clamp(6000, 32000) as u32
+                            }))?;
+                        } else if req["op"] == "probe" {
+                            self.font(self.points)?;
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+    fn draw(&mut self) -> Result<()> {
+        let Some(v) = self.requested else {
+            return Ok(());
+        };
+        if self.pending.is_none() && self.presented.1 != v.generation {
+            return Ok(());
+        }
+        let win = self.window.as_ref().unwrap();
+        let size = win.inner_size();
+        if size.width < v.width || size.height < v.height {
+            return Ok(());
+        }
+        let image = self.paint.draw()?;
+        ensure!(
+            image.dimensions() == (v.width, v.height),
+            "Unexpected FLUX scene dimensions"
+        );
+        let surface = self.buffer.as_mut().unwrap();
+        surface
+            .resize(size.width.try_into()?, size.height.try_into()?)
+            .map_err(|e| anyhow!("{e}"))?;
+        let mut buf = surface.buffer_mut().map_err(|e| anyhow!("{e}"))?;
+        for (i, dst) in buf.chunks_exact_mut(size.width as usize).enumerate() {
+            if i >= v.height as usize {
+                dst.fill(0x16181a);
+                continue;
+            }
+            let src = &image.as_raw()[i * v.width as usize * 4..][..v.width as usize * 4];
+            for (p, c) in dst.iter_mut().zip(src.as_chunks::<4>().0) {
+                *p = u32::from_le_bytes([c[2], c[1], c[0], 0]);
+            }
+            dst[v.width as usize..].fill(0x16181a);
+        }
+        win.pre_present_notify();
+        buf.present().map_err(|e| anyhow!("{e}"))?;
+        if let Some(revision) = self.pending.take() {
+            self.presented = (revision, v.generation);
+            self.relay.send(SendMsg::Presented {
+                revision,
+                generation: v.generation,
+            })?;
+            for input in self
+                .controls
+                .scene(self.paint.current().context("Missing presented scene")?)
+            {
+                self.relay.input(self.presented, input)?;
+            }
+        }
+        Ok(())
+    }
+    fn handle(&mut self, events: &ActiveEventLoop, event: WindowEvent) -> Result<()> {
+        match event {
+            WindowEvent::CloseRequested => events.exit(),
+            WindowEvent::Resized(_) => self.resize()?,
+            WindowEvent::RedrawRequested => self.draw()?,
+            _ => {
+                if let Some(v) = self.requested
+                    && (self.presented.1 == v.generation
+                        || matches!(
+                            event,
+                            WindowEvent::Focused(_) | WindowEvent::ModifiersChanged(_)
+                        ))
+                {
+                    for input in self.controls.event(&event, v) {
+                        self.relay.input(self.presented, input)?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+    fn check(&mut self, events: &ActiveEventLoop, result: Result<()>) {
+        if let Err(e) = result {
+            self.error = Some(e);
+            events.exit();
+        }
+    }
+}
+impl ApplicationHandler<()> for Presenter {
+    fn resumed(&mut self, events: &ActiveEventLoop) {
+        let r = self.start(events);
+        self.check(events, r);
+    }
+    fn user_event(&mut self, events: &ActiveEventLoop, _: ()) {
+        let r = self.receive(events);
+        self.check(events, r);
+    }
+    fn window_event(&mut self, events: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+        let r = self.handle(events, event);
+        self.check(events, r);
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn matches_graphical_workspace_metrics() {
+        let v = grid(PhysicalSize::new(1343, 2084), BASE, 1).unwrap();
+        assert_eq!(
+            (v.width, v.height, v.columns, v.rows),
+            (1337, 2080, 191, 130)
+        );
+        let c = capabilities().unwrap();
+        assert!(
+            c.native_terminal_cells && c.native_surfaces && c.pixel_mouse && c.presentation_ack
+        );
+        assert!(!c.streamed_frames && !c.local_frames);
+    }
+}
