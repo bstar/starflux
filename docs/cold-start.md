@@ -24,6 +24,19 @@ selected project; an explicit `--workspace` takes precedence. Choose **Make
 default** in the session picker to change it. A reboot does not select a new
 default.
 
+## Terminals after a reboot
+
+Opening a project automatically replaces its local native terminals from a
+previous boot. STAR/FLUX checks the saved boot identity and terminal generation
+before starting a fresh shell in each pane. This works even after a power loss
+or a forced restart. Tab names, splits, saved screens and registered
+conversations stay in place. If the project directory is still mounting,
+STAR/FLUX retries every three seconds.
+
+Remote terminals, plugin panes and an owner lost during the current boot
+still require explicit recovery. A temporary disconnect alone never triggers
+replacement.
+
 ## Agents after a restart
 
 When logind announces a shutdown or reboot, the native terminal owner notes
@@ -32,19 +45,20 @@ agent, its process and any resume command it gave over OSC 7577. It holds a
 logind delay lock for this, released as soon as the note is written (logind
 waits at most its `InhibitDelayMaxSec`, five seconds by default).
 
-After the restart, opening a project brings each of those agents back in its
-own pane, with the command saved for resuming it: the conversation its
-integration registered, if that belongs to the same agent process, otherwise
-the command the agent reported itself. A command whose directory no longer
-exists is not run anywhere else. Agents come back one at a time across every
-window on the host, two seconds apart. Each note is used once: a resume that
-fails is not retried, and the pane can be recovered by hand as before.
-Terminals without a running agent, and remote panes, are left for explicit
-recovery.
+When a shutdown note matches the pane, STAR/FLUX gives the agent's resume
+command priority over a fresh shell. It uses the conversation registered by
+the same agent process, falling back to the command the agent reported.
+If the note or command is missing, stale or invalid, or the agent's directory
+is gone, the pane opens a shell in the project directory. Saved command hints
+alone never authorize an automatic resume.
+
+Agents come back one at a time across every window on the host, two seconds
+apart. A resume that has already been sent is never replayed. If it fails,
+use **Recover to shell…** to reopen the pane manually.
 
 Set `restore_agents` to `false` in `~/.config/starflux/config.json` to keep
-agents from coming back on their own, and `restore_agents_delay_ms` (up to
-60000) to change the delay between them.
+agents from coming back on their own. Those panes still reopen as shells.
+Set `restore_agents_delay_ms` (up to 60000) to change the delay between agents.
 
 ## Layout snapshots
 
