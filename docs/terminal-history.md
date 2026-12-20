@@ -8,11 +8,11 @@ Scroll up over a terminal to review its history. Hold **Shift** if the program h
 
 ### Scrolling a Codex conversation
 
-Press **Ctrl+T** in Codex, then roll the mouse wheel over the transcript. Press **End** to jump to the latest message or **q** to return to the prompt. If STAR/FLUX is already in copy mode, press **Escape** first.
+Roll the mouse wheel up over the Codex prompt to read earlier messages. Keep scrolling to move through the conversation. Scrolling down to the latest message returns you to the prompt and preserves your draft. Press **q** to return immediately.
 
-STAR/FLUX forwards plain wheel events when it recognizes the Codex transcript's scroll controls or its `end latest` hint. **Shift** with the wheel still reviews terminal output. If the transcript controls change or the pane is too narrow to show them, **Page Up** and **Page Down** work inside the transcript.
+STAR/FLUX opens the transcript automatically only when it recognizes the foreground Codex process and its prompt. Codex displays that transcript in every window attached to the same terminal. If you open it yourself with **Ctrl+T**, scrolling to the bottom leaves it open. Use **q** to close it.
 
-At the prompt, the wheel reviews terminal history. The native owner retains lines that scroll off the top above a fixed prompt, including Codex in inline mode. An owner already running during an upgrade keeps its current parser until it restarts. The Codex transcript can still show conversation messages whose terminal output was discarded.
+Hold **Shift** while scrolling to review terminal output in your window alone. Press **Escape** to leave copy mode. If the pane is too narrow to show the usual Codex controls, **Ctrl+T** followed by **Page Up** or **Page Down** still works.
 
 ### Searching and copying
 
