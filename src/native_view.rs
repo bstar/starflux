@@ -161,6 +161,7 @@ impl InputSink {
 }
 struct Hub {
     key: String,
+    legacy_scrollback: OnceLock<bool>,
     views: Mutex<Vec<Weak<State>>>,
     identities: AtomicUsize,
     _slot: crate::graphics_resources::Lease,
@@ -301,6 +302,7 @@ impl View {
         let _ = state.wake.set(wake.clone());
         let hub = Arc::new(Hub {
             key,
+            legacy_scrollback: OnceLock::new(),
             views: Mutex::new(vec![Arc::downgrade(&state)]),
             identities: AtomicUsize::new(1),
             _slot: slot,
@@ -341,6 +343,9 @@ impl View {
             _hub: hub,
             origin: (Box::new(config.clone()), pane, target),
         })
+    }
+    pub fn legacy_scrollback(&self) -> bool {
+        self._hub.legacy_scrollback.get() == Some(&true)
     }
     pub fn input_uncertain(&self) -> bool {
         self.state.uncertain_input.load(Ordering::Acquire)
@@ -1045,6 +1050,14 @@ fn run(
                         .all(|cap| v.iter().any(|v| v == cap))),
                         "Native owner cannot serve view input; kept running"
                     );
+                    // Older owners drop rows that scroll above a fixed prompt.
+                    // Keep them connected without requiring the new capability.
+                    if let Some(hub) = hub.upgrade() {
+                        let legacy = !value["result"]["capabilities"]
+                            .as_array()
+                            .is_some_and(|v| v.iter().any(|cap| cap == "top-margin-history-v1"));
+                        let _ = hub.legacy_scrollback.set(legacy);
+                    }
                     hello = true;
                 }
                 Pending::Resize(id, epoch) => {

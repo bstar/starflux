@@ -1295,6 +1295,51 @@ impl Terminal {
         }
         self.writer.paste(text)
     }
+    fn route_codex_wheel(&mut self, legacy: bool, down: bool, x: u16, y: u16) -> Result<bool> {
+        let screen = self.parser.screen();
+        // A current owner can scroll locally. Only check for an explicitly
+        // opened transcript, which hides the cursor.
+        if !legacy && !screen.hide_cursor() {
+            return Ok(false);
+        }
+        let view = codex_screen(screen);
+        let opening = self
+            .codex_wheel
+            .as_ref()
+            .and_then(|w| w.opening)
+            .is_some_and(|t| t.elapsed() < Duration::from_secs(1));
+        let start = legacy && view == CodexScreen::Prompt && !down && !opening;
+        if start
+            || (opening && view == CodexScreen::Prompt)
+            || matches!(view, CodexScreen::Latest | CodexScreen::Scrolled)
+        {
+            if down && view == CodexScreen::Latest && self.codex_wheel.take().is_some() {
+                self.writer.send(vec![0x14])?;
+                return Ok(true);
+            }
+            let mut bytes = mouse_report(
+                vt100::MouseProtocolEncoding::Sgr,
+                if down { 65 } else { 64 },
+                x,
+                y,
+                false,
+            );
+            if start {
+                bytes.insert(0, 0x14);
+            }
+            self.writer.send(bytes)?;
+            if start {
+                self.codex_wheel = Some(CodexWheel {
+                    opening: Some(std::time::Instant::now()),
+                    down: None,
+                });
+            } else if let Some(wheel) = &mut self.codex_wheel {
+                wheel.down = down.then(std::time::Instant::now);
+            }
+            return Ok(true);
+        }
+        Ok(false)
+    }
     fn update_codex_wheel(&mut self) -> Result<()> {
         let Some(wheel) = &mut self.codex_wheel else {
             return Ok(());
@@ -1346,7 +1391,6 @@ impl Terminal {
         if action != "move" || self.selection.is_some() {
             self.native_dirty = true;
         }
-        let screen = self.parser.screen();
         let x = ((point[0] - f64::from(self.padding[0])).max(0.) / f64::from(self.cell_size()[0]))
             as u16
             + 1;
@@ -1361,40 +1405,11 @@ impl Terminal {
             && !self.exited
             && self.review.is_none()
         {
-            let view = codex_screen(screen);
-            let down = action == "scroll_down";
-            let opening = self
-                .codex_wheel
-                .as_ref()
-                .and_then(|w| w.opening)
-                .is_some_and(|t| t.elapsed() < Duration::from_secs(1));
-            let start = view == CodexScreen::Prompt && !down && !opening;
-            if start
-                || (opening && view == CodexScreen::Prompt)
-                || matches!(view, CodexScreen::Latest | CodexScreen::Scrolled)
-            {
-                if down && view == CodexScreen::Latest && self.codex_wheel.take().is_some() {
-                    return self.writer.send(vec![0x14]);
-                }
-                let mut bytes = mouse_report(
-                    vt100::MouseProtocolEncoding::Sgr,
-                    if down { 65 } else { 64 },
-                    x,
-                    y,
-                    false,
-                );
-                if start {
-                    bytes.insert(0, 0x14);
-                }
-                self.writer.send(bytes)?;
-                if start {
-                    self.codex_wheel = Some(CodexWheel {
-                        opening: Some(std::time::Instant::now()),
-                        down: None,
-                    });
-                } else if let Some(wheel) = &mut self.codex_wheel {
-                    wheel.down = down.then(std::time::Instant::now);
-                }
+            #[cfg(target_os = "linux")]
+            let legacy = self.native.as_ref().is_some_and(|v| v.legacy_scrollback());
+            #[cfg(not(target_os = "linux"))]
+            let legacy = false;
+            if self.route_codex_wheel(legacy, action == "scroll_down", x, y)? {
                 return Ok(());
             }
         }
@@ -2394,13 +2409,13 @@ os.write(1, report.hex().encode() + b'\r\n')
         assert!(terminal.parser.screen().contents().contains("history 19"));
     }
     #[test]
-    fn plain_wheel_opens_codex_history_once_and_returns_to_the_prompt() {
+    fn only_legacy_owners_need_automatic_codex_transcript_scrolling() {
         let temp = tempfile::tempdir().unwrap();
         let mut t = Terminal::spawn(&["cat".into()], temp.path().join("auto.sock")).unwrap();
         let (tx, input) = bounded(8);
         t.writer.tx = tx;
         let wheel = |t: &mut Terminal, action: &str| {
-            t.pane_pointer(Some("codex"), action, 0, [0., 0.], 0)
+            t.route_codex_wheel(true, action == "scroll_down", 1, 1)
                 .unwrap();
         };
         t.parser
@@ -2408,6 +2423,10 @@ os.write(1, report.hex().encode() + b'\r\n')
         t.pane_pointer(None, "scroll_up", 0, [0., 0.], 0).unwrap();
         t.pane_pointer(Some("codex"), "scroll_up", 0, [0., 0.], 1)
             .unwrap();
+        // New owners retain inline output. The wheel stays local to this
+        // window and does not toggle a shared Codex transcript.
+        assert!(!t.route_codex_wheel(false, false, 1, 1).unwrap());
+        assert!(t.codex_wheel.is_none());
         wheel(&mut t, "scroll_down");
         assert!(input.is_empty());
         wheel(&mut t, "scroll_up");
