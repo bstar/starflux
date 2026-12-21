@@ -3,6 +3,7 @@ mod catalog;
 mod presenter;
 mod production_input;
 mod production_paint;
+mod sidebar;
 use catalog::Catalog;
 mod broker;
 mod chrome;

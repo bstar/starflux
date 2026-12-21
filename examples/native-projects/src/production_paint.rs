@@ -20,6 +20,7 @@ pub struct Paint {
     chrome: RgbaImage,
     output: RgbaImage,
     dirty_scene: bool,
+    retained_terminal: Option<(Viewport, Rect)>,
     chrome_renderer: SceneRenderer,
     row_renderer: SurfaceOverlayRenderer,
     font_millipixels: Option<u32>,
@@ -50,6 +51,7 @@ impl Paint {
             chrome: RgbaImage::new(1, 1),
             output: RgbaImage::from_pixel(1, 1, Rgba([0, 0, 0, 255])),
             dirty_scene: true,
+            retained_terminal: None,
             chrome_renderer: SceneRenderer::new(
                 if std::env::var_os("STAR_GRAPHICS_RENDERER").is_some() {
                     Backend::from_environment()?
@@ -71,6 +73,10 @@ impl Paint {
                 layer.viewport = None;
             }
         }
+    }
+
+    pub fn output(&self) -> &RgbaImage {
+        &self.output
     }
 
     pub fn current(&self) -> Option<&Scene> {
@@ -184,6 +190,22 @@ impl Paint {
         // painted after the Terminal component, including antialiased edges.
         let straight = scene.background == "transparent";
         if self.dirty_scene {
+            // While the sidebar slides, its pixels are composited after the
+            // terminal. Only repaint the chrome around an unchanged cell grid.
+            let grid = slide_grid(scene).map(|r| (viewport, r));
+            if let Some((_, rect)) = grid
+                && self.retained_terminal == grid
+                && self.chrome.dimensions() == (viewport.width, viewport.height)
+            {
+                let mut body = scene.clone();
+                body.components.truncate(1);
+                let frame = self.chrome_renderer.render(&body)?;
+                copy_margins(&mut self.output, &frame, viewport, rect);
+                self.dirty_scene = false;
+            }
+            self.retained_terminal = grid;
+        }
+        if self.dirty_scene {
             self.chrome = self.chrome_renderer.render(scene)?;
             self.output.clone_from(&self.chrome);
             for pixel in self.output.pixels_mut() {
@@ -250,6 +272,55 @@ impl Paint {
         }
         self.dirty_scene = false;
         Ok(&self.output)
+    }
+}
+
+// A single terminal cuts an entirely transparent hole in the background.
+// Fall back to full compositing for fractional cells, overlays and splits.
+fn slide_grid(scene: &Scene) -> Option<Rect> {
+    let [
+        Component::Surface { surface: base, .. },
+        Component::LiveCanvas { .. },
+        Component::Terminal { rect },
+        Component::Surface { surface, .. },
+    ] = scene.components.as_slice()
+    else {
+        return None;
+    };
+    let v = scene.viewport;
+    (surface.nodes.is_empty()
+        && surface
+            .hits
+            .iter()
+            .any(|hit| hit.action == "sidebar:sliding")
+        && surface.background == "transparent"
+        && color(&base.background).is_some()
+        && color(&scene.background).is_some()
+        && inside(*rect, v)
+        && v.width.is_multiple_of(u32::from(v.columns))
+        && v.height.is_multiple_of(u32::from(v.rows)))
+    .then_some(*rect)
+}
+
+fn copy_margins(dst: &mut RgbaImage, src: &RgbaImage, v: Viewport, rect: Rect) {
+    let first = GridRow::new(v, rect, 0);
+    let stride = v.width as usize * 4;
+    let left = first.x as usize * 4;
+    let right = left + usize::from(first.width) * 4;
+    let top = first.y as usize;
+    let bottom = top + usize::from(first.height) * usize::from(rect.height);
+    for (y, (d, s)) in dst
+        .as_mut()
+        .chunks_exact_mut(stride)
+        .zip(src.as_raw().chunks_exact(stride))
+        .enumerate()
+    {
+        if (top..bottom).contains(&y) {
+            d[..left].copy_from_slice(&s[..left]);
+            d[right..].copy_from_slice(&s[right..]);
+        } else {
+            d.copy_from_slice(s);
+        }
     }
 }
 
@@ -510,6 +581,30 @@ fn underlay(
 mod tests {
     use super::*;
     use starcore::{ratatui::buffer::Buffer, terminal_graphics::terminal_cells::Run};
+
+    #[test]
+    fn moving_chrome_preserves_the_terminal_interior() {
+        let viewport = Viewport {
+            columns: 4,
+            rows: 4,
+            width: 28,
+            height: 64,
+            generation: 4,
+        };
+        let rect = Rect {
+            x: 1,
+            y: 1,
+            width: 2,
+            height: 2,
+        };
+        let mut dst = RgbaImage::from_pixel(28, 64, Rgba([1; 4]));
+        let src = RgbaImage::from_pixel(28, 64, Rgba([2; 4]));
+        copy_margins(&mut dst, &src, viewport, rect);
+        for (x, y, pixel) in dst.enumerate_pixels() {
+            let inside = (7..21).contains(&x) && (16..48).contains(&y);
+            assert_eq!(pixel.0, [if inside { 1 } else { 2 }; 4]);
+        }
+    }
 
     #[test]
     fn terminal_delta_stays_below_foreground_and_clears_old_cursor() -> Result<()> {

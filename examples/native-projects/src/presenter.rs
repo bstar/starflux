@@ -176,6 +176,7 @@ struct Presenter {
     relay: Relay,
     controls: Controls,
     paint: Paint,
+    sidebar: crate::sidebar::Sidebar,
     requested: Option<Viewport>,
     pending: Option<u64>,
     presented: (u64, u64),
@@ -193,6 +194,7 @@ pub fn run(workspace: &str, project: &str, size: Option<[u32; 2]>, dock: bool) -
         buffer: None,
         controls: Controls::default(),
         paint: Paint::new()?,
+        sidebar: Default::default(),
         relay: Relay::start(workspace, events.create_proxy())?,
         requested: None,
         pending: None,
@@ -261,6 +263,7 @@ impl Presenter {
                 capabilities: Some(capabilities()?),
             })?;
         }
+        self.sidebar = Default::default();
         self.requested = Some(viewport);
         self.pending = None;
         Ok(())
@@ -312,9 +315,15 @@ impl Presenter {
                     break;
                 }
                 _ if !self.relay.ready => anyhow::bail!("Expected STAR/FLUX handshake"),
-                Msg::Scene { scene } if Some(scene.viewport) == self.requested => {
+                Msg::Scene { mut scene } if Some(scene.viewport) == self.requested => {
+                    self.sidebar
+                        .scene(&mut scene, self.paint.output(), std::time::Instant::now());
                     self.pending = Some(scene.revision);
                     self.paint.scene(scene)?;
+                    if self.sidebar.active() {
+                        // Prepare controller changes between display callbacks.
+                        self.paint.draw()?;
+                    }
                     self.window.as_ref().unwrap().request_redraw();
                 }
                 Msg::TerminalCells { frame }
@@ -394,8 +403,14 @@ impl Presenter {
             }
             dst[v.width as usize..].fill(0x16181a);
         }
+        let animating =
+            self.sidebar
+                .compose(&mut buf, size.width as usize, std::time::Instant::now());
         win.pre_present_notify();
         buf.present().map_err(|e| anyhow!("{e}"))?;
+        if animating {
+            win.request_redraw();
+        }
         if let Some(revision) = self.pending.take() {
             self.presented = (revision, v.generation);
             self.relay.send(SendMsg::Presented {
