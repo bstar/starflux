@@ -94,6 +94,11 @@ fn capabilities() -> Result<Capabilities> {
     });
     Ok(caps)
 }
+pub(super) enum Wake {
+    Relay,
+    Header(bool),
+}
+
 struct Relay {
     child: Child,
     rx: Receiver<Result<Msg>>,
@@ -102,12 +107,13 @@ struct Relay {
     ready: bool,
 }
 impl Relay {
-    fn start(workspace: &str, proxy: EventLoopProxy<()>) -> Result<Self> {
+    fn start(workspace: &str, proxy: EventLoopProxy<Wake>, dock: bool) -> Result<Self> {
         let view = format!("v-{}", &uuid::Uuid::new_v4().simple().to_string()[..24]);
         let mut cmd = Command::new(
             std::env::var_os("STARFLUX_NATIVE_CONTROLLER").unwrap_or_else(|| "starflux".into()),
         );
         cmd.args(["--graphical-relay", &format!("{workspace}@{view}")])
+            .env("STARFLUX_WINDOW_HEADER", if dock { "0" } else { "1" })
             .env_remove("KITTY_WINDOW_ID")
             .env_remove("KITTY_LISTEN_ON")
             .env_remove("STAR_TERMINAL_RENDERER")
@@ -130,7 +136,7 @@ impl Relay {
                     Err(e) => Err(e.into()),
                 };
                 let end = matches!(msg, Err(_) | Ok(Msg::Closed));
-                if tx.send(msg).is_err() || proxy.send_event(()).is_err() || end {
+                if tx.send(msg).is_err() || proxy.send_event(Wake::Relay).is_err() || end {
                     break;
                 }
             }
@@ -184,18 +190,19 @@ struct Presenter {
     points: u32,
     initial: [u32; 2],
     app_id: &'static str,
+    pending_header: Option<bool>,
     clipboard: Option<arboard::Clipboard>,
     error: Option<anyhow::Error>,
 }
 pub fn run(workspace: &str, project: &str, size: Option<[u32; 2]>, dock: bool) -> Result<()> {
-    let events = EventLoop::<()>::with_user_event().build()?;
+    let events = EventLoop::<Wake>::with_user_event().build()?;
     let mut app = Presenter {
         window: None,
         buffer: None,
         controls: Controls::default(),
         paint: Paint::new()?,
         sidebar: Default::default(),
-        relay: Relay::start(workspace, events.create_proxy())?,
+        relay: Relay::start(workspace, events.create_proxy(), dock)?,
         requested: None,
         pending: None,
         presented: (0, 0),
@@ -203,6 +210,7 @@ pub fn run(workspace: &str, project: &str, size: Option<[u32; 2]>, dock: bool) -
         points: BASE,
         initial: size.unwrap_or([1343, 960]),
         // STAR/WM matches the Wayland app ID on the first configure.
+        pending_header: None,
         app_id: if dock {
             "starwm.dock.starflux"
         } else {
@@ -211,6 +219,7 @@ pub fn run(workspace: &str, project: &str, size: Option<[u32; 2]>, dock: bool) -
         clipboard: None,
         error: None,
     };
+    crate::frame::watch(events.create_proxy(), !dock);
     events.run_app(&mut app)?;
     app.error.map_or(Ok(()), Err)
 }
@@ -284,6 +293,20 @@ impl Presenter {
             },
         )
     }
+    fn update_header(&mut self) -> Result<()> {
+        if self.relay.ready
+            && let Some(header) = self.pending_header.take()
+        {
+            self.sidebar = Default::default();
+            self.relay.input(
+                self.presented,
+                Input::Notice {
+                    message: format!("starflux-header:{}", u8::from(header)),
+                },
+            )?;
+        }
+        Ok(())
+    }
     fn receive(&mut self, events: &ActiveEventLoop) -> Result<()> {
         for _ in 0..12 {
             let Ok(msg) = self.relay.rx.try_recv() else {
@@ -299,6 +322,7 @@ impl Presenter {
                         "Wrong STAR/FLUX presentation session"
                     );
                     self.relay.ready = true;
+                    self.update_header()?;
                     if let Some(id) = self.project.take() {
                         self.relay.input(
                             self.presented,
@@ -454,13 +478,19 @@ impl Presenter {
         }
     }
 }
-impl ApplicationHandler<()> for Presenter {
+impl ApplicationHandler<Wake> for Presenter {
     fn resumed(&mut self, events: &ActiveEventLoop) {
         let r = self.start(events);
         self.check(events, r);
     }
-    fn user_event(&mut self, events: &ActiveEventLoop, _: ()) {
-        let r = self.receive(events);
+    fn user_event(&mut self, events: &ActiveEventLoop, event: Wake) {
+        let r = match event {
+            Wake::Relay => self.receive(events),
+            Wake::Header(header) => {
+                self.pending_header = Some(header);
+                self.update_header()
+            }
+        };
         self.check(events, r);
     }
     fn window_event(&mut self, events: &ActiveEventLoop, _: WindowId, event: WindowEvent) {

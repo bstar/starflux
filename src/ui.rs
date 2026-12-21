@@ -297,6 +297,7 @@ pub struct Workspace {
     scroll_speeds: crate::settings::ScrollSpeeds,
     typography: Option<crate::terminal::FontMetrics>,
     chrome_hits: Vec<HitRegion>,
+    window_header: bool,
     graphical_cache: crate::graphical::Cache,
     desktop: Option<Desktop>,
     /// A Ctrl+V that pasted a clipboard image is held: its repeats and
@@ -564,6 +565,7 @@ impl Workspace {
             scroll_speeds,
             typography: None,
             chrome_hits: vec![],
+            window_header: std::env::var("STARFLUX_WINDOW_HEADER").as_deref() == Ok("1"),
             graphical_cache: Default::default(),
             desktop,
             clipboard_key_held: false,
@@ -5160,7 +5162,8 @@ impl Workspace {
             });
             return scene;
         }
-        let layout = crate::shelf::Layout::new(v.width as u16, v.height as u16, self.state.space);
+        let mut layout = crate::shelf::Layout::new(v.width as u16, v.height as u16, self.state.space);
+        layout.window_header = self.window_header;
         // Terminal content sits on whole cells, so its edges match the
         // native terminal cells and leave no part-cell gap.
         let content = self.presentation_canvas();
@@ -5579,6 +5582,16 @@ impl Workspace {
 }
 impl Workspace {
     fn handle_input(&mut self, input: Input) {
+        if let Input::Notice { message } = &input
+            && matches!(message.as_str(), "starflux-header:0" | "starflux-header:1")
+        {
+            let header = message == "starflux-header:1";
+            if header != self.window_header {
+                self.window_header = header;
+                self.graphical_cache = Default::default();
+            }
+            return;
+        }
         crate::latency_trace::mark("0 ui-input");
         if let Input::Notice { message } = &input
             && let Some(rest) = message.strip_prefix(crate::pasted_files::PREFIX)

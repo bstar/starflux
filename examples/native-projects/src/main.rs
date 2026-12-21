@@ -1,5 +1,6 @@
 //! Native viewer. Only an explicit fixture run may create disposable PTYs.
 mod catalog;
+mod frame;
 mod presenter;
 mod production_input;
 mod production_paint;

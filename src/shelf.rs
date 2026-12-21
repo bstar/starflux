@@ -78,6 +78,8 @@ fn terminal_inset(bounds: R) -> R {
 }
 #[derive(Clone, Copy, Debug)]
 pub struct Layout {
+    /// The window manager draws a title bar directly above this content.
+    pub window_header: bool,
     pub width: u16,
     pub height: u16,
     pub sidebar: R,
@@ -119,6 +121,7 @@ impl Layout {
             return Self {
                 width,
                 height,
+                window_header: false,
                 sidebar: R::default(),
                 frame: R::new(0, header, width, bottom.saturating_sub(header)),
                 canvas,
@@ -203,6 +206,7 @@ impl Layout {
         Self {
             width,
             height,
+            window_header: false,
             sidebar: R::default(),
             frame,
             canvas,
@@ -1234,7 +1238,7 @@ const WINDOW_RADIUS: u16 = 12;
 pub fn surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surface) {
     let (mut chrome, foreground) = square_surfaces(l, t, m);
     if t.soft {
-        round_window(&mut chrome, &t.term_bg, WINDOW_RADIUS);
+        round_window(&mut chrome, &t.term_bg, WINDOW_RADIUS, l.window_header);
     }
     (chrome, foreground)
 }
@@ -1257,9 +1261,9 @@ fn fill_color_at(surface: &Surface, x: u16, y: u16) -> String {
         })
         .unwrap_or_else(|| surface.background.clone())
 }
-/// Cut the surface's four corners to a curve of `radius` over `outside`,
+/// Round exposed corners over `outside`, keeping the join with a header flush,
 /// blending the edge pixels so the curve stays smooth.
-fn round_window(surface: &mut Surface, outside: &str, radius: u16) {
+fn round_window(surface: &mut Surface, outside: &str, radius: u16, header: bool) {
     let (w, h) = (surface.width, surface.height);
     if radius == 0 || w < 2 * radius || h < 2 * radius {
         return;
@@ -1273,6 +1277,9 @@ fn round_window(surface: &mut Surface, outside: &str, radius: u16) {
         (w - radius, h - radius, false, false),
         (0, h - radius, true, false),
     ] {
+        if top && header {
+            continue;
+        }
         for dy in 0..radius {
             for dx in 0..radius {
                 let mut outer = 0;
@@ -4060,10 +4067,20 @@ mod tests {
         }
     }
     #[test]
+    fn title_bar_keeps_the_top_flush_and_the_bottom_round() {
+        let mut surface = Surface::new(100, 80, "#f0f4f9".into());
+        surface.fill(R::new(0, 0, 100, 80), "#f0f4f9", 0);
+        round_window(&mut surface, "#011627", WINDOW_RADIUS, true);
+        for x in [0, 99] {
+            assert_eq!(fill_color_at(&surface, x, 0), "#f0f4f9");
+            assert_eq!(fill_color_at(&surface, x, 79), "#011627");
+        }
+    }
+    #[test]
     fn soft_windows_round_their_outer_corners_onto_the_terminal_background() {
         let mut surface = Surface::new(100, 80, "#ffffff".into());
         surface.fill(R::new(0, 0, 100, 80), "#f0f4f9", 0);
-        round_window(&mut surface, "#011627", 22);
+        round_window(&mut surface, "#011627", 22, false);
         // The very corner is the terminal's; the middle and edges stay.
         assert_eq!(fill_color_at(&surface, 0, 0), "#011627");
         assert_eq!(fill_color_at(&surface, 99, 79), "#011627");
