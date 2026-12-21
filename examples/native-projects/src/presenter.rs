@@ -182,10 +182,11 @@ struct Presenter {
     project: Option<String>,
     points: u32,
     initial: [u32; 2],
+    app_id: &'static str,
     clipboard: Option<arboard::Clipboard>,
     error: Option<anyhow::Error>,
 }
-pub fn run(workspace: &str, project: &str, size: Option<[u32; 2]>) -> Result<()> {
+pub fn run(workspace: &str, project: &str, size: Option<[u32; 2]>, dock: bool) -> Result<()> {
     let events = EventLoop::<()>::with_user_event().build()?;
     let mut app = Presenter {
         window: None,
@@ -199,6 +200,12 @@ pub fn run(workspace: &str, project: &str, size: Option<[u32; 2]>) -> Result<()>
         project: (workspace != project).then(|| project.to_owned()),
         points: BASE,
         initial: size.unwrap_or([1343, 960]),
+        // STAR/WM matches the Wayland app ID on the first configure.
+        app_id: if dock {
+            "starwm.dock.starflux"
+        } else {
+            "starflux"
+        },
         clipboard: None,
         error: None,
     };
@@ -214,7 +221,7 @@ impl Presenter {
         let win = Arc::new(
             events.create_window(
                 Window::default_attributes()
-                    .with_name("starflux", "starflux")
+                    .with_name(self.app_id, "starflux")
                     .with_title("STAR/FLUX")
                     .with_window_icon(Some(icon))
                     .with_inner_size(PhysicalSize::new(self.initial[0], self.initial[1]))

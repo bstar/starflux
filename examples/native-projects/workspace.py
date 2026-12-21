@@ -1,4 +1,5 @@
 """Exercise a real controller on an isolated Wayland seat with disposable PTYs."""
+import argparse
 import json
 import os
 from pathlib import Path
@@ -7,6 +8,12 @@ import struct
 import subprocess as sp
 import tempfile
 import time
+
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("--dock", action="store_true", help="exercise the STAR/WM panel")
+dock = parser.parse_args().dock
+app_id = "starwm.dock.starflux" if dock else "starflux"
+height = 2084 if dock else 960
 
 repo = Path(__file__).resolve().parents[2]
 controller = repo / "scripts/run-local.sh"
@@ -56,7 +63,7 @@ with tempfile.TemporaryDirectory(prefix="flux-wl-", dir="/tmp") as tmp:
                WLR_HEADLESS_OUTPUTS="1", WLR_RENDERER="pixman", SHELL=str(shell),
                DBUS_SESSION_BUS_ADDRESS="unix:path="+tmp+"/none")
     (root / "sway.conf").write_text("xwayland disable\ndefault_border none\n"
-                                   "output HEADLESS-1 mode 1343x960\nseat seat0 fallback true\n")
+                                   f"output HEADLESS-1 mode 1343x{height}\nseat seat0 fallback true\n")
 
     def call(*args):
         return sp.check_output(args, env=env, cwd=root, timeout=5)
@@ -94,7 +101,7 @@ with tempfile.TemporaryDirectory(prefix="flux-wl-", dir="/tmp") as tmp:
 
             def move(x, y):
                 stamp = int(time.monotonic() * 1000) & 0xffffffff
-                send(5, 1, struct.pack('=5I', stamp, x, y, 1343, 960))
+                send(5, 1, struct.pack('=5I', stamp, x, y, 1343, height))
                 send(5, 4)  # frame
 
             move(0, 0)
@@ -112,10 +119,14 @@ with tempfile.TemporaryDirectory(prefix="flux-wl-", dir="/tmp") as tmp:
         env["SWAYSOCK"] = str(wait(lambda: next(root.glob("sway-ipc*.sock"), None)))
         env["WAYLAND_DISPLAY"] = wait(lambda: next(
             (p.name for p in root.glob("wayland-*") if p.is_socket()), None))
-        process = sp.Popen([viewer, "--session", "base"], cwd=root, env=env, stdin=sp.DEVNULL)
+        command = [viewer, "--session", "base"]
+        if dock:
+            command.append("--dock")
+        process = sp.Popen(command, cwd=root, env=env, stdin=sp.DEVNULL)
         try:
             wait(lambda: "NATIVE_READY" in str(snapshot().get("direct_terminals")))
-            wait(lambda: b'"starflux"' in call("swaymsg", "-rt", "get_tree"))
+            wait(lambda: json.dumps(app_id).encode() in call("swaymsg", "-rt", "get_tree"))
+            wait(lambda: snapshot().get("viewport", {}).get("height") == height // 16 * 16)
             shot("workspace")
             assert snapshot()["active_project"] == "original"
             call("wtype", "-s", "300", "-d", "25", "quiet", "-k", "Return", "-s", "200")
@@ -144,9 +155,9 @@ with tempfile.TemporaryDirectory(prefix="flux-wl-", dir="/tmp") as tmp:
             call("swaymsg", "output HEADLESS-1 mode 700x780")
             wait(lambda: snapshot().get("viewport", {}).get("width") == 700)
             shot("narrow-native")
-            call("swaymsg", '[app_id="^starflux$"] kill')
+            call("swaymsg", f'[pid={process.pid}] kill')
             assert process.wait(timeout=5) == 0
-            print("PASS production controller, input, session menu, resize and detach")
+            print("PASS", app_id, "production controller, input, session menu, resize and detach")
         except BaseException:
             shot("failure")
             for log in state.glob("v-*.log"):

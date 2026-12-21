@@ -599,11 +599,13 @@ impl App {
 fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
     let mut fixture = false;
+    let mut dock = false;
     let mut session = None;
     let mut project = None;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--fixture" => fixture = true,
+            "--dock" => dock = true,
             "--session" => {
                 session = Some(
                     args.next()
@@ -619,13 +621,14 @@ fn main() -> Result<()> {
             "--reduced-motion" => {}
             "--help" | "-h" => {
                 println!(
-                    "Usage: starflux-native [--session ID] [--project ID] [--reduced-motion] [--fixture]"
+                    "Usage: starflux-native [--session ID] [--project ID] [--reduced-motion] [--dock | --fixture]"
                 );
                 return Ok(());
             }
             _ => anyhow::bail!("Unknown option: {arg}"),
         }
     }
+    anyhow::ensure!(!(fixture && dock), "--dock requires a live workspace");
     let mut catalog = if fixture {
         Catalog::fixture()
     } else {
@@ -645,6 +648,7 @@ fn main() -> Result<()> {
         &catalog.workspace,
         &catalog.projects[catalog.active].id,
         catalog.size,
+        dock,
     )
 }
 #[cfg(test)]

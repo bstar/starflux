@@ -27,6 +27,18 @@ terminal grid uses the measured Playtronics 9 pt JetBrains Mono metrics.
 The scene renderer prefers GPU acceleration and falls back to CPU.
 Set `STAR_GRAPHICS_RENDERER=cpu` to test the software path.
 
+For a STAR/WM panel, use `starflux-native --dock`. This sets the Wayland
+app ID to `starwm.dock.starflux` so the compositor can place it on the first
+configure. Ordinary launches remain independent windows. To register a
+1344 px left panel with the local launcher, run
+
+```sh
+starwm msg dock starflux left --size 1344 --run "$HOME/.local/bin/starflux-native --dock"
+```
+
+Changing the saved command takes effect on the next launch. An existing
+panel stays open until you close its view.
+
 Click **Sessions** below the brand to switch sessions. Click a portfolio
 folder to open or close it. Use the [workspace shortcuts](../../docs/keyboard.md)
 and **Ctrl+Esc** to release terminal input. Typing in a terminal goes to its
@@ -45,6 +57,7 @@ picker has no alternate families yet.
 ./scripts/dev build --release --locked --example native-source-broker
 ./scripts/dev test --release --locked --manifest-path examples/native-projects/Cargo.toml --target-dir "$PWD/target/flux-preview"
 python3 examples/native-projects/workspace.py
+python3 examples/native-projects/workspace.py --dock
 (source target/run-env.sh && python3 examples/native-projects/wayland.py)
 ```
 
