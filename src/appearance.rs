@@ -1,5 +1,6 @@
 //! Blueprint's semantic palette, matching the HTML treatment's byte-space mixes.
 mod playtronics;
+pub const WAVE_TICKS: u16 = 192;
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use starcore::theme::{Builtin, Theme, ThemeFile, Variant, color::Rgb};
@@ -90,6 +91,12 @@ pub struct Appearance {
     /// apart from the window on its own.
     pub term_edge: String,
     pub ansi: Vec<String>,
+    pub(crate) portfolios: Vec<PortfolioColor>,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct PortfolioColor {
+    pub heading: String,
+    pub guide: String,
 }
 pub struct SidebarPalette {
     pub background: String,
@@ -224,6 +231,7 @@ impl Appearance {
         };
         let mut theme = Self {
             id: id.into(),
+            portfolios: Vec::new(),
             name: if id == "system" {
                 format!("System / {}", core.name)
             } else {
@@ -319,6 +327,14 @@ impl Appearance {
         }
         if id == "playtronics" {
             let base = b.context("Playtronics needs its graphite surface palette")?;
+            // Lavender, sea glass, apricot and sky distinguish the tree levels
+            // without borrowing the alert colours or changing terminal ANSI.
+            theme.portfolios = [base.base0E, base.base0C, base.base09, base.base0D]
+                .map(|ink| PortfolioColor {
+                    heading: readable(ink, &[panel, base.base02], 4.5).to_hex(),
+                    guide: mix(panel, ink, 0.29).to_hex(),
+                })
+                .into();
             theme.raised = base.base02.to_hex();
             theme.selection = theme.raised.clone();
             theme.border = base.base03.to_hex();
@@ -340,8 +356,15 @@ impl Appearance {
         }
         self
     }
+    pub fn portfolio(&self, index: usize) -> Option<&PortfolioColor> {
+        self.portfolios
+            .get(index.checked_rem(self.portfolios.len())?)
+    }
+    pub fn is_playtronics(&self) -> bool {
+        self.id == "playtronics" || self.name == "System / Playtronics"
+    }
     pub fn tab_color(&self) -> String {
-        if self.id == "playtronics" || self.name == "System / Playtronics" {
+        if self.is_playtronics() {
             return self.ansi[5].clone();
         }
         let bg = Rgb::parse_hex(&self.bg).unwrap();
@@ -351,6 +374,28 @@ impl Appearance {
             176
         };
         Rgb::new(level, level, level).to_hex()
+    }
+    /// One colour cycle spans two passes back and forth across the name.
+    /// Start each spinner and its wave at the parent portfolio's hue.
+    pub fn working_crest(&self, portfolio: usize, phase: u16, reduced: bool) -> Option<String> {
+        let phase = if reduced { 0 } else { usize::from(phase) };
+        let step = phase * self.portfolios.len();
+        let ticks = usize::from(WAVE_TICKS);
+        let index = portfolio + step / ticks;
+        let from = &self.portfolio(index)?.heading;
+        let to = &self.portfolio(index + 1)?.heading;
+        let progress = (step % ticks) as f64 / ticks as f64;
+        Some(Self::blend(
+            from,
+            to,
+            progress * progress * (3. - 2. * progress),
+        ))
+    }
+    pub fn working_color(&self, base: &str, crest: Option<&str>, strength: f64) -> String {
+        match crest {
+            Some(ink) => Self::blend(&self.accent, &Self::blend(ink, &self.fg, 0.2), strength),
+            None => self.activity_color(base, strength),
+        }
     }
     pub fn activity_color(&self, base: &str, strength: f64) -> String {
         self.activity_tint(base, &self.accent, strength)
@@ -415,6 +460,7 @@ mod tests {
         let explicit = Appearance::load("playtronics").unwrap();
         assert_eq!(system.ansi, explicit.ansi);
         assert_eq!(system.accent, explicit.accent);
+        assert_eq!(system.portfolios, explicit.portfolios);
         assert_eq!(system.bg, explicit.bg);
     }
     #[test]
@@ -429,6 +475,52 @@ mod tests {
         assert_eq!(t.success, "#63d9b0");
         assert_eq!(t.error, "#ff93ac");
         assert_eq!(t.ansi[4], "#72bfff");
+    }
+    #[test]
+    fn portfolio_accents_are_readable_and_separate_from_alerts() {
+        let theme = Appearance::load("playtronics").unwrap();
+        let palette = theme.sidebar_palette();
+        assert_eq!(theme.portfolios.len(), 4);
+        assert_eq!(theme.portfolio(0), theme.portfolio(4));
+        for c in &theme.portfolios {
+            assert_ne!(c.heading, theme.error);
+            assert_ne!(c.heading, theme.warning);
+            let ink = Rgb::parse_hex(&c.heading).unwrap();
+            for bg in [&palette.background, &palette.hover] {
+                assert!(ink.contrast(Rgb::parse_hex(bg).unwrap()) >= 4.5);
+            }
+        }
+        assert!(Appearance::load("linen").unwrap().portfolio(0).is_none());
+    }
+    #[test]
+    fn working_colors_loop_and_hold_still_with_reduced_motion() {
+        let t = Appearance::load("playtronics").unwrap();
+        let palette = t.sidebar_palette();
+        let first = t.working_crest(0, 0, false).unwrap();
+        assert_eq!(first, t.portfolio(0).unwrap().heading);
+        assert_eq!(t.working_crest(0, WAVE_TICKS, false).unwrap(), first);
+        assert_ne!(t.working_crest(0, WAVE_TICKS / 2, false).unwrap(), first);
+        for phase in 0..WAVE_TICKS {
+            assert_eq!(t.working_crest(0, phase, true).unwrap(), first);
+            let crest = t.working_crest(0, phase, false).unwrap();
+            for strength in [0.12, 0.5, 1.] {
+                let ink = t.working_color(&t.accent, Some(&crest), strength);
+                for bg in [&palette.background, &palette.hover] {
+                    assert!(
+                        Rgb::parse_hex(&ink)
+                            .unwrap()
+                            .contrast(Rgb::parse_hex(bg).unwrap())
+                            >= 4.49
+                    );
+                }
+            }
+        }
+        assert!(
+            Appearance::load("linen")
+                .unwrap()
+                .working_crest(0, 10, false)
+                .is_none()
+        );
     }
     #[test]
     fn paper_settings_open_harbor() {

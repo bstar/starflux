@@ -38,6 +38,13 @@ in [native terminals](native-sources.md).
 
 ## The sidebar
 
+Click the split-panel icon at the top right of the sidebar to hide it.
+Click the icon beside the project title to bring it back. In cells mode,
+**☰** toggles the sidebar. You can also press **Ctrl+B**, then **e**, and
+choose **Hide sidebar** or **Show sidebar**. The setting applies to this window.
+The graphical sidebar slides in and out over 180 ms. Set
+`STARFLUX_REDUCED_MOTION=1` for an instant toggle. Cells mode is always instant.
+
 The sidebar defaults to **Manual** ordering. Drag project rows to arrange them; an
 insertion line previews the drop, and the order survives restarts.
 
@@ -89,8 +96,15 @@ view. Renaming, opening or switching projects never changes the theme. Older
 per-project theme fields are ignored and dropped the next time project metadata
 is saved.
 
-`starflux --themes` lists the palettes. Harbor, Linen and Dusk are
-STAR/FLUX's own themes: Harbor and Linen put a dark terminal (navy and
+`starflux --themes` lists the palettes. **Playtronics** keeps a graphite
+background and uses lavender, teal, apricot and sky blue for portfolios,
+repeating in sidebar order. The workspace accent marks the selected project.
+Each working project has its own spinner speed and starting angle. Its
+spinner and name cycle through the portfolio colours together. Reduced motion
+keeps both still. Amber marks requests and pink marks errors. These colours
+also apply when **System** follows Playtronics.
+
+Harbor and Linen put a dark terminal (navy and
 warm charcoal) inside light chrome, so dark-themed agents stay
 readable, and Dusk is a navy dark. Their files are in
 `themes/`; a theme's `[flux]` table can give the terminal its own background,

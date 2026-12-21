@@ -11,7 +11,11 @@ pub(super) enum Panel {
 }
 impl Workspace {
     fn focus_panels(&self) -> Vec<Panel> {
-        let mut panels = vec![Panel::Projects, Panel::Toolbar];
+        let mut panels = Vec::new();
+        if self.sidebar_visible() {
+            panels.push(Panel::Projects);
+        }
+        panels.push(Panel::Toolbar);
         if self.state.space == Space::Apps {
             panels.push(Panel::Apps);
         } else {
@@ -283,11 +287,7 @@ impl Workspace {
         if !self.focus_panels().contains(&panel) {
             return None;
         }
-        let layout = crate::shelf::Layout::new(
-            self.viewport.width as u16,
-            self.viewport.height as u16,
-            self.state.space,
-        );
+        let layout = self.shelf_layout();
         let content = self.presentation_canvas();
         match panel {
             Panel::Projects => Some(if layout.sidebar.width > 0 {

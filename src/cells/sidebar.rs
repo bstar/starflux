@@ -194,15 +194,8 @@ impl Workspace {
         let mut y = top;
         let mut shown = 0;
         let projects = self.project_tabs(&rows);
-        let phase = self.wave_phase;
         let reduced = self.reduced_motion;
-        for (n, (row, project)) in rows
-            .iter()
-            .zip(&projects)
-            .enumerate()
-            .skip(offset)
-            .take(page)
-        {
+        for (row, project) in rows.iter().zip(&projects).skip(offset).take(page) {
             let cells = row_cells(&row.id);
             let r = Rect {
                 x: 0,
@@ -224,12 +217,20 @@ impl Workspace {
                 };
                 fill(b, r, style);
                 let (mark, name) = group_heading(id, &row.name);
+                let accent = t.portfolio(project.portfolio_index);
                 let ink = if project.failed > 0 {
                     &t.warning
                 } else {
-                    &t.fg
+                    accent.map_or(&t.fg, |c| &c.heading)
                 };
-                put(b, 0, y, 2, mark, style.fg(color(&t.muted)));
+                put(
+                    b,
+                    0,
+                    y,
+                    2,
+                    mark,
+                    style.fg(color(accent.map_or(&t.muted, |c| &c.heading))),
+                );
                 put(
                     b,
                     3,
@@ -289,8 +290,11 @@ impl Workspace {
                 put(b, 1, y, 1, "◆", style.fg(color(&t.accent)));
             }
             let working = project.working > 0;
-            let mark = crate::shelf::project_mark(project)
-                .map(|m| (m, t.warning.as_str()))
+            let phase = crate::shelf::project_phase(project.id, self.wave_phase, reduced) as u16;
+            let crest = working
+                .then(|| t.working_crest(project.portfolio_index, phase, reduced))
+                .flatten();
+            let mark = crate::shelf::project_indicator(project, &t)
                 .or_else(|| {
                     working.then(|| {
                         (
@@ -299,7 +303,7 @@ impl Workspace {
                             } else {
                                 SPINNER[usize::from(phase / 2) % SPINNER.len()]
                             },
-                            t.accent.as_str(),
+                            crest.as_deref().unwrap_or(&t.accent),
                         )
                     })
                 })
@@ -338,7 +342,11 @@ impl Workspace {
                     break;
                 }
                 let tint = if working {
-                    t.activity_color(&t.fg, crate::shelf::name_wave(i, length, phase, n, reduced))
+                    t.working_color(
+                        &t.fg,
+                        crest.as_deref(),
+                        crate::shelf::name_wave(i, length, phase, reduced),
+                    )
                 } else {
                     base.clone()
                 };

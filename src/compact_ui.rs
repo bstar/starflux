@@ -118,6 +118,24 @@ impl Workspace {
                     item("Reverse project order", "projects:sort:direction"),
                     item("Next theme", "theme:next"),
                 ];
+                let available = if self.cells {
+                    self.viewport.columns >= 60
+                } else {
+                    self.viewport.width >= 600
+                };
+                if available {
+                    items.insert(
+                        1,
+                        item(
+                            if !self.sidebar_visible() {
+                                "Show sidebar"
+                            } else {
+                                "Hide sidebar"
+                            },
+                            "sidebar:toggle",
+                        ),
+                    );
+                }
                 if !self.cells {
                     items.extend([
                         item("Increase terminal font", "terminal:font:increase"),

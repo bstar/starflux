@@ -187,12 +187,7 @@ impl Workspace {
         if self.cells {
             pixels(self.viewport, self.cell_layout().canvas)
         } else {
-            let canvas = crate::shelf::Layout::new(
-                self.viewport.width as u16,
-                self.viewport.height as u16,
-                self.state.space,
-            )
-            .canvas;
+            let canvas = self.shelf_layout().canvas;
             if self.state.space == Space::Apps {
                 canvas
             } else {

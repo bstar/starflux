@@ -2,6 +2,7 @@ use super::*;
 use crate::categories::{Catalog, UNASSIGNED};
 #[derive(Clone)]
 pub(super) struct CategoryRow {
+    pub portfolio_index: usize,
     pub id: String,
     pub name: String,
     pub detail: String,
@@ -127,8 +128,15 @@ impl Workspace {
 
     pub(super) fn category_rows(&self) -> Vec<CategoryRow> {
         let mut rows = Vec::new();
-        for group in self.sidebar_groups() {
+        let groups = self.sidebar_groups();
+        let teams = groups.len() - self.category_catalog.groups.len() - 1;
+        for (index, group) in groups.into_iter().enumerate() {
             let owner = group.id.strip_prefix("team-");
+            let portfolio_index = if owner.is_some() {
+                self.category_catalog.groups.len() + 1 + index
+            } else {
+                index - teams
+            };
             let belongs = |id: &str| match self.management.team_owner(id) {
                 Some(manager) => owner == Some(manager),
                 None => self.category_catalog.category(id) == group.id,
@@ -166,6 +174,7 @@ impl Workspace {
             };
             let collapsed = self.navigation.collapsed_categories.contains(&group.id);
             rows.push(CategoryRow {
+                portfolio_index,
                 id: format!("category:{}", group.id),
                 name: format!(
                     "{} {} ({}{}){}",
@@ -197,6 +206,7 @@ impl Workspace {
                 ) {
                     if belongs(&p.workspace) {
                         rows.push(CategoryRow {
+                            portfolio_index,
                             id: p.workspace.clone(),
                             name: p.label.clone().unwrap_or(p.workspace.clone()),
                             detail: p.host.clone().unwrap_or("local".into()),
@@ -208,6 +218,7 @@ impl Workspace {
                 }
             }
             rows.push(CategoryRow {
+                portfolio_index,
                 id: format!("category-end:{}", group.id),
                 name: String::new(),
                 detail: String::new(),

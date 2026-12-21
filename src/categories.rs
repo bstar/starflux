@@ -8,11 +8,11 @@ pub const HEADER_PADDING: u16 = 6;
 pub const HEADER_HEIGHT: u16 = 32 + HEADER_PADDING * 2;
 pub fn row_height(id: &str) -> u16 {
     if id.starts_with("category-end:") {
-        12
+        if crate::shelf::soft() { 6 } else { 12 }
     } else if id.starts_with("category:") {
         // A soft portfolio is one line, a folder in the tree.
         if crate::shelf::soft() {
-            36
+            26
         } else {
             HEADER_HEIGHT
         }

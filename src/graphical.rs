@@ -314,7 +314,6 @@ mod tests {
         };
         let layout = shelf::Layout::new(viewport.width as u16, viewport.height as u16, space);
         let model = shelf::Model {
-            native_skins: true,
             app_view: apps,
             project: "sample",
             project_label: "Renderer benchmark",
@@ -335,6 +334,7 @@ mod tests {
             space,
             projects: (0..24)
                 .map(|i| shelf::ProjectTab {
+                    portfolio_index: 0,
                     management: None,
                     failed: 0,
                     id: "sample",

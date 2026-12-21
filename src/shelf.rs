@@ -90,6 +90,12 @@ pub struct Layout {
     pub footer: R,
 }
 impl Layout {
+    pub fn with_sidebar(width: u16, height: u16, space: Space, hidden: bool) -> Self {
+        if hidden && width >= 600 {
+            return Self::body(width, height, space, soft());
+        }
+        Self::new(width, height, space)
+    }
     pub fn new(width: u16, height: u16, space: Space) -> Self {
         Self::styled(
             width,
@@ -218,6 +224,7 @@ impl Layout {
 }
 #[derive(serde::Serialize)]
 pub struct ProjectTab<'a> {
+    pub portfolio_index: usize,
     pub management: Option<crate::management::Summary>,
     pub failed: usize,
     pub id: &'a str,
@@ -341,7 +348,6 @@ impl ContextMenu {
 }
 #[derive(serde::Serialize)]
 pub struct Model<'a> {
-    pub native_skins: bool,
     pub app_view: bool,
     pub project: &'a str,
     pub project_label: &'a str,
@@ -568,7 +574,25 @@ impl Pen {
         t: &Appearance,
         selected: bool,
     ) {
-        if self.soft {
+        let action = action.into();
+        let tint = if self.soft && t.is_playtronics() && !selected {
+            match action.as_str() {
+                "view:apps" => t.portfolio(0),
+                "audio:toggle" | "terminal:new" => t.portfolio(1),
+                "theme:next" => t.portfolio(3),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        if let Some(color) = tint {
+            self.rounded(
+                r,
+                &Appearance::blend(&t.bg, &color.heading, 0.12),
+                Some(&color.guide),
+                r.height / 2,
+            );
+        } else if self.soft {
             self.rounded(
                 r,
                 if selected { &t.selection } else { &t.raised },
@@ -587,7 +611,7 @@ impl Pen {
                 r.height.saturating_sub(4),
             ),
             text,
-            if selected { &t.accent } else { &t.fg },
+            tint.map_or(if selected { &t.accent } else { &t.fg }, |c| &c.heading),
             match text {
                 "−" | "+" if self.soft => 14,
                 "−" | "+" => 20,
@@ -651,7 +675,13 @@ impl Pen {
                     pill.height,
                 ),
                 text,
-                if selected { &t.fg } else { &t.muted },
+                if !selected {
+                    &t.muted
+                } else if t.is_playtronics() {
+                    &t.accent
+                } else {
+                    &t.fg
+                },
                 12,
                 selected,
             );
@@ -681,79 +711,6 @@ impl Pen {
             self.centered_text(button, "×", &t.muted, 14, false);
             self.hit(button, format!("terminate-terminal:{id}"));
         }
-    }
-    fn diagonal_grid(&mut self, bounds: R, color: &str) {
-        const PERIOD: u16 = 34; // 24px perpendicular spacing, rotated by 45°.
-        let period = u32::from(PERIOD);
-        if !self.tiled(bounds, color, "diagonal", [PERIOD, PERIOD], |x, y| {
-            (x + y).is_multiple_of(period) || (x + period - y).is_multiple_of(period)
-        }) {
-            self.grid(bounds, color);
-        }
-    }
-    /// The soft sidebar's texture: two-pixel dots every 16 pixels, each row
-    /// set half a step over from the last. Returns whether it was drawn.
-    fn dot_grid(&mut self, bounds: R, color: &str) -> bool {
-        self.tiled(bounds, color, "dots", [16, 32], |x, y| {
-            let dot =
-                |left: u32, top: u32| (left..left + 2).contains(&x) && (top..top + 2).contains(&y);
-            dot(2, 6) || dot(10, 22)
-        })
-    }
-    /// Fill `bounds` with one tile repeated at whole pixels, drawn once in
-    /// `color` where `ink` holds and clear elsewhere, so a pattern costs one
-    /// sprite however large it is. Returns false if the tile can't be made.
-    fn tiled(
-        &mut self,
-        bounds: R,
-        color: &str,
-        kind: &str,
-        [width, height]: [u16; 2],
-        ink: impl Fn(u32, u32) -> bool,
-    ) -> bool {
-        use std::{
-            collections::VecDeque,
-            sync::{Mutex, OnceLock},
-        };
-        type Tiles = VecDeque<(String, String, String)>;
-        static TILES: OnceLock<Mutex<Tiles>> = OnceLock::new();
-        let Some(bounds) = self.clip(bounds) else {
-            return true;
-        };
-        let key = format!("{kind}:{color}");
-        let tile = (|| {
-            let mut tiles = TILES.get_or_init(Mutex::default).lock().ok()?;
-            if let Some((_, id, png)) = tiles.iter().find(|(k, _, _)| *k == key) {
-                return Some((id.clone(), png.clone()));
-            }
-            let c = starcore::theme::color::Rgb::parse_hex(color).ok()?;
-            let image = starcore::image::RgbaImage::from_fn(width.into(), height.into(), |x, y| {
-                if ink(x, y) {
-                    starcore::image::Rgba([c.r, c.g, c.b, 255])
-                } else {
-                    starcore::image::Rgba([0, 0, 0, 0])
-                }
-            });
-            let (id, png) = starcore::terminal_graphics::assets::encode_skin(&image).ok()?;
-            if tiles.len() == 32 {
-                tiles.pop_front();
-            }
-            tiles.push_back((key, id.clone(), png.clone()));
-            Some((id, png))
-        })();
-        let Some((asset, png)) = tile else {
-            return false;
-        };
-        self.surface.assets.insert(asset.clone(), Some(png));
-        self.surface.nodes.push(Primitive::Sprite {
-            rect: bounds,
-            asset,
-            source: R::new(0, 0, width, height),
-            // Zero corner insets select unscaled, integer-pixel repetition.
-            insets: Some([0; 4]),
-            tint: None,
-        });
-        true
     }
     fn grid(&mut self, r: R, c: &str) {
         for x in (r.x..r.x + r.width).step_by(24) {
@@ -931,6 +888,18 @@ pub fn project_mark(project: &ProjectTab<'_>) -> Option<&'static str> {
         None
     }
 }
+pub fn project_indicator<'a>(
+    project: &ProjectTab<'_>,
+    t: &'a Appearance,
+) -> Option<(&'static str, &'a str)> {
+    let mark = project_mark(project)?;
+    let ink = if project.failed > 0 && t.is_playtronics() {
+        &t.error
+    } else {
+        &t.warning
+    };
+    Some((mark, ink))
+}
 /// The guide beside a soft portfolio's projects, under its folder.
 const GUIDE_X: u16 = 24;
 /// How far a soft portfolio's projects sit in from loose ones.
@@ -995,7 +964,9 @@ fn folder_heading(
 ) {
     let mid = y + height / 2;
     let collapsed = project.name.starts_with('▸');
-    let line = Appearance::blend(ground, &t.fg, 0.55);
+    let accent = t.portfolio(project.portfolio_index);
+    let heading = accent.map_or(&t.fg, |c| &c.heading);
+    let line = Appearance::blend(ground, heading, if accent.is_some() { 0.84 } else { 0.55 });
     if project.id.starts_with("category:team-") {
         team_mark(p, mid, &line);
     } else {
@@ -1003,8 +974,8 @@ fn folder_heading(
     }
     if !collapsed {
         p.fill(
-            R::new(GUIDE_X, mid + 15, 1, (y + height).saturating_sub(mid + 15)),
-            &t.border,
+            R::new(GUIDE_X, mid + 10, 1, (y + height).saturating_sub(mid + 10)),
+            accent.map_or(&t.border, |c| &c.guide),
         );
     }
     let name = project
@@ -1028,7 +999,7 @@ fn folder_heading(
         sans_width(text, SOFT_DETAIL - 1, false).ceil() as u16 + 14
     });
     let title = R::new(42, mid - 9, right.saturating_sub(42 + pill_width + 8), 18);
-    p.text(title, label, &t.fg, SOFT_NAME, true);
+    p.text(title, label, heading, SOFT_NAME, true);
     let x = sans_width(label, SOFT_NAME, true).ceil() as u16 + 7;
     if x < title.width {
         p.faced_text(
@@ -1076,13 +1047,32 @@ fn in_portfolio(m: &Model<'_>, n: usize) -> bool {
         .is_some_and(|p| p.id.starts_with("category:"))
 }
 
+// 960 ticks span whole cycles of the rings, braille frames and colour waves.
+// Rates in steps of 1/64 tick let every project loop seamlessly at rollover.
+const ACTIVITY_PERIOD: u16 = crate::appearance::WAVE_TICKS * 5;
+pub const ACTIVITY_TICKS: u16 = ACTIVITY_PERIOD * 64;
+
+/// Keep each project's timing independent of sorting and scrolling.
+pub fn project_phase(id: &str, tick: u16, reduced: bool) -> f64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    if reduced {
+        return 0.;
+    }
+    let mut hash = DefaultHasher::new();
+    id.hash(&mut hash);
+    let seed = hash.finish();
+    let offset = (seed % u64::from(ACTIVITY_TICKS)) as f64 / 64.;
+    let rate = (57 + (seed >> 32) % 15) as f64 / 64.;
+    (offset + f64::from(tick) * rate) % f64::from(ACTIVITY_PERIOD)
+}
+
 /// Strength of the activity wave over letter `index` of a working project's
 /// name, so names in both presentations shimmer the same way.
-pub fn name_wave(index: usize, length: usize, phase: u16, row: usize, reduced: bool) -> f64 {
+pub fn name_wave(index: usize, length: usize, phase: u16, reduced: bool) -> f64 {
     if reduced {
         return 0.65;
     }
-    let phase = f64::from((phase / 2 + row as u16 * 7) % 48) / 48.;
+    let phase = f64::from((phase / 2) % 48) / 48.;
     let center =
         (1. - (phase * std::f64::consts::TAU).cos()) * 0.5 * length.saturating_sub(1) as f64;
     let distance = ((index as f64 - center).abs() / 6.).min(1.);
@@ -1311,7 +1301,7 @@ fn round_window(surface: &mut Surface, outside: &str, radius: u16, header: bool)
 /// Height of the soft sidebar's header band, the brand and sessions.
 const SIDEBAR_BAND: u16 = 58;
 fn square_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surface) {
-    if l.sidebar.width == 0 {
+    if l.width < 600 {
         return compact_surfaces(l, t, m);
     }
     let body = Layout::body(
@@ -1320,71 +1310,124 @@ fn square_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surfac
         m.space,
         t.soft,
     );
-    let (mut chrome, mut foreground) = body_surfaces(body, t, m);
+    let (mut chrome, mut foreground) = body_surfaces(body, t, m, l.sidebar.width == 0, 0);
     move_surface(&mut chrome, l.sidebar.width, l.width);
     move_surface(&mut foreground, l.sidebar.width, l.width);
-    let mut p = Pen {
-        surface: chrome,
+    if l.sidebar.width > 0 {
+        let mut p = Pen {
+            surface: chrome,
+            soft: t.soft,
+        };
+        draw_sidebar(&mut p, l, t, m, true);
+        chrome = p.surface;
+    }
+    let mut fg = Pen {
+        surface: foreground,
         soft: t.soft,
     };
+    if let Some(sessions) = m.modal.as_ref().and_then(|m| m.sessions.as_ref()) {
+        draw_session_dropdown(&mut fg, l, t, sessions);
+    }
+    if m.git_open {
+        draw_git(&mut fg, l, t, m);
+    }
+    if let Some(menu) = m.context_menu {
+        draw_context_menu(&mut fg, l, t, menu);
+    }
+    (chrome, fg.surface)
+}
+
+/// Only the chrome moves. The overlay masks the terminal until its final
+/// cell geometry is ready. Lay out the list once at its normal width so
+/// labels and controls never reflow through the intermediate widths.
+pub fn sliding_surfaces(
+    l: Layout,
+    t: &Appearance,
+    m: &Model<'_>,
+    progress: f64,
+) -> (Surface, Surface) {
+    let expanded = Layout::styled(l.width, l.height, m.space, t.soft);
+    let width = expanded.sidebar.width;
+    let visible = (f64::from(width) * progress).round() as u16;
+    let body = Layout::body(l.width - visible, l.height, m.space, t.soft);
+    let inset = (28. * (1. - progress)).round() as u16;
+    let (mut chrome, _) = body_surfaces(body, t, m, false, inset);
+    move_surface(&mut chrome, visible, l.width);
+    if t.soft {
+        round_window(&mut chrome, &t.term_bg, WINDOW_RADIUS, l.window_header);
+    }
+
+    // Clip at the moving edge, then restore the viewport for the glyph.
+    let mut panel = Pen::new(visible, l.height, "transparent").themed(t);
+    draw_sidebar(&mut panel, expanded, t, m, false);
+    panel.surface.width = l.width;
+    panel.surface.hits.clear();
+    let palette = t.sidebar_palette();
+    let opacity = ((progress - 0.25) / 0.75).clamp(0., 1.);
+    for node in &mut panel.surface.nodes {
+        if let Primitive::Text { color, .. }
+        | Primitive::Fill { color, .. }
+        | Primitive::Border { color, .. } = node
+        {
+            *color = Appearance::blend(&palette.background, color, opacity);
+        }
+    }
+    if visible > 0 {
+        panel.fill(R::new(visible - 1, 0, 1, l.height), &t.border);
+        panel.hit(R::new(0, 0, visible, l.height), "sidebar:sliding");
+    }
+    let x = (12. + (f64::from(width) - 48.) * progress).round() as u16;
+    let y = if t.soft { 11 } else { 7 } + progress.round() as u16;
+    sidebar_toggle(
+        &mut panel,
+        R::new(x, y, 32, 32),
+        &palette.background,
+        &t.muted,
+        progress,
+    );
+    (chrome, panel.surface)
+}
+
+/// An 18px split-panel glyph inside a larger pointer target.
+fn sidebar_toggle(p: &mut Pen, target: R, ground: &str, ink: &str, progress: f64) {
+    let x = target.x + (target.width - 18) / 2;
+    let y = target.y + (target.height - 15) / 2;
+    p.rounded(R::new(x, y, 18, 15), ground, Some(ink), 3);
+    p.fill(R::new(x + 6, y + 1, 1, 13), ink);
+    if progress > 0. {
+        let fill = Appearance::blend(ground, ink, progress);
+        p.rounded(R::new(x + 2, y + 2, 3, 11), &fill, None, 1);
+    }
+    p.hit(target, "sidebar:toggle");
+}
+
+fn draw_sidebar(p: &mut Pen, l: Layout, t: &Appearance, m: &Model<'_>, show_toggle: bool) {
     let w = l.sidebar.width;
-    // Leave a stable gutter around the scrollbar, outside row decorations.
     let content_right = w.saturating_sub(20);
     let sidebar = t.sidebar_palette();
-    // Keep the drafting grid over the sidebar's own theme-specific background.
     p.fill(R::new(0, 0, w, l.height), &sidebar.background);
-    let grid = R::new(0, 48, w.saturating_sub(1), l.height.saturating_sub(48));
-    // Soft themes lift the light ground toward the ink and the dark one
-    // toward white, by `amount`, for the header band and the dots.
-    let dark = {
-        use starcore::theme::color::Rgb;
-        Rgb::parse_hex(&sidebar.background)
-            .is_ok_and(|c| c.contrast(Rgb::new(255, 255, 255)) > c.contrast(Rgb::new(0, 0, 0)))
-    };
-    let lift = |amount: f64| {
-        if dark {
-            Appearance::blend(&sidebar.background, "#ffffff", amount * 0.75)
-        } else {
-            Appearance::blend(&sidebar.background, &t.fg, amount)
-        }
-    };
-    if t.soft {
-        // A quiet dot texture under the list, half as strong on a dark
-        // ground, where it shows more, drawn where the peer has artwork;
-        // a renderer without it keeps the sidebar plain.
-        if m.native_skins {
-            p.dot_grid(
-                R::new(
-                    0,
-                    SIDEBAR_BAND + 1,
-                    w.saturating_sub(1),
-                    l.height.saturating_sub(SIDEBAR_BAND + 1),
-                ),
-                &lift(if dark { 0.08 } else { 0.09 }),
-            );
-        }
-    } else if m.native_skins {
-        p.diagonal_grid(grid, &t.grid);
-    } else {
-        p.grid(grid, &t.grid);
-    }
-    p.fill(R::new(w.saturating_sub(1), 0, 1, l.height), &t.border);
+    p.fill(R::new(w - 1, 0, 1, l.height), &t.border);
     // Soft themes leave the design's air above the brand.
     let drop = if t.soft { 10 } else { 0 };
-    if t.soft {
-        // The brand and session switcher sit on a band of their own.
-        p.fill(
-            R::new(0, 0, w.saturating_sub(1), SIDEBAR_BAND),
-            &lift(0.045),
-        );
-        p.fill(R::new(0, SIDEBAR_BAND, w.saturating_sub(1), 1), &t.border);
+    let header = if t.soft {
+        use starcore::theme::color::Rgb;
+        let dark = Rgb::parse_hex(&sidebar.background)
+            .is_ok_and(|c| c.contrast(Rgb::new(255, 255, 255)) > c.contrast(Rgb::new(0, 0, 0)));
+        let header = if dark {
+            Appearance::blend(&sidebar.background, "#ffffff", 0.045 * 0.75)
+        } else {
+            Appearance::blend(&sidebar.background, &t.fg, 0.045)
+        };
+        p.fill(R::new(0, 0, w - 1, SIDEBAR_BAND), &header);
+        p.fill(R::new(0, SIDEBAR_BAND, w - 1, 1), &t.border);
+        header
     } else {
-        p.fill(R::new(0, 0, w.saturating_sub(1), 48), &sidebar.background);
+        sidebar.background.clone()
+    };
+    p.hit(R::new(0, 0, w - 40, 48 + drop), "sessions:open");
+    if show_toggle {
+        sidebar_toggle(p, R::new(w - 40, 0, 39, 48 + drop), &header, &t.muted, 1.);
     }
-    p.hit(
-        R::new(0, 0, w.saturating_sub(1), 48 + drop),
-        "sessions:open",
-    );
     p.mark(16, 10 + drop, if t.soft { &t.accent } else { &t.fg });
     // The wordmark is SemiBold, its slash raised to sit with the capitals.
     p.faced_text(
@@ -1443,8 +1486,11 @@ fn square_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surfac
             let target = m
                 .project_drag
                 .is_some_and(|(source, gap)| !source.starts_with("category:") && gap == Some(n));
+            let gap = crate::categories::row_height(project.id);
             if target {
                 p.fill(R::new(8, y, w.saturating_sub(20), 2), &t.accent);
+            }
+            if target && gap >= 12 {
                 p.text(
                     R::new(24, y, w.saturating_sub(32), 12),
                     "Drop at end of portfolio",
@@ -1453,7 +1499,7 @@ fn square_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surfac
                     false,
                 );
             }
-            p.hit(R::new(0, y, w, 12), format!("categories:append:{id}"));
+            p.hit(R::new(0, y, w, gap), format!("categories:append:{id}"));
             continue;
         }
         if let Some(id) = project.id.strip_prefix("category:") {
@@ -1468,7 +1514,7 @@ fn square_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surfac
             }
             if p.soft {
                 folder_heading(
-                    &mut p,
+                    p,
                     t,
                     &sidebar.background,
                     project,
@@ -1496,19 +1542,24 @@ fn square_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surfac
             let ink = if project.failed > 0 {
                 &t.warning
             } else {
-                &t.fg
+                t.portfolio(project.portfolio_index)
+                    .map_or(&t.fg, |c| &c.heading)
             };
             // Native one-pixel strokes keep the disclosure crisp at every font.
             let title = R::new(44, y + padding, content_right.saturating_sub(76), 18);
             if id.starts_with("team-") {
-                team_mark(&mut p, title.y + title.height / 2, ink);
+                team_mark(p, title.y + title.height / 2, ink);
             } else {
                 let size = 11;
                 let glyph = 3;
                 let center = size / 2;
                 let inset = (size - glyph) / 2;
                 let disclosure = R::new(20, title.y + (title.height - size) / 2, size, size);
-                p.border(disclosure, &t.muted);
+                p.border(
+                    disclosure,
+                    t.portfolio(project.portfolio_index)
+                        .map_or(&t.muted, |c| &c.heading),
+                );
                 p.fill(
                     R::new(disclosure.x + inset, disclosure.y + center, glyph, 1),
                     ink,
@@ -1557,7 +1608,10 @@ fn square_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surfac
         let row = crate::categories::row_height(project.id);
         // A portfolio's projects sit indented beside its guide, as in a tree.
         let indent = if p.soft && in_portfolio(m, n) {
-            p.fill(R::new(GUIDE_X, y, 1, row), &t.border);
+            let guide = t
+                .portfolio(project.portfolio_index)
+                .map_or(&t.border, |c| &c.guide);
+            p.fill(R::new(GUIDE_X, y, 1, row), guide);
             MEMBER_INDENT
         } else {
             0
@@ -1602,6 +1656,12 @@ fn square_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surfac
         }
         let working = project.working > 0;
         let background = !working && project.background > 0;
+        let time = project_phase(project.id, m.wave_phase, m.reduced_motion);
+        let phase = time as u16;
+        let crest = working
+            .then(|| t.working_crest(project.portfolio_index, phase, m.reduced_motion))
+            .flatten();
+        let name_color = |base: &str, strength| t.working_color(base, crest.as_deref(), strength);
         // Leave the activity mark its own column: before the name when soft.
         let label = R::new(
             44 + indent,
@@ -1620,7 +1680,7 @@ fn square_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surfac
         } else {
             content_right.saturating_sub(28)
         };
-        if let Some(mark) = project_mark(project) {
+        if let Some((mark, color)) = project_indicator(project, t) {
             let r = R::new(
                 if p.soft {
                     20 + indent
@@ -1634,7 +1694,7 @@ fn square_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surfac
             p.text(
                 R::new(r.x + 3, r.y.saturating_sub(2), 10, 19),
                 mark,
-                &t.warning,
+                color,
                 15,
                 true,
             );
@@ -1643,27 +1703,18 @@ fn square_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surfac
             // at half speed in the background. 24 ticks of 40 ms a turn.
             let ground = &sidebar.background;
             let (ink, ticks) = if working {
-                (t.accent.clone(), 24.)
+                (crest.clone().unwrap_or_else(|| t.accent.clone()), 24.)
             } else {
                 (Appearance::blend(ground, &t.muted, 0.8), 48.)
             };
-            let turn = if m.reduced_motion {
-                0.
-            } else {
-                f64::from(m.wave_phase) / ticks
-            };
-            spinner(&mut p, [icon_x + 3, top + 10], &ink, ground, turn);
+            let turn = time / ticks;
+            spinner(p, [icon_x + 3, top + 10], &ink, ground, turn);
         } else if working {
             activity_icon(
-                &mut p,
+                p,
                 [icon_x, top + 7],
                 t,
-                ((if working || project.waiting > 0 {
-                    m.wave_phase
-                } else {
-                    m.wave_phase / 2
-                }) + n as u16 * 7)
-                    % 48,
+                phase % 48,
                 m.reduced_motion,
                 project.waiting > 0,
                 working,
@@ -1671,17 +1722,16 @@ fn square_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surfac
         } else if background {
             // Dimmer and at half speed, so it reads apart from work.
             activity_icon(
-                &mut p,
+                p,
                 [icon_x, top + 7],
                 t,
-                (m.wave_phase / 2 + n as u16 * 7) % 48,
+                (phase / 2) % 48,
                 m.reduced_motion,
                 false,
                 false,
             );
         }
-        // Beside its bar a soft selection keeps the ordinary ink.
-        let base = if working || (selected && !p.soft) {
+        let base = if working || (selected && (!p.soft || t.is_playtronics())) {
             &t.accent
         } else {
             &t.fg
@@ -1715,11 +1765,11 @@ fn square_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surfac
                     break;
                 }
                 let strength = if project.working > 0 {
-                    name_wave(i, project.name.len(), m.wave_phase, n, m.reduced_motion)
+                    name_wave(i, project.name.len(), phase, m.reduced_motion)
                 } else {
                     0.
                 };
-                let color = t.activity_color(base, strength);
+                let color = name_color(base, strength);
                 let r = R::new(
                     label.x + offset,
                     label.y,
@@ -1737,7 +1787,7 @@ fn square_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surfac
                 if m.reduced_motion {
                     0.65
                 } else {
-                    ((f64::from(m.wave_phase / 2) / 48. * std::f64::consts::TAU).sin() + 1.) * 0.5
+                    ((f64::from(phase / 2) / 48. * std::f64::consts::TAU).sin() + 1.) * 0.5
                 }
             } else {
                 0.
@@ -1746,7 +1796,7 @@ fn square_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surfac
                 p.faced_text(
                     label,
                     project.name,
-                    &t.activity_color(base, strength),
+                    &name_color(base, strength),
                     SOFT_NAME,
                     face,
                 );
@@ -1754,7 +1804,7 @@ fn square_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surfac
                 p.text(
                     label,
                     project.name,
-                    &t.activity_color(base, strength),
+                    &name_color(base, strength),
                     11,
                     manager || selected || working,
                 );
@@ -1889,23 +1939,50 @@ fn square_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surfac
             false,
         );
     }
-    let mut fg = Pen {
-        surface: foreground,
-        soft: t.soft,
-    };
-    if let Some(sessions) = m.modal.as_ref().and_then(|m| m.sessions.as_ref()) {
-        draw_session_dropdown(&mut fg, l, t, sessions);
-    }
-    if m.git_open {
-        draw_git(&mut fg, l, t, m);
-    }
-    if let Some(menu) = m.context_menu {
-        draw_context_menu(&mut fg, l, t, menu);
-    }
-    (p.surface, fg.surface)
 }
 
-fn body_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surface) {
+fn project_title(p: &mut Pen, t: &Appearance, rect: R, label: &str) {
+    if !t.soft || !t.is_playtronics() {
+        p.text(rect, label, &t.fg, if t.soft { 20 } else { 18 }, true);
+        return;
+    }
+    let size = 17;
+    let emphasis = TextFace::weight(TextFace::SEMIBOLD).with_caps();
+    // Keep a single shaped run for long titles and names without a namespace.
+    if let Some((prefix, name)) = label.rsplit_once('/')
+        && !prefix.is_empty()
+        && !name.is_empty()
+        && label.is_ascii()
+    {
+        let face = name_face().with_caps();
+        let left = face_width(prefix, size, face).ceil() as u16;
+        let slash = face_width("/", size, face).ceil() as u16;
+        let right = face_width(name, size, emphasis).ceil() as u16;
+        if u32::from(left) + u32::from(slash) + u32::from(right) + 10 <= u32::from(rect.width) {
+            let run = |x, width| R::new(rect.x + x, rect.y, width, rect.height);
+            p.faced_text(run(0, left + 2), prefix, &t.fg, size, face);
+            p.faced_text(
+                run(left + 4, slash + 2),
+                "/",
+                t.portfolio(0).map_or(&t.muted, |c| &c.heading),
+                size,
+                face,
+            );
+            let x = left + slash + 8;
+            p.faced_text(run(x, rect.width - x), name, &t.accent, size, emphasis);
+            return;
+        }
+    }
+    p.faced_text(rect, label, &t.accent, size, emphasis);
+}
+
+fn body_surfaces(
+    l: Layout,
+    t: &Appearance,
+    m: &Model<'_>,
+    show_toggle: bool,
+    title_inset: u16,
+) -> (Surface, Surface) {
     let space = if !m.app_view && m.space == Space::Apps {
         Space::Terminals
     } else {
@@ -1943,23 +2020,26 @@ fn body_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surface)
     } else {
         (10, 37, 10, 26)
     };
-    p.text(
+    if show_toggle {
+        sidebar_toggle(&mut p, R::new(12, title_y - 3, 32, 32), bar, &t.muted, 0.);
+    }
+    let inset = if show_toggle { 28 } else { title_inset };
+    project_title(
+        &mut p,
+        t,
         R::new(
-            20,
+            20 + inset,
             title_y,
-            l.width.saturating_sub(theme_w + 205 + refresh_w),
+            l.width.saturating_sub(theme_w + 205 + refresh_w + inset),
             26,
         ),
         m.project_label,
-        &t.fg,
-        if t.soft { 20 } else { 18 },
-        true,
     );
     p.hit(
         R::new(
-            16,
+            16 + inset,
             title_y - 2,
-            l.width.saturating_sub(theme_w + 185 + refresh_w),
+            l.width.saturating_sub(theme_w + 185 + refresh_w + inset),
             28,
         ),
         format!("project:{}", m.project),
@@ -2479,17 +2559,33 @@ fn git_chips(p: &mut Pen, l: Layout, t: &Appearance, summary: &str, ink: &str) {
             break;
         }
         let r = R::new(x, 63, w, 20);
-        p.rounded(r, &t.raised, Some(&t.border), 10);
+        let mut label = if i == 0 { ink } else { &t.muted };
+        if t.is_playtronics() {
+            label = match i {
+                0 => ink,
+                _ if part.ends_with(" CONFLICTS") => &t.error,
+                _ if part.starts_with("0 ") || part == "+0 −0" => &t.muted,
+                1 => &t.success,
+                2 => &t.warning,
+                3 => t.portfolio(3).map_or(&t.accent, |c| &c.heading),
+                4 => t.portfolio(0).map_or(&t.accent, |c| &c.heading),
+                _ => &t.muted,
+            };
+        }
+        if t.is_playtronics() && label != t.muted {
+            p.rounded(
+                r,
+                &Appearance::blend(&t.bg, label, 0.12),
+                Some(&Appearance::blend(&t.bg, label, 0.34)),
+                10,
+            );
+        } else {
+            p.rounded(r, &t.raised, Some(&t.border), 10);
+        }
         if i == 0 {
             p.rounded(R::new(x + 8, 70, 6, 6), ink, None, 3);
         }
-        p.text(
-            R::new(x + lead, 65, w - lead, 16),
-            part,
-            if i == 0 { ink } else { &t.muted },
-            11,
-            false,
-        );
+        p.text(R::new(x + lead, 65, w - lead, 16), part, label, 11, false);
         x += w + 6;
     }
 }
@@ -3885,6 +3981,7 @@ mod tests {
         background: usize,
     ) -> ProjectTab<'static> {
         ProjectTab {
+            portfolio_index: 0,
             failed,
             id: "p",
             name: "starflux",
@@ -3897,6 +3994,112 @@ mod tests {
             background,
         }
     }
+    #[test]
+    fn project_animation_timing_varies_and_wraps_cleanly() {
+        let mut speeds = std::collections::BTreeSet::new();
+        let mut angles = std::collections::BTreeSet::new();
+        for id in ["starflux", "starwm", "starcore", "light", "sound"] {
+            let phase = |tick| project_phase(id, tick, false);
+            assert_eq!(phase(0), phase(ACTIVITY_TICKS));
+            assert_eq!(project_phase(id, 42, true), 0.);
+            let delta = (phase(1) - phase(0)).rem_euclid(f64::from(ACTIVITY_PERIOD));
+            assert!((0.88..1.12).contains(&delta));
+            speeds.insert((delta * 64.) as u16);
+            angles.insert(phase(0) as u16 % 24);
+        }
+        assert!(angles.len() > 1 && speeds.len() > 1);
+    }
+
+    #[test]
+    fn project_titles_split_only_when_both_parts_fit() {
+        let t = Appearance::load("playtronics").unwrap();
+        for (label, width, expected) in [
+            ("STAR/FLUX", 180, vec!["STAR", "/", "FLUX"]),
+            ("STAR/FLUX", 56, vec!["STAR/FLUX"]),
+            ("LightCraft", 180, vec!["LightCraft"]),
+        ] {
+            let mut p = Pen::new(width, 26, &t.bg).themed(&t);
+            project_title(&mut p, &t, R::new(0, 0, width, 26), label);
+            p.surface.validate().unwrap();
+            let parts: Vec<_> = p
+                .surface
+                .nodes
+                .iter()
+                .filter_map(|node| match node {
+                    Primitive::Text { text, .. } => Some(text.as_str()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(parts, expected);
+        }
+    }
+
+    #[test]
+    fn playtronics_header_distinguishes_changes_and_keeps_empty_counts_muted() {
+        let t = Appearance::load("playtronics").unwrap();
+        let mut p = Pen::new(1184, 150, &t.bg).themed(&t);
+        git_chips(
+            &mut p,
+            Layout::new(1184, 800, Space::Agent),
+            &t,
+            "main · 0 staged · 13 modified · 54 new · +767 −109 · no upstream · 2 CONFLICTS",
+            &t.success,
+        );
+        p.button(
+            R::new(600, 100, 100, 34),
+            "App Space",
+            "view:apps",
+            &t,
+            false,
+        );
+        p.surface.validate().unwrap();
+        for (label, ink) in [
+            ("main", &t.success),
+            ("0 staged", &t.muted),
+            ("13 modified", &t.warning),
+            ("54 new", &t.portfolio(3).unwrap().heading),
+            ("+767 −109", &t.portfolio(0).unwrap().heading),
+            ("no upstream", &t.muted),
+            ("2 CONFLICTS", &t.error),
+            ("App Space", &t.portfolio(0).unwrap().heading),
+        ] {
+            assert!(
+                p.surface.nodes.iter().any(|node| matches!(node,
+                Primitive::Text { text, color, .. } if text == label && color == ink)),
+                "{label}"
+            );
+        }
+    }
+
+    #[test]
+    fn playtronics_portfolio_color_survives_collapse_and_attention() {
+        let t = Appearance::load("playtronics").unwrap();
+        let palette = t.sidebar_palette();
+        let mut group = tab(1, 0, 0, 0, 0);
+        group.portfolio_index = 1;
+        for name in ["▾ Creative (2)", "▸ Creative (2)"] {
+            group.name = name;
+            let mut p = Pen::new(252, 26, &palette.background).themed(&t);
+            folder_heading(&mut p, &t, &palette.background, &group, 0, 26, 232, false);
+            p.surface.validate().unwrap();
+            for (label, ink) in [
+                ("Creative", &t.portfolio(1).unwrap().heading),
+                ("1 needs you", &t.warning),
+            ] {
+                assert!(p.surface.nodes.iter().any(|node| matches!(node,
+                    Primitive::Text { text, color, .. } if text == label && color == ink)));
+            }
+        }
+        assert_eq!(
+            project_indicator(&tab(1, 0, 0, 0, 0), &t),
+            Some(("!", t.error.as_str()))
+        );
+        assert_eq!(
+            project_indicator(&tab(0, 0, 1, 1, 1), &t),
+            Some(("?", t.warning.as_str()))
+        );
+    }
+
     #[test]
     fn team_heading_keeps_its_hierarchy_when_collapsed() {
         let t = Appearance::load("playtronics").unwrap();
@@ -4008,11 +4211,11 @@ mod tests {
         assert!(frame_title("codex", "stopped", "vm").starts_with("Terminal exited"));
         // The wave peaks where it is centred and never goes dark.
         let peak = (0..12)
-            .map(|i| name_wave(i, 12, 0, 0, false))
+            .map(|i| name_wave(i, 12, 0, false))
             .fold(0., f64::max);
         assert!(peak > 0.99);
-        assert!((0..12).all(|i| name_wave(i, 12, 40, 3, false) >= 0.12));
-        assert_eq!(name_wave(3, 12, 40, 3, true), 0.65);
+        assert!((0..12).all(|i| name_wave(i, 12, 40, false) >= 0.12));
+        assert_eq!(name_wave(3, 12, 40, true), 0.65);
     }
     #[test]
     fn short_forms_keep_each_selected_field_and_accept_button_visible() {
@@ -4309,7 +4512,6 @@ mod tests {
         for (width, height) in [(320, 240), (800, 600), (1400, 900), (3424, 2150)] {
             for space in [Space::Agent, Space::Terminals, Space::Apps] {
                 let mut model = Model {
-                    native_skins: true,
                     app_view: false,
                     project: "sample",
                     project_label: "sample",
@@ -4488,7 +4690,6 @@ mod tests {
             .collect::<Vec<_>>();
         for (height, offset) in [(900, 0), (500, 5)] {
             let model = Model {
-                native_skins: true,
                 app_view: false,
                 project: &ids[18],
                 project_label: "Zendocon decompile",
@@ -4510,6 +4711,7 @@ mod tests {
                 projects: ids
                     .iter()
                     .map(|id| ProjectTab {
+                        portfolio_index: 0,
                         failed: 0,
                         id,
                         name: id,
@@ -4546,6 +4748,35 @@ mod tests {
             };
             let l = Layout::new(1400, height, Space::Agent);
             let (chrome, fg) = surfaces(l, &theme, &model);
+            assert!(chrome.hits.iter().any(|h| h.action == "sidebar:toggle"));
+            let hidden = Layout::with_sidebar(1400, height, Space::Agent, true);
+            for step in 0..=20 {
+                let (body, panel) = sliding_surfaces(hidden, &theme, &model, f64::from(step) / 20.);
+                body.validate().unwrap();
+                panel.validate().unwrap();
+                assert_eq!(
+                    body.hits
+                        .iter()
+                        .chain(&panel.hits)
+                        .filter(|h| h.action == "sidebar:toggle")
+                        .count(),
+                    1
+                );
+            }
+            assert_eq!(hidden.sidebar.width, 0);
+            assert_eq!(hidden.canvas.width, l.canvas.width + l.sidebar.width);
+            let (wide, overlay) = surfaces(hidden, &theme, &model);
+            wide.validate().unwrap();
+            overlay.validate().unwrap();
+            assert!(
+                wide.hits
+                    .iter()
+                    .any(|h| h.action == "sidebar:toggle" && h.rect.x < 20)
+            );
+            assert!(!wide.hits.iter().any(|h| h.action == "sessions:open"));
+            assert!(!wide.nodes.iter().any(
+                |node| matches!(node, Primitive::Text { text, .. } if text == "Show sidebar")
+            ));
             chrome.validate().unwrap();
             fg.validate().unwrap();
             let hits = chrome

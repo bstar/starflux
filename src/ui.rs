@@ -227,6 +227,28 @@ struct ProjectDrag {
     moved: bool,
     scrolled_at: Instant,
 }
+/// Linear travel is kept separately from easing so reversing a slide
+/// retraces the same path, even on a slow frontend.
+#[derive(Clone, Copy)]
+struct SidebarSlide {
+    started: Instant,
+    from: f64,
+}
+impl SidebarSlide {
+    fn travel(self, now: Instant, hidden: bool) -> f64 {
+        let elapsed = now.duration_since(self.started).as_secs_f64() / 0.180;
+        (self.from + if hidden { -elapsed } else { elapsed }).clamp(0., 1.)
+    }
+    fn progress(self, now: Instant, hidden: bool) -> Option<f64> {
+        let x = self.travel(now, hidden);
+        if (hidden && x == 0.) || (!hidden && x == 1.) {
+            None
+        } else {
+            Some(x * x * (3. - 2. * x))
+        }
+    }
+}
+
 pub struct Workspace {
     attention_query: crate::notifications::Query,
     attention_items: Vec<crate::notifications::Item>,
@@ -274,6 +296,8 @@ pub struct Workspace {
     cells: bool,
     require_graphical: bool,
     cell_ui: cells::Ui,
+    sidebar_hidden: bool,
+    sidebar_slide: Option<SidebarSlide>,
     controller_id: String,
     config: Config,
     state: ProjectState,
@@ -335,7 +359,6 @@ pub struct Workspace {
     settings: Settings,
     terminal_fps: u32,
     native_terminal_cells: bool,
-    pub(crate) native_skins: bool,
     native_layout_key: String,
     /// Placeholder last drawn for a visible pane with no attached terminal.
     native_placeholders: BTreeMap<String, String>,
@@ -530,6 +553,8 @@ impl Workspace {
             cells: false,
             require_graphical: false,
             cell_ui: cells::Ui::default(),
+            sidebar_hidden: false,
+            sidebar_slide: None,
             controller_id,
             config,
             state,
@@ -588,7 +613,6 @@ impl Workspace {
             settings,
             terminal_fps,
             native_terminal_cells: false,
-            native_skins: false,
             native_layout_key: String::new(),
             native_placeholders: BTreeMap::new(),
             native_plane_views: BTreeSet::new(),
@@ -885,16 +909,11 @@ impl Workspace {
                 let _ = tx.send(Event::Activity(activity, unread));
             });
         }
-        if !self.reduced_motion
-            && self.state.space != Space::Apps
-            && self.last_typing.elapsed() >= Duration::from_millis(150)
+        if self.last_typing.elapsed() >= Duration::from_millis(150)
             && self.wave_at.elapsed() >= Duration::from_millis(40)
-            && self.projects.iter().any(|p| {
-                let a = self.project_activity(p);
-                a.working > 0 || a.background > 0
-            })
+            && self.working_animation()
         {
-            self.wave_phase = (self.wave_phase + 1) % 192;
+            self.wave_phase = (self.wave_phase + 1) % crate::shelf::ACTIVITY_TICKS;
             self.wave_at = Instant::now();
         }
     }
@@ -968,15 +987,10 @@ impl Workspace {
             self.project_drag = None;
             return true;
         }
+        let width = self.shelf_layout().sidebar.width;
         let drag = self.project_drag.as_mut().unwrap();
         drag.moved |= point[0].abs_diff(drag.start[0]) > 6 || point[1].abs_diff(drag.start[1]) > 6;
-        let width = crate::shelf::Layout::new(
-            self.viewport.width as u16,
-            self.viewport.height as u16,
-            self.state.space,
-        )
-        .sidebar
-        .width;
+
         let rows = self.project_page_size.max(1);
         let bottom = u32::from(crate::categories::list_top())
             + category_rows
@@ -1066,7 +1080,8 @@ impl Workspace {
     }
     /// Whether the sidebar is animating a working project.
     fn working_animation(&self) -> bool {
-        !self.reduced_motion
+        self.sidebar_visible()
+            && !self.reduced_motion
             && self.state.space != Space::Apps
             && self.projects.iter().any(|p| {
                 let a = self.project_activity(p);
@@ -1735,6 +1750,23 @@ impl Workspace {
                 )
             })
             .collect()
+    }
+    fn sidebar_visible(&self) -> bool {
+        if self.cells {
+            self.cell_sidebar_width() > 0
+        } else {
+            self.viewport.width >= 600 && !self.sidebar_hidden
+        }
+    }
+    fn shelf_layout(&self) -> crate::shelf::Layout {
+        crate::shelf::Layout::with_sidebar(
+            self.viewport.width as u16,
+            self.viewport.height as u16,
+            self.state.space,
+            // Slide over the wide terminal. Closing resizes it at the start,
+            // opening at the end. Intermediate frames never resize a PTY.
+            self.sidebar_hidden || self.sidebar_slide.is_some(),
+        )
     }
     fn layout(&mut self) {
         let panes = self.visible_panes();
@@ -3743,16 +3775,7 @@ impl Workspace {
     fn open_context_menu(&mut self, target: Option<&str>, point: [u16; 2]) {
         if target
             .is_some_and(|t| t == "categories:background" || t.starts_with("categories:append:"))
-            || (target.is_none()
-                && !self.cells
-                && point[0]
-                    < crate::shelf::Layout::new(
-                        self.viewport.width as u16,
-                        self.viewport.height as u16,
-                        self.state.space,
-                    )
-                    .sidebar
-                    .width)
+            || (target.is_none() && !self.cells && point[0] < self.shelf_layout().sidebar.width)
         {
             let _ = self.category_action("categories:global");
             if let Some(menu) = &mut self.context_menu {
@@ -4701,6 +4724,28 @@ impl Workspace {
                     self.note("Local audio requires an audio-enabled STAR/CORE frontend. From your listening machine run starflux --ssh HOST --workspace NAME, or use the Kitty STAR/CORE bridge".into());
                 }
             }
+            "sidebar:sliding" => {}
+            "sidebar:toggle" => {
+                if self.cells {
+                    self.cell_ui.sidebar = Some(self.cell_sidebar_width() == 0);
+                } else {
+                    let now = Instant::now();
+                    let from = self
+                        .sidebar_slide
+                        .map_or(if self.sidebar_hidden { 0. } else { 1. }, |slide| {
+                            slide.travel(now, self.sidebar_hidden)
+                        });
+                    self.sidebar_slide = (!self.reduced_motion && self.viewport.width >= 600)
+                        .then_some(SidebarSlide { started: now, from });
+                    self.sidebar_hidden = !self.sidebar_hidden;
+                }
+                if self.panel_focus == Some(focus_ui::Panel::Projects) {
+                    self.panel_focus = Some(focus_ui::Panel::Toolbar);
+                }
+                self.project_hover = None;
+                self.context_menu = None;
+                self.layout();
+            }
             "projects:sort:mode"
             | "projects:sort:direction"
             | "projects:sort:manual"
@@ -5055,6 +5100,7 @@ impl Workspace {
                     a.working = r.working;
                 }
                 crate::shelf::ProjectTab {
+                    portfolio_index: r.portfolio_index,
                     failed: a.failed,
                     id: &r.id,
                     name: &r.name,
@@ -5126,6 +5172,15 @@ impl Workspace {
             return self.draw_cells(v);
         }
         self.viewport = v;
+        let slide = self
+            .sidebar_slide
+            .filter(|_| {
+                v.width >= 600 && v.height >= 240 && !self.cells_overlay() && self.popup.is_none()
+            })
+            .and_then(|motion| motion.progress(Instant::now(), self.sidebar_hidden));
+        if slide.is_none() && self.sidebar_slide.take().is_some() && !self.sidebar_hidden {
+            self.layout();
+        }
         self.choose_session_row(0);
         if v.width < 320 || v.height < 240 {
             self.view = None;
@@ -5149,7 +5204,7 @@ impl Workspace {
             });
             return scene;
         }
-        let mut layout = crate::shelf::Layout::new(v.width as u16, v.height as u16, self.state.space);
+        let mut layout = self.shelf_layout();
         layout.window_header = self.window_header;
         // Terminal content sits on whole cells, so its edges match the
         // native terminal cells and leave no part-cell gap.
@@ -5329,7 +5384,6 @@ impl Workspace {
             .or_else(|| self.panel_hint())
             .or_else(|| self.terminal_review_hint());
         let model = crate::shelf::Model {
-            native_skins: self.native_skins,
             app_view: self.app_view_available,
             project: &self.config.workspace,
             project_label: self
@@ -5431,6 +5485,8 @@ impl Workspace {
                 serde_json::to_vec(&(
                     v,
                     &self.appearance,
+                    layout.sidebar.width,
+                    slide,
                     &model,
                     self.visible_panes(),
                     self.panel_focus,
@@ -5443,7 +5499,11 @@ impl Workspace {
         {
             return scene;
         }
-        let (chrome, mut foreground) = crate::shelf::surfaces(layout, &self.appearance, &model);
+        let (chrome, mut foreground) = if let Some(progress) = slide {
+            crate::shelf::sliding_surfaces(layout, &self.appearance, &model, progress)
+        } else {
+            crate::shelf::surfaces(layout, &self.appearance, &model)
+        };
         drop(model);
         if let Some(rect) = self.focus_rect() {
             foreground
@@ -5971,11 +6031,7 @@ impl Workspace {
                             / u32::from(self.viewport.columns.max(1)),
                         u32::from(y) * self.viewport.height / u32::from(self.viewport.rows.max(1)),
                     ]);
-                    let layout = crate::shelf::Layout::new(
-                        self.viewport.width as u16,
-                        self.viewport.height as u16,
-                        self.state.space,
-                    );
+                    let layout = self.shelf_layout();
                     if point[0] < u32::from(layout.sidebar.width) {
                         self.action(if action == "scroll_up" {
                             "projects:scroll:up"
@@ -6063,7 +6119,6 @@ impl Controller for Workspace {
         self.browser.set_available(capabilities.open_urls_v1);
         self.close_audio();
         self.cells = capabilities.cell_presentation.unwrap_or(false);
-        self.native_skins = capabilities.native_skins;
         self.app_view_available = crate::features::app_view(&capabilities);
         if !self.app_view_available && self.state.space == Space::Apps {
             self.state.space = Space::Terminals;
@@ -7157,7 +7212,7 @@ impl Controller for Workspace {
                     .collect::<Vec<_>>();
                 let apps=self.app_hosts.iter().filter(|(_,h)|h.config.workspace==self.config.workspace).map(|(key,h)|json!({"key":key,"host":h.config.host,"connected":h.client.connected.load(Ordering::Acquire),"transport_pid":h.client.transport_pid(),"worker_pid":*h.client.pid.lock().unwrap(),"windows":h.windows,"layout":h.layout,"selected":h.selected,"focus_known":h.focus_known})).collect::<Vec<_>>();
                 let sessions=self.state.terminal_ids().into_iter().map(|i| { let health=self.health.get(&(self.config.workspace.clone(),self.config.canonical_pane(i))); json!({"pane":i,"agent":health.is_some_and(|h| h["agent"].as_str().is_some() && h["alive"]==true),"health":health}) }).collect::<Vec<_>>();
-                let mut snapshot = json!({"workspace":self.workspace_id,"active_project":self.config.workspace,"project_label":self.config.label,"project_activity":self.projects.iter().map(|p|(&p.workspace,self.project_activity(p))).collect::<BTreeMap<_,_>>(),"wave_phase":self.wave_phase,"reduced_motion":self.reduced_motion,"collection":self.config.collection,"project_order":self.projects.iter().map(|p|&p.workspace).collect::<Vec<_>>(),"project_page":self.project_offset,"project_navigation":{"kind":"sidebar","sort":if self.navigation.recent{"recent"}else{"manual"},"high_first":self.navigation.high_first,"hover":self.sort_hover,"mode_hover":self.sort_mode_hover,"manual_order":self.navigation.manual_order,"dragging":self.project_drag.as_ref().filter(|d|d.moved).map(|d|&d.id),"last_activity":self.projects.iter().map(|p|(&p.workspace,self.navigation.last_activity(&p.workspace))).collect::<BTreeMap<_,_>>(),"scroll":self.project_offset,"visible":self.projects.iter().skip(self.project_offset).take(self.project_page_size).map(|p|&p.workspace).collect::<Vec<_>>(),"sidebar_width":crate::shelf::Layout::new(self.viewport.width as u16,self.viewport.height as u16,self.state.space).sidebar.width},"agent_mux_read_only":false,"agent_mux_live_attachment":self.config.agent_mux.is_some(),"controller_pid":std::process::id(),"panes":panes,"active":self.state.selected(),"status":self.status,"terminal_presentation":{"fps":self.settings.fps,"transport":self.terminal_transport,"app_video":if self.video_capable && !self.video_failed{"h264-60fps"}else{"frames"},"app_video_packets":self.video.counters().0,"app_video_credits":self.video.counters().1,"app_shared_frames":self.active_app.as_ref().and_then(|k|self.app_hosts.get(k)).is_some_and(|h|h.client.shared_frames.load(Ordering::Acquire)),"burst_fps":if self.settings.fps>=60{125}else{30},"canvas":[crate::shelf::Layout::new(self.viewport.width as u16,self.viewport.height as u16,self.state.space).canvas.width,crate::shelf::Layout::new(self.viewport.width as u16,self.viewport.height as u16,self.state.space).canvas.height],"frame":self.desktop.as_ref().and_then(|d|d.latest.lock().unwrap().as_ref().map(|f|[f.width,f.height])),"kitty_configuration":"user"},"audio":{"capable":self.audio_capable,"muted":self.navigation.audio_muted,"active":self.audio_route.as_ref().map(|r|&r.key),"epoch":self.audio_epoch,"blocks_sent":self.audio_route.as_ref().map(|r|r.sent),"credits":self.audio_route.as_ref().map(|r|r.credits),"failed":self.audio_failed},"terminal_typography":self.typography,"terminal_renderer":if self.desktop.is_none(){"native-kitty"}else{"kitty-pixels-legacy"},"direct_terminals":self.terminals.iter().filter(|((p,_),_)|p==&self.config.workspace).map(|((_,pane),t)|json!({"pane":pane,"attachment_pid":t.pid,"exited":t.exited,"reviewing":t.review_status().is_some(),"text":t.text(),"terminal_metadata":t.metadata_diagnostics()})).collect::<Vec<_>>(),"desktop":{"width":self.settings.width,"height":self.settings.height,"windows":self.windows.len(),"project_windows":self.windows.iter().filter(|w|w.app_id.starts_with(&format!("starflux-{}-p",self.config.workspace))).collect::<Vec<_>>()},"sessions":sessions,"project_state":self.state,"apps":apps,"drop_enabled":self.drop_enabled,"history":self.history,"git":self.git_status(),"git_open":self.git_open,"git_scroll":self.git_scroll,"context_menu":self.context_menu.as_ref().map(|m|json!({"title":m.title,"bounds":m.bounds(self.viewport.width as u16,self.viewport.height as u16),"selected":m.selected,"items":m.items.iter().map(|i|json!({"label":i.label,"action":i.action})).collect::<Vec<_>>()})),"modal_open":self.modal.is_some(),"modal_field":self.modal.as_ref().map(|m|m.selected),"application_picker":self.modal.as_ref().and_then(|m|m.catalog.as_ref()).map(|c|json!({"source":c.source,"status":c.status,"query":c.query.text(),"count":c.apps.len(),"selected":c.selected,"matches":c.matches().into_iter().map(|i|&c.apps[i]).collect::<Vec<_>>()})),"appearance":{"treatment":"app-shelf","borders":"single","theme":self.config.theme,"tokens":self.appearance},"viewport":self.viewport});
+                let mut snapshot = json!({"workspace":self.workspace_id,"active_project":self.config.workspace,"project_label":self.config.label,"project_activity":self.projects.iter().map(|p|(&p.workspace,self.project_activity(p))).collect::<BTreeMap<_,_>>(),"wave_phase":self.wave_phase,"reduced_motion":self.reduced_motion,"collection":self.config.collection,"project_order":self.projects.iter().map(|p|&p.workspace).collect::<Vec<_>>(),"project_page":self.project_offset,"project_navigation":{"kind":"sidebar","sort":if self.navigation.recent{"recent"}else{"manual"},"high_first":self.navigation.high_first,"hover":self.sort_hover,"mode_hover":self.sort_mode_hover,"manual_order":self.navigation.manual_order,"dragging":self.project_drag.as_ref().filter(|d|d.moved).map(|d|&d.id),"last_activity":self.projects.iter().map(|p|(&p.workspace,self.navigation.last_activity(&p.workspace))).collect::<BTreeMap<_,_>>(),"scroll":self.project_offset,"visible":self.projects.iter().skip(self.project_offset).take(self.project_page_size).map(|p|&p.workspace).collect::<Vec<_>>(),"sidebar_width":self.shelf_layout().sidebar.width},"agent_mux_read_only":false,"agent_mux_live_attachment":self.config.agent_mux.is_some(),"controller_pid":std::process::id(),"panes":panes,"active":self.state.selected(),"status":self.status,"terminal_presentation":{"fps":self.settings.fps,"transport":self.terminal_transport,"app_video":if self.video_capable && !self.video_failed{"h264-60fps"}else{"frames"},"app_video_packets":self.video.counters().0,"app_video_credits":self.video.counters().1,"app_shared_frames":self.active_app.as_ref().and_then(|k|self.app_hosts.get(k)).is_some_and(|h|h.client.shared_frames.load(Ordering::Acquire)),"burst_fps":if self.settings.fps>=60{125}else{30},"canvas":[self.shelf_layout().canvas.width,self.shelf_layout().canvas.height],"frame":self.desktop.as_ref().and_then(|d|d.latest.lock().unwrap().as_ref().map(|f|[f.width,f.height])),"kitty_configuration":"user"},"audio":{"capable":self.audio_capable,"muted":self.navigation.audio_muted,"active":self.audio_route.as_ref().map(|r|&r.key),"epoch":self.audio_epoch,"blocks_sent":self.audio_route.as_ref().map(|r|r.sent),"credits":self.audio_route.as_ref().map(|r|r.credits),"failed":self.audio_failed},"terminal_typography":self.typography,"terminal_renderer":if self.desktop.is_none(){"native-kitty"}else{"kitty-pixels-legacy"},"direct_terminals":self.terminals.iter().filter(|((p,_),_)|p==&self.config.workspace).map(|((_,pane),t)|json!({"pane":pane,"attachment_pid":t.pid,"exited":t.exited,"reviewing":t.review_status().is_some(),"text":t.text(),"terminal_metadata":t.metadata_diagnostics()})).collect::<Vec<_>>(),"desktop":{"width":self.settings.width,"height":self.settings.height,"windows":self.windows.len(),"project_windows":self.windows.iter().filter(|w|w.app_id.starts_with(&format!("starflux-{}-p",self.config.workspace))).collect::<Vec<_>>()},"sessions":sessions,"project_state":self.state,"apps":apps,"drop_enabled":self.drop_enabled,"history":self.history,"git":self.git_status(),"git_open":self.git_open,"git_scroll":self.git_scroll,"context_menu":self.context_menu.as_ref().map(|m|json!({"title":m.title,"bounds":m.bounds(self.viewport.width as u16,self.viewport.height as u16),"selected":m.selected,"items":m.items.iter().map(|i|json!({"label":i.label,"action":i.action})).collect::<Vec<_>>()})),"modal_open":self.modal.is_some(),"modal_field":self.modal.as_ref().map(|m|m.selected),"application_picker":self.modal.as_ref().and_then(|m|m.catalog.as_ref()).map(|c|json!({"source":c.source,"status":c.status,"query":c.query.text(),"count":c.apps.len(),"selected":c.selected,"matches":c.matches().into_iter().map(|i|&c.apps[i]).collect::<Vec<_>>()})),"appearance":{"treatment":"app-shelf","borders":"single","theme":self.config.theme,"tokens":self.appearance},"viewport":self.viewport});
                 snapshot["management"] = json!(self.management);
                 snapshot["appearance"] = json!(self.appearance);
                 snapshot["terminal_font"] = json!({"family":self.fonts.family,"millipoints":self.native_font_points,"controls_available":self.fonts.available});
@@ -7313,6 +7368,9 @@ impl Controller for Workspace {
         Some(crate::native_view::output_ready_receiver())
     }
     fn tick_interval(&self) -> Duration {
+        if self.sidebar_slide.is_some() {
+            return Duration::from_millis(16);
+        }
         // Input wakes the session immediately; this tick paces terminal output.
         if self.desktop.is_some() || self.state.space == Space::Apps {
             Duration::from_millis(33)
@@ -7327,6 +7385,9 @@ impl Controller for Workspace {
         }
     }
     fn frame_interval(&self) -> Duration {
+        if self.sidebar_slide.is_some() {
+            return Duration::from_millis(16);
+        }
         // Live terminal/app frames have their own 60 Hz transport. Periodic
         // chrome follows SCREEN's cadence; input still requests an immediate scene.
         // The sidebar's working animation needs 25 fps while it is visible.
@@ -7558,6 +7619,25 @@ fn word_edit(code: &str, modifiers: u8) -> (String, u8) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn sidebar_slide_reverses_without_jumping_and_finishes_in_180ms() {
+        let started = Instant::now();
+        let closing = SidebarSlide { started, from: 1. };
+        let at = |ms| started + Duration::from_millis(ms);
+        assert_eq!(closing.progress(at(0), true), Some(1.));
+        assert_eq!(closing.progress(at(90), true), Some(0.5));
+        assert_eq!(closing.progress(at(180), true), None);
+        let opening = SidebarSlide {
+            started: at(60),
+            from: closing.travel(at(60), true),
+        };
+        assert_eq!(
+            opening.progress(at(60), false),
+            closing.progress(at(60), true)
+        );
+        assert_eq!(opening.progress(at(120), false), None);
+    }
+
     #[test]
     fn fields_move_and_delete_by_word_with_ctrl_arrows_and_backspace() {
         use starcore::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};

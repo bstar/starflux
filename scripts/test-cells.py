@@ -337,6 +337,13 @@ with open(Path(sys.argv[1])/('input-'+str(os.getpid())), 'ab', buffering=0) as o
         click(locate('☰'))
         wait(lambda: snapshot().get('project_navigation', {}).get('sidebar_width', 0) > 0, 'project sidebar did not open')
         wait(lambda: locate('STAR/FLUX') and locate('+ Add project'), 'sidebar brand and footer were not drawn')
+        full_width = snapshot()['project_navigation']['sidebar_width']
+        click(locate('☰'))
+        wait(lambda: snapshot().get('project_navigation', {}).get('sidebar_width') == 0,
+             'sidebar did not hide completely')
+        click(wait(lambda: locate('☰'), 'show sidebar button missing'))
+        wait(lambda: snapshot().get('project_navigation', {}).get('sidebar_width') == full_width,
+             'sidebar did not expand')
         row = wait(lambda: locate(name[:12], snapshot()['project_navigation']['sidebar_width']), 'project row missing from the sidebar')
         menu_offset = len(tty_bytes)
         click(row, 2)
@@ -396,7 +403,7 @@ with open(Path(sys.argv[1])/('input-'+str(os.getpid())), 'ab', buffering=0) as o
         def add_project():
             write(b'+')
             wait(lambda: snapshot().get('modal_open'), 'Add project did not open')
-            write(b'\x1b[200~' + added_project.encode() + b'\x1b[201~\t\t\r')
+            write(b'\x1b[200~' + added_project.encode() + b'\x1b[201~\t\t\t\r')
             wait(lambda: snapshot().get('active_project') == added_project and not snapshot().get('modal_open'), 'project did not open')
         add_project()
         wait(lambda: snapshot().get('panes', [{}])[0].get('pid'), 'new project shell did not start')

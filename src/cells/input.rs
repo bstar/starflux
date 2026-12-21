@@ -8,7 +8,7 @@ impl Workspace {
                 if self.viewport.columns < 60 {
                     self.compact_action("workspace:menu")?;
                 } else {
-                    self.cell_ui.sidebar = Some(self.cell_sidebar_width() == 0);
+                    self.action("sidebar:toggle")?;
                 }
             }
             "cells:tab-menu" => {
