@@ -79,7 +79,10 @@ with tempfile.TemporaryDirectory(prefix="flux-wl-", dir="/tmp") as tmp:
             time.sleep(.3)
             (Path(directory) / (name+".png")).write_bytes(call("grim", "-"))
 
-    def click(x, y):
+    def sidebar():
+        return snapshot().get("project_navigation", {}).get("sidebar_width")
+
+    def click(x, y, drag=False):
         with socket.socket(socket.AF_UNIX) as client:
             client.settimeout(3)
             client.connect(str(root/env['WAYLAND_DISPLAY']))
@@ -113,6 +116,11 @@ with tempfile.TemporaryDirectory(prefix="flux-wl-", dir="/tmp") as tmp:
                 send(5, 2, struct.pack('=3I', stamp, 0x110, pressed))
                 send(5, 4)
                 time.sleep(.1)
+                if drag and pressed:
+                    # Grab off-center. Observe a live intermediate width before release.
+                    for target in [290, 340]:
+                        move(target - 4, y)
+                        wait(lambda: sidebar() == target)
 
     sway = sp.Popen(["sway", "-c", "sway.conf"], cwd=root, env=env, stdin=sp.DEVNULL)
     try:
@@ -131,6 +139,17 @@ with tempfile.TemporaryDirectory(prefix="flux-wl-", dir="/tmp") as tmp:
             assert snapshot()["active_project"] == "original"
             call("wtype", "-s", "300", "-d", "25", "quiet", "-k", "Return", "-s", "200")
             wait(lambda: "REPLY=quiet" in str(snapshot().get("direct_terminals")))
+            wait(lambda: sidebar() == 252)
+            original = snapshot()
+            click(248, 260, drag=True)
+            preference = data / "starflux/projects/sidebar-width"
+            wait(lambda: preference.exists() and preference.read_text() == "340")
+            assert snapshot()["viewport"] == original["viewport"]
+            assert snapshot()["direct_terminals"][0]["attachment_pid"] == original["direct_terminals"][0]["attachment_pid"]
+            click(320, 26)
+            wait(lambda: sidebar() == 0)
+            click(26, 26)
+            wait(lambda: sidebar() == 340)
             folded = snapshot()["categories"]["collapsed"]
             click(22, 117)
             wait(lambda: snapshot().get("categories", {}).get("collapsed", folded) != folded)
@@ -154,7 +173,19 @@ with tempfile.TemporaryDirectory(prefix="flux-wl-", dir="/tmp") as tmp:
             wait(lambda: "REPLY=quiet" in str(snapshot().get("direct_terminals")))
             call("swaymsg", "output HEADLESS-1 mode 700x780")
             wait(lambda: snapshot().get("viewport", {}).get("width") == 700)
+            wait(lambda: sidebar() == 300)
             shot("narrow-native")
+            call("swaymsg", "output HEADLESS-1 mode 440x780")
+            wait(lambda: sidebar() == 0)
+            assert preference.read_text() == "340"
+            call("swaymsg", f'[pid={process.pid}] kill')
+            assert process.wait(timeout=5) == 0
+            call("swaymsg", f"output HEADLESS-1 mode 1343x{height}")
+            for stale in state.glob("v-*.state.json"):
+                stale.unlink(missing_ok=True)
+            process = sp.Popen(command, cwd=root, env=env, stdin=sp.DEVNULL)
+            wait(lambda: sidebar() == 340)
+            wait(lambda: "REPLY=quiet" in str(snapshot().get("direct_terminals")))
             call("swaymsg", f'[pid={process.pid}] kill')
             assert process.wait(timeout=5) == 0
             print("PASS", app_id, "production controller, input, session menu, resize and detach")
@@ -162,7 +193,7 @@ with tempfile.TemporaryDirectory(prefix="flux-wl-", dir="/tmp") as tmp:
             shot("failure")
             for log in state.glob("v-*.log"):
                 print(log.read_text()[-500:])
-            print("viewer exit", process.poll(), "state", {
+            print("sidebar", sidebar(), "viewer exit", process.poll(), "state", {
                 k: snapshot().get(k) for k in ("status","viewport","modal_open")})
             raise
         finally:

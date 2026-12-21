@@ -90,11 +90,17 @@ pub struct Layout {
     pub footer: R,
 }
 impl Layout {
-    pub fn with_sidebar(width: u16, height: u16, space: Space, hidden: bool) -> Self {
+    pub fn with_sidebar(
+        width: u16,
+        height: u16,
+        space: Space,
+        hidden: bool,
+        preferred: Option<u16>,
+    ) -> Self {
         if hidden && width >= 600 {
             return Self::body(width, height, space, soft());
         }
-        Self::new(width, height, space)
+        Self::sized(width, height, space, soft(), preferred)
     }
     pub fn new(width: u16, height: u16, space: Space) -> Self {
         Self::styled(
@@ -105,6 +111,9 @@ impl Layout {
         )
     }
     pub fn styled(width: u16, height: u16, space: Space, soft: bool) -> Self {
+        Self::sized(width, height, space, soft, None)
+    }
+    fn sized(width: u16, height: u16, space: Space, soft: bool, preferred: Option<u16>) -> Self {
         if width < 600 {
             let header = 38.min(height.saturating_sub(2));
             let tab_h = if space == Space::Apps {
@@ -150,15 +159,14 @@ impl Layout {
                 footer: R::new(0, height.saturating_sub(FOOTER_HEIGHT), width, FOOTER_HEIGHT),
             };
         }
-        let side = if width >= 1100 {
-            252
-        } else if width >= 800 {
-            224
-        } else if width >= 600 {
-            188
-        } else {
-            144.min(width / 2)
-        };
+        let side = preferred.map_or_else(
+            || match width {
+                1100.. => 252,
+                800.. => 224,
+                _ => 188,
+            },
+            |px| px.clamp(184, 520.min(width - 400)),
+        );
         let mut layout = Self::body(width.saturating_sub(side).max(1), height, space, soft);
         layout.width = width;
         layout.sidebar = R::new(0, 0, side, height);
@@ -1345,8 +1353,9 @@ pub fn sliding_surfaces(
     t: &Appearance,
     m: &Model<'_>,
     progress: f64,
+    preferred: Option<u16>,
 ) -> (Surface, Surface) {
-    let expanded = Layout::styled(l.width, l.height, m.space, t.soft);
+    let expanded = Layout::sized(l.width, l.height, m.space, t.soft, preferred);
     let width = expanded.sidebar.width;
     let visible = (f64::from(width) * progress).round() as u16;
     let body = Layout::body(l.width - visible, l.height, m.space, t.soft);
@@ -3949,6 +3958,30 @@ pub fn minimum_surface(width: u16, height: u16, t: &Appearance) -> Surface {
 mod tests {
     use super::*;
     #[test]
+    fn sidebar_preference_preserves_body_and_compact_mode() {
+        for space in [Space::Terminals, Space::Agent, Space::Apps] {
+            for (width, requested, expected) in [
+                (440, 360, 0),
+                (600, 520, 200),
+                (700, 360, 300),
+                (900, 1, 184),
+                (1400, 360, 360),
+                (1400, u16::MAX, 520),
+            ] {
+                let layout = Layout::with_sidebar(width, 800, space, false, Some(requested));
+                assert_eq!(layout.sidebar.width, expected);
+                assert_eq!(layout.frame.x, expected);
+                assert_eq!(layout.frame.width, width - expected);
+                assert_eq!(
+                    Layout::with_sidebar(width, 800, space, true, Some(requested))
+                        .sidebar
+                        .width,
+                    0
+                );
+            }
+        }
+    }
+    #[test]
     fn session_dropdown_fits_the_window() {
         for (width, height) in [(600, 360), (1200, 800), (2400, 1600)] {
             let capacity = SessionDropdown::capacity(height);
@@ -4749,9 +4782,10 @@ mod tests {
             let l = Layout::new(1400, height, Space::Agent);
             let (chrome, fg) = surfaces(l, &theme, &model);
             assert!(chrome.hits.iter().any(|h| h.action == "sidebar:toggle"));
-            let hidden = Layout::with_sidebar(1400, height, Space::Agent, true);
+            let hidden = Layout::with_sidebar(1400, height, Space::Agent, true, None);
             for step in 0..=20 {
-                let (body, panel) = sliding_surfaces(hidden, &theme, &model, f64::from(step) / 20.);
+                let (body, panel) =
+                    sliding_surfaces(hidden, &theme, &model, f64::from(step) / 20., None);
                 body.validate().unwrap();
                 panel.validate().unwrap();
                 assert_eq!(

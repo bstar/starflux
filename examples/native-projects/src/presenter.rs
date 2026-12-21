@@ -24,7 +24,7 @@ use winit::{
     event::WindowEvent,
     event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy},
     platform::wayland::WindowAttributesExtWayland,
-    window::{Icon, Window, WindowId},
+    window::{CursorIcon, Icon, Window, WindowId},
 };
 
 const BASE: u32 = 9000;
@@ -181,6 +181,7 @@ struct Presenter {
     buffer: Option<softbuffer::Surface<Arc<Window>, Arc<Window>>>,
     relay: Relay,
     controls: Controls,
+    resize_cursor: bool,
     paint: Paint,
     sidebar: crate::sidebar::Sidebar,
     requested: Option<Viewport>,
@@ -200,6 +201,7 @@ pub fn run(workspace: &str, project: &str, size: Option<[u32; 2]>, dock: bool) -
         window: None,
         buffer: None,
         controls: Controls::default(),
+        resize_cursor: false,
         paint: Paint::new()?,
         sidebar: Default::default(),
         relay: Relay::start(workspace, events.create_proxy(), dock)?,
@@ -454,7 +456,12 @@ impl Presenter {
         match event {
             WindowEvent::CloseRequested => events.exit(),
             WindowEvent::Resized(_) => self.resize()?,
-            WindowEvent::RedrawRequested => self.draw()?,
+            WindowEvent::RedrawRequested => {
+                if let Some(input) = self.controls.resize_frame() {
+                    self.relay.input(self.presented, input)?;
+                }
+                self.draw()?;
+            }
             _ => {
                 if let Some(v) = self.requested
                     && (self.presented.1 == v.generation
@@ -467,6 +474,20 @@ impl Presenter {
                         self.relay.input(self.presented, input)?;
                     }
                 }
+            }
+        }
+        if let Some(win) = &self.window {
+            let resize = self.controls.resize_cursor();
+            if resize != self.resize_cursor {
+                win.set_cursor(if resize {
+                    CursorIcon::EwResize
+                } else {
+                    CursorIcon::Default
+                });
+                self.resize_cursor = resize;
+            }
+            if self.controls.resize_pending() {
+                win.request_redraw();
             }
         }
         Ok(())

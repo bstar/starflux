@@ -297,6 +297,7 @@ pub struct Workspace {
     require_graphical: bool,
     cell_ui: cells::Ui,
     sidebar_hidden: bool,
+    sidebar_preferred: Option<u16>,
     sidebar_slide: Option<SidebarSlide>,
     controller_id: String,
     config: Config,
@@ -554,6 +555,15 @@ impl Workspace {
             require_graphical: false,
             cell_ui: cells::Ui::default(),
             sidebar_hidden: false,
+            // Independent of project order and window size. Other windows
+            // must never overwrite a newer preference on detach.
+            sidebar_preferred: std::env::var_os("STARFLUX_WINDOW_HEADER").and_then(|_| {
+                std::fs::read_to_string(crate::project_state::data_path().join("sidebar-width"))
+                    .ok()?
+                    .trim()
+                    .parse()
+                    .ok()
+            }),
             sidebar_slide: None,
             controller_id,
             config,
@@ -1766,6 +1776,7 @@ impl Workspace {
             // Slide over the wide terminal. Closing resizes it at the start,
             // opening at the end. Intermediate frames never resize a PTY.
             self.sidebar_hidden || self.sidebar_slide.is_some(),
+            self.sidebar_preferred,
         )
     }
     fn layout(&mut self) {
@@ -5499,8 +5510,14 @@ impl Workspace {
         {
             return scene;
         }
-        let (chrome, mut foreground) = if let Some(progress) = slide {
-            crate::shelf::sliding_surfaces(layout, &self.appearance, &model, progress)
+        let (mut chrome, mut foreground) = if let Some(progress) = slide {
+            crate::shelf::sliding_surfaces(
+                layout,
+                &self.appearance,
+                &model,
+                progress,
+                self.sidebar_preferred,
+            )
         } else {
             crate::shelf::surfaces(layout, &self.appearance, &model)
         };
@@ -5521,6 +5538,13 @@ impl Workspace {
             .chain(&foreground.hits)
             .cloned()
             .collect();
+        // Presenter-only affordance. Keep relay pointer routing unchanged.
+        if layout.sidebar.width > 0 && !self.cells_overlay() && self.popup.is_none() {
+            chrome.hits.push(HitRegion {
+                rect: PixelRect::new(layout.sidebar.width - 6, 0, 12, layout.height),
+                action: "sidebar:resize".into(),
+            });
+        }
         let mut scene = Scene::from_buffer(
             &starcore::ratatui::buffer::Buffer::empty(starcore::ratatui::layout::Rect::new(
                 0, 0, v.columns, v.rows,
@@ -5629,6 +5653,37 @@ impl Workspace {
 }
 impl Workspace {
     fn handle_input(&mut self, input: Input) {
+        if let Input::Notice { message } = &input
+            && let Some(value) = message.strip_prefix("starflux-sidebar:")
+            && !self.cells
+            && self.sidebar_visible()
+            && self.sidebar_slide.is_none()
+            && !self.cells_overlay()
+            && self.popup.is_none()
+            && let Some((phase, px)) = value.split_once(':')
+            && matches!(phase, "move" | "end")
+            && let Ok(px) = px.parse::<u16>()
+        {
+            let previous = self.shelf_layout().sidebar.width;
+            self.sidebar_preferred = Some(px);
+            let width = self.shelf_layout().sidebar.width;
+            self.sidebar_preferred = Some(width);
+            if previous != width {
+                self.layout();
+            }
+            if phase == "end"
+                && let Err(error) = crate::project_state::data_root().and_then(|root| {
+                    starcore::fs::write_private(
+                        &root.join("sidebar-width"),
+                        width.to_string().as_bytes(),
+                    )?;
+                    Ok(())
+                })
+            {
+                self.note(format!("Saving sidebar width: {error}"));
+            }
+            return;
+        }
         if let Input::Notice { message } = &input
             && matches!(message.as_str(), "starflux-header:0" | "starflux-header:1")
         {

@@ -42,6 +42,15 @@ pub struct Controls {
     blurred: bool,
     composing: bool,
     overlay: bool,
+    divider: Option<PixelRect>,
+    drag: Option<SidebarDrag>,
+}
+
+struct SidebarDrag {
+    offset: f64,
+    width: u16,
+    pending: bool,
+    moved: bool,
 }
 
 impl Controls {
@@ -52,6 +61,7 @@ impl Controls {
             .replace(scene.viewport)
             .is_some_and(|old| old != scene.viewport);
         self.targets.clear();
+        self.divider = None;
         self.overlay = scene.components.iter().any(|component| {
             matches!(component, Component::Menu { .. } | Component::Dialog { .. })
         });
@@ -70,6 +80,14 @@ impl Controls {
                         });
                     }
                     Component::Surface { surface, .. } if !surface.hits.is_empty() => {
+                        // Graphical chrome can be tiled on cell boundaries. The
+                        // full-height left tile owns the divider's leading edge.
+                        if let Some(hit) = surface.hits.iter().find(|hit| {
+                            hit.action == "sidebar:resize"
+                                && u32::from(hit.rect.height) == scene.viewport.height
+                        }) {
+                            self.divider = Some(PixelRect::new(hit.rect.x, 0, 12, hit.rect.height));
+                        }
                         if let Some(rect) = surface_bounds(scene, index) {
                             self.targets.push(Target::Surface(rect));
                         }
@@ -77,6 +95,9 @@ impl Controls {
                     _ => {}
                 }
             }
+        }
+        if resized || self.divider.is_none() {
+            self.drag = None;
         }
         if resized {
             if self.pending_focus.is_none() {
@@ -109,10 +130,43 @@ impl Controls {
         inputs
     }
 
+    pub fn resize_cursor(&self) -> bool {
+        self.drag.is_some()
+            || (self.press.is_none()
+                && self
+                    .divider
+                    .zip(self.cursor)
+                    .is_some_and(|(r, p)| contains(r, p)))
+    }
+
+    pub fn resize_pending(&self) -> bool {
+        self.drag.as_ref().is_some_and(|d| d.pending)
+    }
+
+    // Coalesce high-rate pointer events to one layout change per redraw.
+    pub fn resize_frame(&mut self) -> Option<Input> {
+        let d = self.drag.as_mut().filter(|d| d.pending)?;
+        d.pending = false;
+        Some(Input::Notice {
+            message: format!("starflux-sidebar:move:{}", d.width),
+        })
+    }
+
+    fn finish_resize(&mut self, inputs: &mut Vec<Input>) {
+        if let Some(d) = self.drag.take().filter(|d| d.moved) {
+            inputs.push(Input::Notice {
+                message: format!("starflux-sidebar:end:{}", d.width),
+            });
+        }
+    }
+
     pub fn event(&mut self, event: &WindowEvent, viewport: Viewport) -> Vec<Input> {
         let mut inputs = Vec::new();
         match event {
             WindowEvent::Focused(focused) => {
+                if !focused {
+                    self.finish_resize(&mut inputs);
+                }
                 self.blurred = !focused;
                 if *focused {
                     self.apply_focus(&mut inputs);
@@ -157,7 +211,14 @@ impl Controls {
                 let point = [position.x, position.y];
                 let inside = inside_viewport(point, viewport);
                 self.cursor = inside.then_some(point);
-                if inside || self.press.is_some() {
+                if let Some(d) = &mut self.drag {
+                    let width = (position.x - d.offset).round() as u16;
+                    if d.width != width {
+                        d.width = width;
+                        d.pending = true;
+                        d.moved = true;
+                    }
+                } else if inside || self.press.is_some() {
                     let (action, button) = self
                         .press
                         .as_ref()
@@ -166,6 +227,7 @@ impl Controls {
                 }
             }
             WindowEvent::CursorLeft { .. } => {
+                self.finish_resize(&mut inputs);
                 self.cursor = None;
                 self.wheel = [0.; 2];
                 if self.press.is_some() {
@@ -173,7 +235,27 @@ impl Controls {
                 }
             }
             WindowEvent::MouseInput { state, button, .. } => {
-                if let (Some(button), Some(point)) = (button_index(*button), self.cursor) {
+                // Wayland pointer focus is independent of keyboard focus.
+                if self.drag.is_some() {
+                    if *button == MouseButton::Left && *state == ElementState::Released {
+                        self.finish_resize(&mut inputs);
+                    }
+                } else if self.press.is_none()
+                    && *button == MouseButton::Left
+                    && *state == ElementState::Pressed
+                    && let Some((rect, point)) = self
+                        .divider
+                        .zip(self.cursor)
+                        .filter(|(r, p)| contains(*r, *p))
+                {
+                    let width = rect.x + rect.width / 2;
+                    self.drag = Some(SidebarDrag {
+                        offset: point[0] - f64::from(width),
+                        width,
+                        pending: false,
+                        moved: false,
+                    });
+                } else if let (Some(button), Some(point)) = (button_index(*button), self.cursor) {
                     if *state == ElementState::Pressed && self.press.is_none() {
                         self.pending_focus = None;
                         self.pointer("down", button, point, viewport, &mut inputs);
@@ -195,7 +277,7 @@ impl Controls {
                     self.release(&mut inputs);
                 }
             }
-            WindowEvent::MouseWheel { delta, .. } => {
+            WindowEvent::MouseWheel { delta, .. } if self.drag.is_none() => {
                 if let Some(point) = self.cursor {
                     self.scroll(*delta, point, viewport, &mut inputs);
                 }
@@ -587,6 +669,44 @@ mod tests {
     use super::*;
     use starcore::{native_surface::style::Style, terminal_graphics::protocol::Rect};
     use winit::{dpi::PhysicalPosition, event::DeviceId};
+
+    #[test]
+    fn divider_captures_only_its_drag_and_coalesces_motion() {
+        let v = Viewport::default();
+        let mut c = Controls {
+            divider: Some(PixelRect::new(246, 0, 12, 800)),
+            blurred: true,
+            ..Default::default()
+        };
+        let motion = |x| WindowEvent::CursorMoved {
+            device_id: DeviceId::dummy(),
+            position: PhysicalPosition::new(x, 120.),
+        };
+        let button = |state| WindowEvent::MouseInput {
+            device_id: DeviceId::dummy(),
+            state,
+            button: MouseButton::Left,
+        };
+        c.event(&motion(258.), v);
+        assert!(!c.resize_cursor());
+        c.event(&motion(247.), v);
+        assert!(c.resize_cursor());
+        assert!(c.event(&button(ElementState::Pressed), v).is_empty());
+        for x in [275., 320., 337.] {
+            assert!(c.event(&motion(x), v).is_empty());
+        }
+        assert!(c.resize_cursor());
+        assert!(
+            matches!(c.resize_frame(),Some(Input::Notice{message}) if message=="starflux-sidebar:move:342")
+        );
+        assert!(c.resize_frame().is_none());
+        c.event(&motion(345.), v);
+        assert!(
+            matches!(c.event(&button(ElementState::Released),v).as_slice(),[Input::Notice{message}] if message=="starflux-sidebar:end:350")
+        );
+        assert!(!c.resize_cursor());
+        assert!(c.resize_frame().is_none());
+    }
 
     #[test]
     fn live_canvas_keeps_its_keyboard_on_window_refocus() {

@@ -38,6 +38,12 @@ in [native terminals](native-sources.md).
 
 ## The sidebar
 
+In the native window or the STAR/WM left panel, drag the sidebar’s right
+edge when the horizontal resize cursor appears. This changes only the
+project list width. New windows remember the last width you chose.
+Narrow windows reserve 400 pixels for the workspace and switch to compact
+mode below 600 pixels without overwriting your preference.
+
 Click the split-panel icon at the top right of the sidebar to hide it.
 Click the icon beside the project title to bring it back. In cells mode,
 **☰** toggles the sidebar. You can also press **Ctrl+B**, then **e**, and
