@@ -19,7 +19,11 @@ Build the controller and viewer from the same checkout.
 ```
 
 For a shortcut, link `scripts/run-native-preview.sh` to
-`~/.local/bin/starflux-native`. The regular `starflux` command remains available.
+`~/.local/bin/starflux-native`. In a local STAR/PORT terminal
+on Wayland, the development launcher also opens the native window when you type
+`starflux` without arguments and the viewer is built. Use `starflux --cells`
+for the terminal interface. Other terminals and explicit arguments keep their
+usual behavior.
 Use `--session ID` and `--project ID` to choose a saved starting point. The
 default follows the active project in the default session when available.
 A running controller supplies the initial window dimensions. The initial
