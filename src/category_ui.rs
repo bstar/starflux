@@ -305,8 +305,8 @@ impl Workspace {
                     .collapsed_categories
                     .extend(self.sidebar_groups().into_iter().map(|g| g.id));
             }
-            self.navigation.dirty = true;
-            self.navigation.save(&self.navigation_scope)?;
+            self.navigation
+                .save_portfolios(&self.config, &self.navigation_scope)?;
             self.context_menu = None;
             self.project_offset = 0;
             return Ok(true);
@@ -333,8 +333,8 @@ impl Workspace {
             if !self.navigation.collapsed_categories.remove(id) {
                 self.navigation.collapsed_categories.insert(id.into());
             }
-            self.navigation.dirty = true;
-            self.navigation.save(&self.navigation_scope)?;
+            self.navigation
+                .save_portfolios(&self.config, &self.navigation_scope)?;
             self.project_offset = self.project_offset.min(
                 self.category_rows()
                     .len()

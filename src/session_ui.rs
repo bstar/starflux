@@ -345,12 +345,13 @@ impl Workspace {
         self.state = ProjectState::load_view(&config, &self.controller_id)?;
         self.navigation_scope =
             format!("{}-{}", self.controller_id, session_catalog::group(&config));
-        self.navigation = crate::navigation::Navigation::load(&self.navigation_scope)?;
-        self.navigation.load_session_order(&config)?;
+        self.navigation =
+            crate::navigation::Navigation::load_view(&config, &self.navigation_scope, &[])?;
         self.navigation.open_project(&config.workspace);
         self.navigation.filter_open(&mut self.projects);
         self.navigation.sort(&mut self.projects);
         self.config = config;
+        self.reload_categories();
         self.appearance = crate::settings::Settings::appearance()?;
         self.project_offset = 0;
         self.native_layout_key.clear();

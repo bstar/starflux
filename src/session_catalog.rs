@@ -61,6 +61,11 @@ pub fn order_path(config: &Config) -> Result<PathBuf> {
     valid(&id)?;
     Ok(root()?.join(format!("{id}.order.json")))
 }
+pub fn portfolio_view_path(config: &Config) -> Result<PathBuf> {
+    let id = group(config);
+    valid(&id)?;
+    Ok(root()?.join(format!("{id}.portfolios.json")))
+}
 pub fn default_id() -> Result<Option<String>> {
     let path = root()?.join("default-session");
     match fs::read(path) {

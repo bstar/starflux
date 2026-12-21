@@ -465,25 +465,12 @@ impl Workspace {
             controller_id,
             crate::session_catalog::group(&config)
         );
-        let mut navigation = crate::navigation::Navigation::load(&navigation_scope)?;
-        if !project_state::data_root()?
-            .join(format!("{navigation_scope}.navigation.json"))
-            .exists()
-        {
-            navigation = crate::navigation::Navigation::load(&controller_id)?;
-        }
-        if controller_id != workspace_id
-            && !project_state::data_root()?
-                .join(format!("{navigation_scope}.navigation.json"))
-                .exists()
-            && !project_state::data_root()?
-                .join(format!("{controller_id}.navigation.json"))
-                .exists()
-        {
-            navigation = crate::navigation::Navigation::load(&workspace_id)?;
-        }
+        let mut navigation = crate::navigation::Navigation::load_view(
+            &config,
+            &navigation_scope,
+            &[&controller_id, &workspace_id],
+        )?;
         navigation.open_project(&config.workspace);
-        navigation.load_session_order(&config)?;
         navigation.filter_open(&mut projects);
         navigation.sort(&mut projects);
         let (controller_tx, rx) = bounded(128);
@@ -1855,10 +1842,6 @@ impl Workspace {
         Ok(())
     }
     fn switch_project(&mut self, id: &str) -> Result<()> {
-        self.navigation
-            .collapsed_categories
-            .remove(&self.sidebar_group(id));
-        self.navigation.dirty = true;
         if id == self.config.workspace {
             return Ok(());
         }
@@ -4964,6 +4947,10 @@ impl Workspace {
             }
             _ => {
                 if let Some(id) = action.strip_prefix("project:") {
+                    self.navigation.dirty |= self
+                        .navigation
+                        .collapsed_categories
+                        .remove(&self.sidebar_group(id));
                     self.switch_project(id)?
                 } else if let Some(id) = action.strip_prefix("agent:") {
                     let id = id.parse::<usize>()?;

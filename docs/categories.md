@@ -9,7 +9,12 @@ portfolio. The Add project dialog has a **Portfolio** field: name an existing
 portfolio (case does not matter) or a new one, which is created. Left empty, a
 new project goes into Unassigned and a reopened one keeps its portfolio.
 
-Click a portfolio header to expand or collapse it. Its menu button or right-click
+Click a portfolio header to expand or collapse it. Starflux saves these choices
+immediately for the session, including keyboard changes and Expand all or
+Collapse all. A new window starts with the last saved choices. Windows already
+open keep their own layout across refreshes.
+
+The header’s menu button or right-click
 menu provides rename, manual ordering, project details and deletion. Deleting a
 portfolio moves its projects into Unassigned; it does not close or stop them.
 Unassigned is always last and cannot be renamed or deleted.
@@ -75,7 +80,8 @@ collapsing or organizing groups does not alter agents or App Space workers.
 Tab to the Projects panel. Up/Down traverse visible rows; Left collapses a group
 or returns from a project to its header; Right expands it. Enter toggles the
 focused header or selects a project. Menus expose portfolio order controls.
-Explicit project navigation expands its portfolio and scrolls to the project.
+Selecting a project from the picker reveals its portfolio in that window.
+Cycling through projects leaves collapsed portfolios closed.
 
 Cells mode and the compact Projects picker provide the same management actions.
 The cells summary abbreviates counts as `W` (working), `!` (attention) and `?`

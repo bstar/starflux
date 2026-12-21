@@ -208,7 +208,8 @@ impl Workspace {
                                 } else {
                                     self.navigation.collapsed_categories.remove(&id);
                                 }
-                                self.navigation.dirty = true;
+                                self.navigation
+                                    .save_portfolios(&self.config, &self.navigation_scope)?;
                                 self.category_cursor = self
                                     .category_rows()
                                     .iter()

@@ -135,7 +135,42 @@ impl Navigation {
         starcore::fs::write_private(&path, &serde_json::to_vec_pretty(&order)?)?;
         crate::project_state::catalog_changed()
     }
-    pub fn load(controller: &str) -> Result<Self> {
+    /// A returning window keeps its own layout. A fresh controller starts with
+    /// the last explicit portfolio choices for this session, even after a crash.
+    pub fn load_view(config: &Config, scope: &str, legacy: &[&str]) -> Result<Self> {
+        let root = crate::project_state::data_root()?;
+        let exists = |id: &str| root.join(format!("{id}.navigation.json")).exists();
+        let mut nav = if exists(scope) {
+            Self::load(scope)?
+        } else {
+            let mut nav = match legacy.iter().find(|id| exists(id)) {
+                Some(id) => Self::load(id)?,
+                None => Self::default(),
+            };
+            match fs::read(crate::session_catalog::portfolio_view_path(config)?) {
+                Ok(bytes) => nav.collapsed_categories = serde_json::from_slice(&bytes)?,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+                Err(e) => return Err(e.into()),
+            }
+            nav
+        };
+        nav.load_session_order(config)?;
+        Ok(nav)
+    }
+
+    /// Ordinary navigation saves (including shutdown) must never publish
+    /// another window's stale layout as the session default.
+    pub fn save_portfolios(&mut self, config: &Config, scope: &str) -> Result<()> {
+        self.dirty = true;
+        self.save(scope)?;
+        starcore::fs::write_private(
+            &crate::session_catalog::portfolio_view_path(config)?,
+            &serde_json::to_vec(&self.collapsed_categories)?,
+        )?;
+        Ok(())
+    }
+
+    fn load(controller: &str) -> Result<Self> {
         let path = crate::project_state::data_root()?.join(format!("{controller}.navigation.json"));
         if !path.exists() {
             return Ok(Self::default());
