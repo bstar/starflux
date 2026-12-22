@@ -47,7 +47,13 @@ The project limit remains 32 terminals. Layouts use minimum pane sizes based on 
 
 ## Terminating a terminal
 
-Click **×** on a graphical terminal tab, middle-click the tab, or choose **Close tab…** from its right-click menu. **Ctrl+B**, then **x** opens the active tab's menu. Check the terminal name and type **TERMINATE** to stop it in all windows. **Escape** cancels. To hide only a split pane and keep the terminal running, use **Ctrl+B**, then **!**.
+- **Hide pane** removes a split from view. The tab and its programs keep running. The shortcut is **Ctrl+B**, then **!**.
+- **Close window** in the native window menu leaves programs running. **Cancel** is selected by default. Running Codex sessions can keep conversations locked even with no window open.
+- **End terminal** stops the selected terminal and its programs in every window. Other terminals keep running. Click **×** on a graphical tab, middle-click the tab, or choose **End terminal…** from the tab menu (**Ctrl+B**, then **x**). Check the pane number and name. Click **End terminal** or press **Ctrl+Enter** to confirm. **Escape** cancels and plain Enter does nothing.
+
+To leave a shell open and release its Codex conversations, finish any work and use `/exit` inside Codex. If another pane displays the duplicate conversation warning, press **Esc** there to return to the command center, or **R** after the original session exits.
+
+On local Linux projects, STAR/FLUX checks for an active Codex writer before opening a saved `codex resume <UUID>` command. When possible it identifies the workspace and pane. This check does not intercept commands typed in a shell or conversation changes inside Codex.
 
 Termination verifies the terminal generation and the process identity, including its process start time. If the target was replaced while confirmation was open, the operation is rejected. Ordinary backend termination runs outside the UI's model lock and the host verifies identity again before stopping its session. Completion cannot remove a newly reused slot or stop its new monitor.
 
