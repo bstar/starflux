@@ -524,6 +524,73 @@ pub fn dismiss_many(config: &Config, ids: &std::collections::BTreeSet<String>) -
     }
     Ok(updated)
 }
+/// Codex keeps empty lock files after exit. Only an active writer matters.
+/// Reading the kernel table avoids taking a lock that could race a real resume.
+#[cfg(target_os = "linux")]
+fn check_codex_writer(home: &std::path::Path, argv: &[String]) -> Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    let Some(program) = argv.first() else {
+        return Ok(());
+    };
+    if std::path::Path::new(program)
+        .file_name()
+        .is_none_or(|s| s != "codex")
+    {
+        return Ok(());
+    }
+    let Some(id) = argv
+        .windows(2)
+        .find(|w| w[0] == "resume")
+        .and_then(|w| uuid::Uuid::parse_str(&w[1]).ok())
+    else {
+        return Ok(());
+    };
+    let path = home.join("thread-writer-locks").join(format!("{id}.lock"));
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return Ok(());
+    };
+    if !meta.is_file() {
+        return Ok(());
+    }
+    let key = format!(
+        "{:02x}:{:02x}:{}",
+        libc::major(meta.dev()),
+        libc::minor(meta.dev()),
+        meta.ino()
+    );
+    let Ok(locks) = fs::read_to_string("/proc/locks") else {
+        return Ok(());
+    };
+    for line in locks.lines() {
+        let mut fields = line.split_whitespace();
+        if fields.nth(1) != Some("FLOCK") || fields.nth(1) != Some("WRITE") {
+            continue;
+        }
+        let Some(pid) = fields.next().and_then(|v| v.parse::<u32>().ok()) else {
+            continue;
+        };
+        if fields.next() != Some(key.as_str()) {
+            continue;
+        }
+        let env = fs::read(format!("/proc/{pid}/environ")).unwrap_or_default();
+        let value = |name: &str| {
+            env.split(|b| *b == 0)
+                .filter_map(|b| std::str::from_utf8(b).ok())
+                .find_map(|s| s.strip_prefix(name))
+        };
+        let owner = match (value("STARFLUX_WORKSPACE="), value("STARFLUX_PANE=")) {
+            (Some(project), Some(pane)) => {
+                format!("{} · pane {}", project.escape_debug(), pane.escape_debug())
+            }
+            _ => format!("process {pid}"),
+        };
+        anyhow::bail!(
+            "Codex conversation already open in {owner}. Continue there or use /exit there before resuming."
+        );
+    }
+    Ok(())
+}
+
 /// The registered command for resuming `run`, and the directory to run it in.
 pub fn resume_argv(
     config: &Config,
@@ -551,6 +618,17 @@ pub fn resume_argv(
         .resume_argv
         .clone()
         .context("This integration has not registered a resume command")?;
+    #[cfg(target_os = "linux")]
+    if !config.remote(pane)
+        && let Some(home) = std::env::var_os("CODEX_HOME")
+            .filter(|s| !s.is_empty())
+            .map(std::path::PathBuf::from)
+            .or_else(|| {
+                std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".codex"))
+            })
+    {
+        check_codex_writer(&home, &argv)?;
+    }
     Ok((argv, record.report.resume_cwd.clone()))
 }
 /// The command saved for resuming the agent process that was running in a
@@ -960,6 +1038,23 @@ mod tests {
         assert!(!store.attention[1].dismissed);
         let saved: Store = serde_json::from_slice(&serde_json::to_vec(&store).unwrap()).unwrap();
         assert_eq!(saved.attention.len(), 2);
+    }
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn codex_resume_checks_live_writer_and_allows_released_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let locks = dir.path().join("thread-writer-locks");
+        fs::create_dir(&locks).unwrap();
+        let id = uuid::Uuid::new_v4().to_string();
+        let mut argv = vec!["/bin/codex".into(), "resume".into(), id.clone()];
+        let file = fs::File::create(locks.join(format!("{id}.lock"))).unwrap();
+        file.lock().unwrap();
+        assert!(check_codex_writer(dir.path(), &argv).is_err());
+        argv[0] = "other".into();
+        check_codex_writer(dir.path(), &argv).unwrap();
+        argv[0] = "codex".into();
+        drop(file);
+        check_codex_writer(dir.path(), &argv).unwrap();
     }
     fn fixture() -> (ProjectState, Value, Report) {
         let mut state = ProjectState::default();
