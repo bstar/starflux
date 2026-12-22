@@ -82,7 +82,7 @@ with tempfile.TemporaryDirectory(prefix="flux-wl-", dir="/tmp") as tmp:
     def sidebar():
         return snapshot().get("project_navigation", {}).get("sidebar_width")
 
-    def click(x, y, drag=False):
+    def click(x, y, drag=False, probe=None, scroll=False):
         with socket.socket(socket.AF_UNIX) as client:
             client.settimeout(3)
             client.connect(str(root/env['WAYLAND_DISPLAY']))
@@ -104,9 +104,27 @@ with tempfile.TemporaryDirectory(prefix="flux-wl-", dir="/tmp") as tmp:
 
             def move(x, y):
                 stamp = int(time.monotonic() * 1000) & 0xffffffff
-                send(5, 1, struct.pack('=5I', stamp, x, y, 1343, height))
+                size = (700, 440) if scroll else (1343, height)
+                send(5, 1, struct.pack('=5I', stamp, x, y, *(probe[:2] if probe else size)))
                 send(5, 4)  # frame
 
+            if probe:
+                width, pixels_high, sample = probe
+
+                def color():
+                    raw = call("grim", "-t", "ppm", "-").split(b"\n", 3)[3]
+                    assert len(raw) == width*pixels_high*3
+                    offset = 3*(width*sample[1]+sample[0])
+                    return raw[offset:offset+3]
+
+                move(width-18, pixels_high-16)
+                time.sleep(.4)
+                before = color()
+                move(x, y)
+                wait(lambda: color() != before)
+                move(width-18, pixels_high-16)
+                wait(lambda: color() == before)
+                return
             move(0, 0)
             time.sleep(.15)
             move(x, y)
@@ -116,6 +134,9 @@ with tempfile.TemporaryDirectory(prefix="flux-wl-", dir="/tmp") as tmp:
                 send(5, 2, struct.pack('=3I', stamp, 0x110, pressed))
                 send(5, 4)
                 time.sleep(.1)
+                if scroll and pressed:
+                    move(x, 354)
+                    wait(lambda: snapshot()["project_navigation"]["scroll"] > 0)
                 if drag and pressed:
                     # Grab off-center. Observe a live intermediate width before release.
                     for target in [290, 340]:
@@ -140,6 +161,7 @@ with tempfile.TemporaryDirectory(prefix="flux-wl-", dir="/tmp") as tmp:
             call("wtype", "-s", "300", "-d", "25", "quiet", "-k", "Return", "-s", "200")
             wait(lambda: "REPLY=quiet" in str(snapshot().get("direct_terminals")))
             wait(lambda: sidebar() == 252)
+            click(44, 28, probe=(1343, height, (80, 28)))
             original = snapshot()
             click(248, 260, drag=True)
             preference = data / "starflux/projects/sidebar-width"
@@ -177,18 +199,33 @@ with tempfile.TemporaryDirectory(prefix="flux-wl-", dir="/tmp") as tmp:
             shot("narrow-native")
             call("swaymsg", "output HEADLESS-1 mode 440x780")
             wait(lambda: sidebar() == 0)
+            click(18, 14, probe=(440, 780, (8, 9)))
+            call("swaymsg", "output HEADLESS-1 mode 880x1560 scale 2")
+            wait(lambda: snapshot().get("viewport", {}).get("width") == 875)
+            click(40, 30, probe=(880, 1560, (80, 28)))
+            call("swaymsg", "output HEADLESS-1 scale 1")
             assert preference.read_text() == "340"
             call("swaymsg", f'[pid={process.pid}] kill')
             assert process.wait(timeout=5) == 0
             call("swaymsg", f"output HEADLESS-1 mode 1343x{height}")
+            for index in range(12):
+                extra = json.loads((state / "original.json").read_text())
+                name = f"zproject{index}"
+                extra.update(workspace=name, label=name, directory=str(root / name))
+                (root / name).mkdir()
+                (state / (name + ".json")).write_text(json.dumps(extra))
             for stale in state.glob("v-*.state.json"):
                 stale.unlink(missing_ok=True)
             process = sp.Popen(command, cwd=root, env=env, stdin=sp.DEVNULL)
             wait(lambda: sidebar() == 340)
             wait(lambda: "REPLY=quiet" in str(snapshot().get("direct_terminals")))
+            call("swaymsg", "output HEADLESS-1 mode 700x440")
+            wait(lambda: sidebar() == 300 and snapshot()["project_navigation"]["scroll"] == 0)
+            click(290, 122, scroll=True)
+            assert snapshot()["active_project"] == "original"
             call("swaymsg", f'[pid={process.pid}] kill')
             assert process.wait(timeout=5) == 0
-            print("PASS", app_id, "production controller, input, session menu, resize and detach")
+            print("PASS", app_id, "production controller, hover, scaling, scrollbar, input, session menu, resize and detach")
         except BaseException:
             shot("failure")
             for log in state.glob("v-*.log"):

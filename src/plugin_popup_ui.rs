@@ -14,7 +14,7 @@ impl Drop for Popup {
         self.terminal.stop_transient_group(self.birth);
     }
 }
-fn pixels(rect: Rect, v: Viewport) -> PixelRect {
+pub(super) fn pixels(rect: Rect, v: Viewport) -> PixelRect {
     let x = u32::from(rect.x) * v.width / u32::from(v.columns.max(1));
     let y = u32::from(rect.y) * v.height / u32::from(v.rows.max(1));
     let right = u32::from(rect.x + rect.width) * v.width / u32::from(v.columns.max(1));

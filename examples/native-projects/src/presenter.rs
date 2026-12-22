@@ -1,5 +1,6 @@
 //! Native presentation of the production workspace. FLUX owns all chrome,
 //! navigation and PTYs. A fresh frontend ID never takes over a dock connection.
+use crate::hover::{Hover, Map};
 use crate::{production_input::Controls, production_paint::Paint};
 use anyhow::{Context, Result, anyhow, ensure};
 use starcore::terminal_graphics::{
@@ -24,7 +25,7 @@ use winit::{
     event::WindowEvent,
     event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy},
     platform::wayland::WindowAttributesExtWayland,
-    window::{CursorIcon, Icon, Window, WindowId},
+    window::{Icon, Window, WindowId},
 };
 
 const BASE: u32 = 9000;
@@ -113,6 +114,7 @@ impl Relay {
             std::env::var_os("STARFLUX_NATIVE_CONTROLLER").unwrap_or_else(|| "starflux".into()),
         );
         cmd.args(["--graphical-relay", &format!("{workspace}@{view}")])
+            .env("STARFLUX_NATIVE_POINTERS", "1")
             .env("STARFLUX_WINDOW_HEADER", if dock { "0" } else { "1" })
             .env_remove("KITTY_WINDOW_ID")
             .env_remove("KITTY_LISTEN_ON")
@@ -181,7 +183,8 @@ struct Presenter {
     buffer: Option<softbuffer::Surface<Arc<Window>, Arc<Window>>>,
     relay: Relay,
     controls: Controls,
-    resize_cursor: bool,
+    hover: Hover,
+    pending_map: Map,
     paint: Paint,
     sidebar: crate::sidebar::Sidebar,
     requested: Option<Viewport>,
@@ -201,7 +204,8 @@ pub fn run(workspace: &str, project: &str, size: Option<[u32; 2]>, dock: bool) -
         window: None,
         buffer: None,
         controls: Controls::default(),
-        resize_cursor: false,
+        hover: Hover::default(),
+        pending_map: Map::default(),
         paint: Paint::new()?,
         sidebar: Default::default(),
         relay: Relay::start(workspace, events.create_proxy(), dock)?,
@@ -342,6 +346,7 @@ impl Presenter {
                 }
                 _ if !self.relay.ready => anyhow::bail!("Expected STAR/FLUX handshake"),
                 Msg::Scene { mut scene } if Some(scene.viewport) == self.requested => {
+                    self.pending_map = Map::take(&mut scene);
                     self.sidebar
                         .scene(&mut scene, self.paint.output(), std::time::Instant::now());
                     self.pending = Some(scene.revision);
@@ -408,6 +413,13 @@ impl Presenter {
         if size.width < v.width || size.height < v.height {
             return Ok(());
         }
+        let inputs = if self.pending.is_some() {
+            self.controls.map = std::mem::take(&mut self.pending_map);
+            self.controls
+                .scene(self.paint.current().context("Missing presented scene")?)
+        } else {
+            vec![]
+        };
         let image = self.paint.draw()?;
         ensure!(
             image.dimensions() == (v.width, v.height),
@@ -432,6 +444,9 @@ impl Presenter {
         let animating =
             self.sidebar
                 .compose(&mut buf, size.width as usize, std::time::Instant::now());
+        self.controls
+            .hover()
+            .paint(&mut buf, size.width as usize, self.controls.map.accent);
         win.pre_present_notify();
         buf.present().map_err(|e| anyhow!("{e}"))?;
         if animating {
@@ -443,16 +458,14 @@ impl Presenter {
                 revision,
                 generation: v.generation,
             })?;
-            for input in self
-                .controls
-                .scene(self.paint.current().context("Missing presented scene")?)
-            {
+            for input in inputs {
                 self.relay.input(self.presented, input)?;
             }
         }
         Ok(())
     }
     fn handle(&mut self, events: &ActiveEventLoop, event: WindowEvent) -> Result<()> {
+        let drawing = matches!(event, WindowEvent::RedrawRequested);
         match event {
             WindowEvent::CloseRequested => events.exit(),
             WindowEvent::Resized(_) => self.resize()?,
@@ -477,16 +490,20 @@ impl Presenter {
             }
         }
         if let Some(win) = &self.window {
-            let resize = self.controls.resize_cursor();
-            if resize != self.resize_cursor {
-                win.set_cursor(if resize {
-                    CursorIcon::EwResize
-                } else {
-                    CursorIcon::Default
-                });
-                self.resize_cursor = resize;
+            let next = if self
+                .requested
+                .is_some_and(|v| self.presented.1 == v.generation)
+            {
+                self.controls.hover()
+            } else {
+                Hover::default()
+            };
+            if next.icon != self.hover.icon {
+                win.set_cursor(next.icon);
             }
-            if self.controls.resize_pending() {
+            let repaint = next.changes_pixels(self.hover);
+            self.hover = next;
+            if (!drawing && repaint) || self.controls.resize_pending() {
                 win.request_redraw();
             }
         }

@@ -24,6 +24,8 @@ mod pane_ui;
 mod plugin_popup_ui;
 #[path = "plugin_ui.rs"]
 mod plugin_ui;
+#[path = "pointer_ui.rs"]
+mod pointer_ui;
 #[path = "session_ui.rs"]
 mod session_ui;
 #[path = "terminal_link_ui.rs"]
@@ -304,6 +306,8 @@ pub struct Workspace {
     state: ProjectState,
     projects: Vec<Config>,
     project_offset: usize,
+    project_scroll_drag: Option<(PixelRect, u16, u16)>,
+    native_pointers: bool,
     project_page_size: usize,
     /// The list height and row count the sidebar was last laid out for.
     project_view: (u16, usize),
@@ -570,6 +574,8 @@ impl Workspace {
             state,
             projects,
             project_offset: 0,
+            project_scroll_drag: None,
+            native_pointers: std::env::var_os("STARFLUX_NATIVE_POINTERS").is_some(),
             project_page_size: 0,
             project_view: (0, 0),
             sort_hover: false,
@@ -969,6 +975,9 @@ impl Workspace {
                     .find(|h| h.rect.contains(point[0] as u16, point[1] as u16))
                     .and_then(|h| {
                         // Only real project rows drag; "project:new" is the add button.
+                        if h.rect.x != 0 {
+                            return None;
+                        }
                         h.action
                             .strip_prefix("project:")
                             .filter(|id| category_rows.iter().any(|r| r.id == *id))
@@ -5521,6 +5530,33 @@ impl Workspace {
         } else {
             crate::shelf::surfaces(layout, &self.appearance, &model)
         };
+        if model
+            .modal
+            .as_ref()
+            .and_then(|m| m.sessions.as_ref())
+            .is_some_and(|s| s.rows.is_empty())
+        {
+            foreground.hits.retain(|h| {
+                !matches!(
+                    h.action.as_str(),
+                    "sessions:choose" | "sessions:delete" | "sessions:rename" | "sessions:default"
+                )
+            });
+        }
+        if model.space == Space::Apps
+            && (!model.connected
+                || model
+                    .app_desktop
+                    .as_ref()
+                    .is_none_or(|d| d.windows.is_empty()))
+        {
+            chrome.hits.retain(|h| {
+                !matches!(
+                    h.action.as_str(),
+                    "apps:tile" | "apps:maximize" | "apps:close"
+                )
+            });
+        }
         drop(model);
         if let Some(rect) = self.focus_rect() {
             foreground
@@ -5532,6 +5568,10 @@ impl Workspace {
                 });
         }
 
+        // A dialog owns the entire input plane, including blank pixels.
+        if self.cells_overlay() {
+            chrome.hits.clear();
+        }
         self.chrome_hits = chrome
             .hits
             .iter()
@@ -5786,7 +5826,7 @@ impl Workspace {
                 x,
                 y,
                 ..
-            } if action == "move" => {
+            } if action == "move" && !self.native_pointers => {
                 let point = pixel.unwrap_or([
                     u32::from(*x) * self.viewport.width / u32::from(self.viewport.columns.max(1)),
                     u32::from(*y) * self.viewport.height / u32::from(self.viewport.rows.max(1)),
@@ -5829,7 +5869,7 @@ impl Workspace {
             }
             return;
         }
-        if self.project_order_input(&input) {
+        if self.project_scroll_input(&input) || self.project_order_input(&input) {
             return;
         }
         let result = (|| -> Result<()> {
@@ -5967,7 +6007,7 @@ impl Workspace {
                         } else {
                             self.context_menu = None;
                         }
-                    } else if action == "move" {
+                    } else if action == "move" && !self.native_pointers {
                         let selected = hit
                             .as_deref()
                             .and_then(|h| h.strip_prefix("menu:item:"))
@@ -7410,6 +7450,9 @@ impl Controller for Workspace {
         let mut scene = self.draw(v);
         self.popup_scene(&mut scene);
         self.terminal_link_regions(&mut scene);
+        if self.native_pointers && !self.cells {
+            self.pointer_layer(&mut scene);
+        }
         scene
     }
     fn input(&mut self, input: Input) {

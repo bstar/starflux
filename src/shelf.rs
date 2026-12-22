@@ -1884,11 +1884,16 @@ fn draw_sidebar(p: &mut Pen, l: Layout, t: &Appearance, m: &Model<'_>, show_togg
         );
     }
     if m.projects.len() > rows {
-        let track =
-            (rows as u16 * 34).min(l.height.saturating_sub(crate::categories::list_top() + 76));
-        let thumb = (usize::from(track) * rows / m.projects.len()).max(18) as u16;
-        let offset = (usize::from(track.saturating_sub(thumb)) * start
-            / m.projects.len().saturating_sub(rows).max(1)) as u16;
+        let top = crate::categories::list_top();
+        let track = l.height.saturating_sub(top + 76);
+        let ids = m.projects.iter().map(|p| p.id).collect::<Vec<_>>();
+        let max = crate::categories::sidebar_max_offset(l.height, &ids).max(1);
+        let thumb =
+            ((usize::from(track) * (ids.len() - max) / ids.len()).max(18) as u16).min(track);
+        let offset = (usize::from(track - thumb) * start.min(max) / max) as u16;
+        // Leave six pixels at the edge for the independent sidebar divider.
+        p.hit(R::new(w - 16, top, 10, track), "projects:track");
+        p.hit(R::new(w - 16, top + offset, 10, thumb), "projects:thumb");
         if t.soft {
             // A quiet rounded thumb with no track.
             p.rounded(
@@ -2919,7 +2924,11 @@ fn draw_context_menu(p: &mut Pen, l: Layout, t: &Appearance, m: &ContextMenu) {
             10,
             false,
         );
-        p.hit(row, format!("menu:item:{i}"));
+        if item.action == "menu:panel" {
+            p.hit(row, "menu:panel");
+        } else {
+            p.hit(row, format!("menu:item:{i}"));
+        }
     }
 }
 pub fn application_rows(height: u16) -> usize {
@@ -3295,6 +3304,10 @@ fn draw_sessions(p: &mut Pen, l: Layout, t: &Appearance, m: &SessionPicker) {
             false,
         );
     }
+    p.hit(
+        R::new(r.x + 20, r.y + 58, w.saturating_sub(40), 34),
+        "modal:field:0",
+    );
     p.pad(
         R::new(r.x + 20, r.y + 58, w.saturating_sub(40), 34),
         &t.panel,
@@ -3510,6 +3523,7 @@ fn draw_session_dropdown(p: &mut Pen, l: Layout, t: &Appearance, m: &SessionPick
         );
     }
     let field = d.search;
+    p.hit(field, "modal:field:0");
     if p.soft {
         p.rounded(field, &t.bg, Some(&t.border), 8);
     } else {
@@ -3780,6 +3794,7 @@ fn draw_compact_sessions(p: &mut Pen, l: Layout, t: &Appearance, m: &SessionPick
         false,
     );
     let search = R::new(r.x + 10, r.y + 38, w.saturating_sub(20), 26);
+    p.hit(search, "modal:field:0");
     p.fill(search, &t.panel);
     p.text(
         R::new(
@@ -4684,6 +4699,12 @@ mod tests {
                 assert!(bounds.x + bounds.width <= width && bounds.y + bounds.height <= height);
                 assert_eq!(overlay.hits.first().unwrap().action, "menu:dismiss");
                 assert_eq!(overlay.hits.last().unwrap().action, "menu:item:0");
+                let mut disabled = menu.clone();
+                disabled.items[0].action = "menu:panel".into();
+                model.context_menu = Some(&disabled);
+                let (_, blocked) = surfaces(Layout::new(width, height, space), &theme, &model);
+                let item = overlay.hits.last().unwrap().rect;
+                assert_eq!(blocked.hit(item.x, item.y).unwrap().action, "menu:panel");
                 let long_menu = ContextMenu {
                     position: [width - 2, height - 2],
                     title: "Keyboard shortcuts".into(),
@@ -4819,6 +4840,18 @@ mod tests {
                 .filter(|h| h.action.starts_with("project:project-") && h.rect.x < l.sidebar.width)
                 .collect::<Vec<_>>();
             assert_eq!(hits.len(), 20.min(project_rows(height)));
+            if hits.len() < 20 {
+                let thumb = chrome
+                    .hits
+                    .iter()
+                    .find(|h| h.action == "projects:thumb")
+                    .unwrap();
+                assert_eq!(
+                    chrome.hit(thumb.rect.x, thumb.rect.y).unwrap().action,
+                    "projects:thumb"
+                );
+                assert!(thumb.rect.x + thumb.rect.width <= l.sidebar.width - 6);
+            }
             assert_eq!(hits[0].action, format!("project:{}", ids[offset]));
             assert!(
                 hits.iter().all(|h| h.rect.x == 0

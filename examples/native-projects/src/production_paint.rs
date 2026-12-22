@@ -355,7 +355,7 @@ fn overlap(a: Rect, b: Rect) -> bool {
         && u32::from(b.y) < u32::from(a.y) + u32::from(a.height)
 }
 
-fn color(text: &str) -> Option<[u8; 3]> {
+pub(super) fn color(text: &str) -> Option<[u8; 3]> {
     let text = text.strip_prefix('#')?;
     if text.len() != 6 {
         return None;

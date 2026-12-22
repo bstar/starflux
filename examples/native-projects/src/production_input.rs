@@ -1,4 +1,5 @@
 //! Translate native window events into the graphical relay's input protocol.
+use crate::hover::{Hover, Map};
 use starcore::{
     content_view::ContentView,
     crossterm::event::{KeyCode as TerminalKey, KeyModifiers, ModifierKeyCode},
@@ -44,6 +45,9 @@ pub struct Controls {
     overlay: bool,
     divider: Option<PixelRect>,
     drag: Option<SidebarDrag>,
+    pub map: Map,
+    captured: Option<Hover>,
+    scrolled: bool,
 }
 
 struct SidebarDrag {
@@ -96,7 +100,23 @@ impl Controls {
                 }
             }
         }
+        if self.overlay
+            || scene.components.iter().any(|c| {
+                matches!(
+                    c,
+                    Component::LiveCanvas {
+                        interactive: false,
+                        ..
+                    }
+                )
+            })
+        {
+            self.captured = None;
+        }
         if resized || self.divider.is_none() {
+            if resized || self.drag.is_some() {
+                self.captured = None;
+            }
             self.drag = None;
         }
         if resized {
@@ -139,6 +159,24 @@ impl Controls {
                     .is_some_and(|(r, p)| contains(r, p)))
     }
 
+    pub fn hover(&self) -> Hover {
+        if self.scrolled {
+            return Hover::default();
+        }
+        if let Some(h) = self.captured {
+            return h;
+        }
+        let Some(point) = self.cursor else {
+            return Hover::default();
+        };
+        if self.resize_cursor()
+            && let Some(rect) = self.divider
+        {
+            return Hover::divider(rect);
+        }
+        self.map.at(point, self.canvas_at(point).is_some())
+    }
+
     pub fn resize_pending(&self) -> bool {
         self.drag.as_ref().is_some_and(|d| d.pending)
     }
@@ -165,6 +203,7 @@ impl Controls {
         match event {
             WindowEvent::Focused(focused) => {
                 if !focused {
+                    self.captured = None;
                     self.finish_resize(&mut inputs);
                 }
                 self.blurred = !focused;
@@ -208,6 +247,7 @@ impl Controls {
                 self.text(text, &mut inputs);
             }
             WindowEvent::CursorMoved { position, .. } => {
+                self.scrolled = false;
                 let point = [position.x, position.y];
                 let inside = inside_viewport(point, viewport);
                 self.cursor = inside.then_some(point);
@@ -218,7 +258,9 @@ impl Controls {
                         d.pending = true;
                         d.moved = true;
                     }
-                } else if inside || self.press.is_some() {
+                } else if self.press.is_some()
+                    || (inside && (self.canvas_at(point).is_some() || self.overlay))
+                {
                     let (action, button) = self
                         .press
                         .as_ref()
@@ -228,6 +270,7 @@ impl Controls {
             }
             WindowEvent::CursorLeft { .. } => {
                 self.finish_resize(&mut inputs);
+                self.captured = None;
                 self.cursor = None;
                 self.wheel = [0.; 2];
                 if self.press.is_some() {
@@ -235,6 +278,11 @@ impl Controls {
                 }
             }
             WindowEvent::MouseInput { state, button, .. } => {
+                self.scrolled = false;
+                if *button == MouseButton::Left {
+                    self.captured =
+                        (*state == ElementState::Pressed).then(|| self.hover().captured());
+                }
                 // Wayland pointer focus is independent of keyboard focus.
                 if self.drag.is_some() {
                     if *button == MouseButton::Left && *state == ElementState::Released {
@@ -278,6 +326,7 @@ impl Controls {
                 }
             }
             WindowEvent::MouseWheel { delta, .. } if self.drag.is_none() => {
+                self.scrolled = true;
                 if let Some(point) = self.cursor {
                     self.scroll(*delta, point, viewport, &mut inputs);
                 }
@@ -304,6 +353,9 @@ impl Controls {
 
     fn release(&mut self, inputs: &mut Vec<Input>) {
         self.keys.clear();
+        if self.press.is_some() {
+            self.captured = None;
+        }
         let press = self.press.take();
         if let Some(canvas) = self.active.take() {
             inputs.push(self.embedded(canvas, EmbeddedKind::ReleaseAll));
@@ -669,6 +721,71 @@ mod tests {
     use super::*;
     use starcore::{native_surface::style::Style, terminal_graphics::protocol::Rect};
     use winit::{dpi::PhysicalPosition, event::DeviceId};
+
+    #[test]
+    fn hover_is_local_and_clears_on_scroll_leave_and_replacement() {
+        use starcore::native_surface::{Cursor, Surface};
+        use winit::{event::TouchPhase, window::CursorIcon};
+        let v = Viewport::default();
+        let mut scene = Style::default().scene(v);
+        let mut layer = Surface::new(200, 100, "transparent".into());
+        layer.cursor(PixelRect::new(0, 0, 100, 30), Cursor::Grab);
+        scene.components.push(Component::Surface {
+            rect: Rect {
+                x: 0,
+                y: 0,
+                width: 10,
+                height: 5,
+            },
+            surface: layer,
+        });
+        let mut c = Controls {
+            map: Map::take(&mut scene),
+            blurred: true,
+            ..Default::default()
+        };
+        let motion = WindowEvent::CursorMoved {
+            device_id: DeviceId::dummy(),
+            position: PhysicalPosition::new(20., 12.),
+        };
+        let button = |state| WindowEvent::MouseInput {
+            device_id: DeviceId::dummy(),
+            state,
+            button: MouseButton::Left,
+        };
+        assert!(c.event(&motion, v).is_empty());
+        assert_eq!(c.hover().icon, CursorIcon::Grab);
+        assert!(matches!(
+            c.event(&button(ElementState::Pressed), v).as_slice(),
+            [Input::Pointer {
+                pixel: Some([20, 12]),
+                ..
+            }]
+        ));
+        assert_eq!(c.hover().icon, CursorIcon::Grabbing);
+        c.event(&button(ElementState::Released), v);
+        c.event(
+            &WindowEvent::MouseWheel {
+                device_id: DeviceId::dummy(),
+                delta: MouseScrollDelta::LineDelta(0., 1.),
+                phase: TouchPhase::Moved,
+            },
+            v,
+        );
+        assert_eq!(c.hover(), Hover::default());
+        c.event(&motion, v);
+        assert_eq!(c.hover().icon, CursorIcon::Grab);
+        c.event(
+            &WindowEvent::CursorLeft {
+                device_id: DeviceId::dummy(),
+            },
+            v,
+        );
+        assert_eq!(c.hover(), Hover::default());
+        c.event(&motion, v);
+        c.map = Map::default();
+        assert_eq!(c.hover(), Hover::default());
+    }
 
     #[test]
     fn divider_captures_only_its_drag_and_coalesces_motion() {

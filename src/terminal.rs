@@ -981,6 +981,11 @@ impl Terminal {
     pub fn text(&self) -> String {
         self.parser.screen().contents()
     }
+    pub fn application_mouse(&self) -> bool {
+        self.review.is_none()
+            && self.parser.screen().mouse_protocol_mode() != vt100::MouseProtocolMode::None
+    }
+
     pub fn links(&self) -> &[crate::terminal_links::Link] {
         &self.links
     }
@@ -2180,6 +2185,7 @@ os.write(1, report.hex().encode() + b'\r\n')
             );
             std::thread::sleep(Duration::from_millis(10));
         }
+        assert!(terminal.application_mouse());
         terminal
             .pointer("down", 1, [223. * 8., 95. * 16.], 0)
             .unwrap();
@@ -2329,6 +2335,7 @@ os.write(1, report.hex().encode() + b'\r\n')
             height: 2,
         };
         terminal.resize_native(rect, [12, 12], [8, 19]).unwrap();
+        assert!(!terminal.application_mouse());
         terminal.parser.process(b"see https://example.com/docs now");
         let theme = crate::appearance::Appearance::load("kanagawa").unwrap();
         let underlined = |terminal: &mut Terminal| {
