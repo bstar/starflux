@@ -4529,6 +4529,11 @@ impl Workspace {
         if action == "ui:refresh" {
             return self.refresh_ui();
         }
+        if action == "window:detach" {
+            self.release();
+            self.quit = true;
+            return Ok(());
+        }
         if action == "menu:dismiss" {
             self.context_menu = None;
             return Ok(());
@@ -5709,6 +5714,46 @@ impl Workspace {
 }
 impl Workspace {
     fn handle_input(&mut self, input: Input) {
+        if matches!(&input, Input::Notice { message } if message == "action:window:close-options") {
+            use crate::shelf::{ContextMenu, MenuItem};
+            // Closing a native window must never implicitly retire a shared PTY.
+            if self.modal.is_some() || self.popup.is_some() || self.git_open {
+                self.note("Finish or dismiss the open dialog before closing".into());
+                return;
+            }
+            self.release();
+            let mut items = vec![
+                MenuItem {
+                    label: "Cancel".into(),
+                    hint: "Esc".into(),
+                    action: "menu:dismiss".into(),
+                },
+                MenuItem {
+                    label: "Close window".into(),
+                    hint: "Keep programs running".into(),
+                    action: "window:detach".into(),
+                },
+            ];
+            let pane = self.state.selected();
+            if self.state.space == Space::Terminals && self.can_close_tab(pane) {
+                items.push(MenuItem {
+                    label: format!("End terminal {}…", pane + 1),
+                    hint: "All windows".into(),
+                    action: format!("terminate-terminal:{pane}"),
+                });
+            }
+            self.context_menu = Some(ContextMenu {
+                position: [
+                    (self.viewport.width / 2).saturating_sub(180) as u16,
+                    (self.viewport.height / 2).saturating_sub(90) as u16,
+                ],
+                title: "Close window?".into(),
+                subtitle: "Running agents keep their conversation locks".into(),
+                items,
+                selected: Some(0),
+            });
+            return;
+        }
         if let Input::Notice { message } = &input
             && let Some(value) = message.strip_prefix("starflux-sidebar:")
             && !self.cells

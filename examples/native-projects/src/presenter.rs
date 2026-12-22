@@ -467,6 +467,14 @@ impl Presenter {
     fn handle(&mut self, events: &ActiveEventLoop, event: WindowEvent) -> Result<()> {
         let drawing = matches!(event, WindowEvent::RedrawRequested);
         match event {
+            WindowEvent::CloseRequested if self.relay.ready && self.presented.0 != 0 => {
+                self.relay.input(
+                    self.presented,
+                    Input::Notice {
+                        message: "action:window:close-options".into(),
+                    },
+                )?;
+            }
             WindowEvent::CloseRequested => events.exit(),
             WindowEvent::Resized(_) => self.resize()?,
             WindowEvent::RedrawRequested => {

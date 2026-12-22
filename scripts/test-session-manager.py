@@ -2714,6 +2714,14 @@ GLib.MainLoop().run()
                        tile['y']*v['height']//v['rows']+rect['y']+rect['height']//2]
                 for event in ('down','up'):
                     a.input(dict(kind='pointer',action=event,button=button,x=point[0]//10,y=point[1]//20,pixel=point,modifiers=0))
+            if not args.cells:
+                a.input(dict(kind='notice',message='action:window:close-options'))
+                menu=wait(lambda:a.snapshot().get('context_menu'),'window close choices missing')
+                assert menu['selected']==0 and menu['items'][0]['action']=='menu:dismiss'
+                assert menu['items'][1]['action']=='window:detach'
+                assert menu['items'][2]['action']=='terminate-terminal:'+str(a.snapshot()['active'])
+                a.key('enter');wait(lambda:not a.snapshot().get('context_menu'),'default failed to cancel')
+                assert all(alive(pid) for pid in pids.values()),'window close interrupted a terminal'
             click_tab('terminate-terminal:1',0);wait(lambda:a.snapshot().get('modal_open'),'termination confirmation missing')
             a.key('enter');assert a.snapshot().get('modal_open') and alive(pids[1]),'plain Enter ended a terminal'
             a.key('escape');wait(lambda:not a.snapshot().get('modal_open'),'termination did not cancel')
