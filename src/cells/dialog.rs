@@ -47,7 +47,7 @@ fn prompt_title(kind: &Prompt) -> &'static str {
         Prompt::RenameProject(_) => "Rename project",
         Prompt::RenameTab(_) => "Rename terminal tab",
         Prompt::RecoverTerminal(_, _, _) => "Recover terminal to a shell",
-        Prompt::TerminateTerminal(_, _, _, _) => "Terminate terminal",
+        Prompt::TerminateTerminal(_, _, _, _) => "End terminal?",
         Prompt::RenameAgent(_) => "Rename agent",
         Prompt::Launch | Prompt::RunCommand => "App view unavailable",
     }
@@ -269,6 +269,33 @@ impl Workspace {
             return;
         };
         let area = b.area;
+        if matches!(modal.kind, Prompt::TerminateTerminal(..)) {
+            let w = area.width.saturating_sub(2);
+            for (row, text) in [
+                modal.fields[0].0.as_str(),
+                "Stops programs in all windows.",
+                "Unsaved work may be lost.",
+                "Releases Codex locks.",
+                "Ctrl+Enter ends · Esc cancels",
+                &modal.error,
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                put(b, 1, 2 + row as u16, w, text, base);
+            }
+            let y = area.height.saturating_sub(2);
+            self.chip(b, 1, y, "Cancel", "modal:cancel", true);
+            self.chip(
+                b,
+                area.width.saturating_sub(16),
+                y,
+                "End terminal",
+                "modal:end-terminal",
+                false,
+            );
+            return;
+        }
         let capacity = usize::from(area.height.saturating_sub(7) / 3).max(1);
         let range = crate::responsive::field_range(modal.fields.len(), modal.selected, capacity);
         let fields = modal

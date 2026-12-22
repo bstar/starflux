@@ -192,7 +192,7 @@ impl Workspace {
         let close_label = if self.state.plugin_overlay.is_some() {
             "Close overlay"
         } else {
-            "Close pane"
+            "Hide pane"
         };
         let reserved = if closing { width(close_label) + 3 } else { 0 } + 2;
         let room = body.width.saturating_sub(reserved + 3);

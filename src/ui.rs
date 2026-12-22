@@ -2963,11 +2963,7 @@ impl Workspace {
                 String::new(),
             )],
             Prompt::TerminateTerminal(_, pane, _, _) => vec![field(
-                &format!(
-                    "Type TERMINATE to stop {} (pane {}) in all windows",
-                    self.terminal_label(*pane),
-                    pane + 1
-                ),
+                &format!("Pane {} · {}", pane + 1, self.terminal_label(*pane)),
                 String::new(),
             )],
             Prompt::Deliver => vec![field("File path on this workspace host", String::new())],
@@ -3145,6 +3141,17 @@ impl Workspace {
         Ok(())
     }
     fn accept_prompt(&mut self) -> Result<()> {
+        self.submit_prompt(false)
+    }
+    fn submit_prompt(&mut self, end_terminal: bool) -> Result<()> {
+        if end_terminal
+            && !matches!(
+                self.modal.as_ref().map(|m| &m.kind),
+                Some(Prompt::TerminateTerminal(..))
+            )
+        {
+            return Ok(());
+        }
         if self.modal.as_ref().is_some_and(|m| m.sessions.is_some()) {
             self.session_action("sessions:choose")?;
             return Ok(());
@@ -3302,8 +3309,8 @@ impl Workspace {
                 }
                 Prompt::TerminateTerminal(project, pane, epoch, identity) => {
                     ensure!(
-                        values[0] == "TERMINATE",
-                        "Type TERMINATE to stop this terminal"
+                        end_terminal || values[0] == "TERMINATE",
+                        "Choose End terminal or press Ctrl+Enter"
                     );
                     ensure!(
                         project == &self.config.workspace
@@ -3521,6 +3528,17 @@ impl Workspace {
         Ok(())
     }
     fn modal_key(&mut self, code: String, modifiers: u8) -> Result<()> {
+        if matches!(
+            self.modal.as_ref().map(|m| &m.kind),
+            Some(Prompt::TerminateTerminal(..))
+        ) {
+            if code == "enter" && modifiers == 2 {
+                return self.submit_prompt(true);
+            }
+            if code != "escape" {
+                return Ok(());
+            }
+        }
         if code == "escape" {
             self.modal = None;
             return Ok(());
@@ -3989,13 +4007,7 @@ impl Workspace {
                                 .state
                                 .unzoomed_tree()
                                 .is_some_and(|t| t.ids().contains(&id)))
-                    .then(|| {
-                        item(
-                            "Close split pane (keep tab)",
-                            "",
-                            format!("close-pane:{id}"),
-                        )
-                    }),
+                    .then(|| item("Hide split pane (keep tab)", "", format!("close-pane:{id}"))),
                 )
                 .chain(
                     self.health
@@ -4029,8 +4041,8 @@ impl Workspace {
             items.insert(
                 1,
                 item(
-                    "Close tab…",
-                    "Stop terminal",
+                    "End terminal…",
+                    "All windows",
                     format!("terminate-terminal:{id}"),
                 ),
             );
@@ -4604,6 +4616,9 @@ impl Workspace {
                 self.choose_application(index);
             }
             return Ok(());
+        }
+        if action == "modal:end-terminal" {
+            return self.submit_prompt(true);
         }
         if action == "modal:accept" {
             return self.accept_prompt();
@@ -5316,6 +5331,7 @@ impl Workspace {
             })
             .collect();
         let modal = self.modal.as_ref().map(|m| crate::shelf::Modal {
+            end_terminal: matches!(m.kind, Prompt::TerminateTerminal(..)),
             catalog_available: m.catalog.is_some(),
             applications: m.catalog.as_ref().filter(|c| c.visible).map(|c| {
                 crate::shelf::ApplicationPicker {
@@ -5375,7 +5391,7 @@ impl Workspace {
                 Prompt::RenameTab(_) => "Rename terminal tab",
                 Prompt::RenameAgent(_) => "Rename agent",
                 Prompt::RecoverTerminal(_, _, _) => "Recover terminal to a shell",
-                Prompt::TerminateTerminal(_, _, _, _) => "Terminate terminal",
+                Prompt::TerminateTerminal(_, _, _, _) => "End terminal?",
                 Prompt::Project => "Add / reopen project",
                 Prompt::Launch => "Launch app in this project",
                 Prompt::RunCommand => "Set the project app command",

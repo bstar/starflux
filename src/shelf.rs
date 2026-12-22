@@ -287,6 +287,7 @@ pub struct SessionPicker {
 }
 #[derive(serde::Serialize)]
 pub struct Modal<'a> {
+    pub end_terminal: bool,
     pub sessions: Option<SessionPicker>,
     pub applications: Option<ApplicationPicker<'a>>,
     pub catalog_available: bool,
@@ -2374,7 +2375,7 @@ fn body_surfaces(
                 if m.plugin_overlay {
                     "Close overlay"
                 } else {
-                    "Close pane"
+                    "Hide pane"
                 },
                 "terminal:close-pane",
                 t,
@@ -3182,6 +3183,50 @@ fn draw_modal(p: &mut Pen, l: Layout, t: &Appearance, m: &Modal<'_>) {
         t,
         false,
     );
+    if m.end_terminal {
+        let left = r.x + 16;
+        let width = w.saturating_sub(32);
+        for (i, text) in [
+            m.fields[0].label,
+            "Stops all programs in this terminal across all windows.",
+            "Unsaved work may be lost. Codex conversation locks will be released.",
+            m.error,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            p.text(
+                R::new(left, r.y + 46 + 25 * i as u16, width, 23),
+                text,
+                if i == 3 { &t.error } else { &t.fg },
+                12,
+                i == 0,
+            );
+        }
+        let y = r.y + h.saturating_sub(40);
+        p.text(
+            R::new(left, y, width.saturating_sub(240), 27),
+            "Esc cancels · Ctrl+Enter ends terminal",
+            &t.muted,
+            11,
+            false,
+        );
+        p.button(
+            R::new(r.x + w.saturating_sub(238), y, 92, 28),
+            "Cancel",
+            "modal:cancel",
+            t,
+            true,
+        );
+        p.button(
+            R::new(r.x + w.saturating_sub(138), y, 122, 28),
+            "End terminal",
+            "modal:end-terminal",
+            t,
+            false,
+        );
+        return;
+    }
     let capacity = usize::from(h.saturating_sub(133) / 68).max(1);
     let range = crate::responsive::field_range(m.fields.len(), m.selected, capacity);
     if range.len() < m.fields.len() {
@@ -4272,6 +4317,7 @@ mod tests {
         for (width, height) in [(320, 240), (480, 320), (800, 300), (1200, 700)] {
             for selected in 0..5 {
                 let modal = Modal {
+                    end_terminal: false,
                     sessions: None,
                     applications: None,
                     catalog_available: false,

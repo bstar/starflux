@@ -2715,6 +2715,7 @@ GLib.MainLoop().run()
                 for event in ('down','up'):
                     a.input(dict(kind='pointer',action=event,button=button,x=point[0]//10,y=point[1]//20,pixel=point,modifiers=0))
             click_tab('terminate-terminal:1',0);wait(lambda:a.snapshot().get('modal_open'),'termination confirmation missing')
+            a.key('enter');assert a.snapshot().get('modal_open') and alive(pids[1]),'plain Enter ended a terminal'
             a.key('escape');wait(lambda:not a.snapshot().get('modal_open'),'termination did not cancel')
             assert alive(pids[1]),'canceling termination stopped a terminal'
             click_tab('terminal:1',2);wait(lambda:a.snapshot().get('modal_open'),'stale confirmation test did not open')
@@ -2726,7 +2727,7 @@ GLib.MainLoop().run()
             assert alive(new_pid),'stale confirmation killed a recycled terminal'
             a.key('escape');wait(lambda:not a.snapshot().get('modal_open'),'stale termination dialog did not close')
             a.action('terminate-terminal:1');wait(lambda:a.snapshot().get('modal_open'),'fresh termination dialog missing')
-            a.paste('TERMINATE');a.accept()
+            click_tab('modal:end-terminal',0) if not args.cells else a.action('modal:end-terminal')
             wait(lambda:1 not in a.snapshot()['project_state']['terminals'] and not alive(new_pid),'confirmed termination did not stop only its terminal')
             assert all(alive(pid) for pane,pid in pids.items() if pane!=1) and len(a.snapshot()['pane_layout']['panes'])==3,'termination damaged unrelated panes'
             print(json.dumps(dict(result='PASS',edge_placement=True,ssh=args.ssh,cells=args.cells,nested_right_down=True,native_frames_do_not_overlap=True,pointer_focus_and_input=True,zoom_fills_canvas=True,layout_reattach=True,directional_focus_and_move=True,close_keeps_process=True,independent_frontends=True,hidden_exit_preserves_tree=True)))
