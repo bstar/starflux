@@ -15,6 +15,9 @@ persistent project sidebar and shared chrome and terminal themes.
   See [pane layouts](panes.md).
 - **Refresh** reloads the UI and keeps every session running.
 - Right-click projects and terminal tabs for rename and navigation menus.
+- Right-click a project and choose **Edit project location…** to set the directory
+  for future terminals and agents. Choose an existing local folder or enter the
+  path on the SSH host. Running terminals keep their directories. No files move.
 - The header shows live Git status. Click it for staged and unstaged files,
   branch and upstream details, and work totals on the project's local or SSH host.
 

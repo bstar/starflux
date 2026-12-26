@@ -122,6 +122,62 @@ pub fn rename(original: &Config, label: &str) -> Result<Config> {
     Ok(config)
 }
 
+/// Change the default for future launches without moving files or live PTYs.
+pub fn relocate(original: &Config, directory: &str) -> Result<Config> {
+    let root = data_root()?;
+    let id = &original.workspace;
+    let locks = root.join("portfolio-locks");
+    fs::create_dir_all(&locks)?;
+    let _worker = crate::project_sync::Transaction::try_acquire(locks.join(format!("{id}.lock")))?
+        .context("Project is busy with a portfolio task")?;
+    let _model = crate::project_sync::transaction(original)?;
+    let path = root.join(format!("{id}.json"));
+    let mut document: serde_json::Value = serde_json::from_slice(&fs::read(&path)?)?;
+    let current: Config = serde_json::from_value(document.clone())?;
+    ensure!(
+        current.workspace == *id
+            && current.collection == original.collection
+            && current.host == original.host
+            && current.directory == original.directory,
+        "Project changed. Reopen Edit project location."
+    );
+    ensure!(
+        current.agent_mux.is_none(),
+        "Imported projects use their source directory"
+    );
+    ensure!(
+        crate::worktrees::link(&current)?.is_none(),
+        "Linked worktrees manage their own location"
+    );
+    ensure!(
+        !directory.is_empty() && !directory.chars().any(char::is_control),
+        "Enter a directory"
+    );
+    let directory = if current.host.is_some() {
+        ensure!(
+            directory.starts_with('/') || directory.starts_with("~/"),
+            "Enter an absolute path on the SSH host"
+        );
+        directory.to_owned()
+    } else {
+        let requested = crate::ui::home_path(directory);
+        ensure!(requested.is_absolute(), "Enter an absolute path or ~/…");
+        let path = requested
+            .canonicalize()
+            .context("Choose an existing project directory")?;
+        ensure!(path.is_dir(), "Choose a directory");
+        path.to_str().context("Directory must be UTF-8")?.to_owned()
+    };
+    document["directory"] = serde_json::json!(directory);
+    let config: Config = serde_json::from_value(document.clone())?;
+    config.validate()?;
+    let bytes = serde_json::to_vec_pretty(&document)?;
+    starcore::fs::write_private(&path, &bytes)?;
+    starcore::fs::write_private(&crate::runtime::config_path(id)?, &bytes)?;
+    catalog_changed()?;
+    Ok(config)
+}
+
 pub fn validate_label(label: &str) -> Result<()> {
     ensure!(!label.trim().is_empty(), "Enter a name");
     ensure!(
@@ -915,7 +971,11 @@ pub fn catalog_changed() -> Result<()> {
     )
 }
 pub fn catalog(current: &Config) -> Vec<Config> {
-    let mut configs = vec![current.clone()];
+    let mut configs = if crate::portfolio_agent::is_space(&current.workspace) {
+        Vec::new()
+    } else {
+        vec![current.clone()]
+    };
     let roots = [crate::runtime::root(), data_root()];
     for root in roots.into_iter().flatten() {
         if let Ok(entries) = fs::read_dir(root) {

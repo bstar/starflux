@@ -140,6 +140,34 @@ impl Workspace {
             }
             put(b, gx, 1, gw, &summary, style);
         }
+        if crate::portfolio_agent::is_space(&self.config.workspace) {
+            let review = self.preview_request().is_some();
+            self.chip(
+                b,
+                body.x + 1,
+                2,
+                crate::shelf::preview_label(review),
+                "preview:open",
+                review,
+            );
+            self.chip(
+                b,
+                body.x + 12,
+                2,
+                "Planner tools",
+                "categories:tools",
+                false,
+            );
+            put(
+                b,
+                body.x + 28,
+                2,
+                body.width.saturating_sub(29),
+                &self.preview,
+                muted,
+            );
+            return;
+        }
         // Row 2: the frame title and its buttons, as graphical's frame bar.
         let (agent_name, agent_state) = self.agent_summary();
         let title = crate::shelf::frame_title(agent_name, agent_state, &host);
@@ -173,6 +201,17 @@ impl Workspace {
         let t = self.appearance.clone();
         let y = 3;
         let body = l.body;
+        if crate::portfolio_agent::is_space(&self.config.workspace) {
+            put(
+                b,
+                body.x + 1,
+                y,
+                body.width.saturating_sub(2),
+                self.config.label.as_deref().unwrap_or("Orchestrator"),
+                Style::default().fg(color(&t.accent)),
+            );
+            return;
+        }
         let (entries, status) = self.tab_entries();
         let labels: Vec<(usize, String)> = entries
             .iter()

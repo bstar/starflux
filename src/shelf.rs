@@ -156,7 +156,12 @@ impl Layout {
                         TAB_TOP_PADDING
                     }),
                 ),
-                footer: R::new(0, height.saturating_sub(FOOTER_HEIGHT), width, FOOTER_HEIGHT),
+                footer: R::new(
+                    0,
+                    height.saturating_sub(FOOTER_HEIGHT),
+                    width,
+                    FOOTER_HEIGHT,
+                ),
             };
         }
         let side = preferred.map_or_else(
@@ -226,14 +231,20 @@ impl Layout {
             canvas,
             shelf: R::new(x, bottom.saturating_add(10), w, shelf_h.saturating_sub(12)),
             tabs: R::new(x, y + bar, w, tab_h),
-            footer: R::new(0, height.saturating_sub(FOOTER_HEIGHT), width, FOOTER_HEIGHT),
+            footer: R::new(
+                0,
+                height.saturating_sub(FOOTER_HEIGHT),
+                width,
+                FOOTER_HEIGHT,
+            ),
         }
     }
 }
 #[derive(serde::Serialize)]
 pub struct ProjectTab<'a> {
     pub portfolio_index: usize,
-    pub management: Option<crate::management::Summary>,
+    pub portfolio_locked: bool,
+    pub worker: Option<&'a str>,
     pub failed: usize,
     pub id: &'a str,
     pub name: &'a str,
@@ -287,6 +298,7 @@ pub struct SessionPicker {
 }
 #[derive(serde::Serialize)]
 pub struct Modal<'a> {
+    pub preview_hint: Option<&'a str>,
     pub end_terminal: bool,
     pub sessions: Option<SessionPicker>,
     pub applications: Option<ApplicationPicker<'a>>,
@@ -321,11 +333,8 @@ impl ContextMenu {
         } else if matches!(
             self.title.as_str(),
             "Keyboard shortcuts"
+                | "Planner tools"
                 | "Agent status"
-                | "Project management"
-                | "Add managed project"
-                | "Managed project"
-                | "End management?"
                 | "Attention inbox"
                 | "Attention item"
                 | "Machines"
@@ -357,6 +366,8 @@ impl ContextMenu {
 }
 #[derive(serde::Serialize)]
 pub struct Model<'a> {
+    pub preview_review: bool,
+    pub preview: &'a str,
     pub app_view: bool,
     pub project: &'a str,
     pub project_label: &'a str,
@@ -808,46 +819,31 @@ pub enum Tone {
 }
 /// The second line of a project row: host plus what its agents are doing.
 pub fn project_detail(project: &ProjectTab<'_>, fits: impl Fn(&str) -> bool) -> (String, Tone) {
-    if let Some(summary) = &project.management {
-        let role = &summary.role;
-        let (state, tone) = if project.failed > 0 {
-            ("Error", Tone::Warning)
-        } else if project.questions > 0 {
-            ("Question", Tone::Warning)
-        } else if project.waiting > 0 {
-            ("Approval", Tone::Warning)
-        } else if project.working > 0 {
-            ("Working", Tone::Accent)
-        } else if project.background > 0 {
-            ("Background", Tone::Muted)
-        } else {
-            (summary.status.as_str(), Tone::Accent)
-        };
-        // Keep the manager legible before spending space on host or status.
-        let mut text = role.clone();
-        if !fits(&text)
-            && let Some(short) = role.strip_prefix("Mgr STAR/")
-        {
-            text = format!("Mgr {short}");
-        }
-        if !state.is_empty() {
-            let full = format!("{text} · {state}");
-            if fits(&full) {
-                text = full;
-            } else if state == "Review" {
-                let short = format!("{text} · Rev");
-                if fits(&short) {
-                    text = short;
-                }
-            }
-        }
-        if project.host != "local" {
-            let remote = format!("{} · {text}", project.host);
-            if fits(&remote) {
-                text = remote;
-            }
-        }
-        return (text, tone);
+    if let Some(worker) = project.worker {
+        let full = format!("Worker {worker}");
+        return (
+            if fits(&full) { full } else { worker.into() },
+            if worker.starts_with("failed") || worker.starts_with("abandoned") {
+                Tone::Warning
+            } else {
+                Tone::Accent
+            },
+        );
+    }
+    if project.id.starts_with("orchestrator:") {
+        return (project.host.into(), Tone::Accent);
+    }
+    if project.portfolio_locked {
+        // A surviving lock says nothing about job status or terminal health.
+        let full = format!("{} · Locked", project.host);
+        return (
+            if project.host != "local" && fits(&full) {
+                full
+            } else {
+                "Locked".into()
+            },
+            Tone::Muted,
+        );
     }
     let working = project.working > 0;
     let text = if project.failed > 0 {
@@ -914,18 +910,6 @@ const GUIDE_X: u16 = 24;
 /// How far a soft portfolio's projects sit in from loose ones.
 const MEMBER_INDENT: u16 = 18;
 
-/// A manager above two connected members, aligned with the project guide.
-fn team_mark(p: &mut Pen, mid: u16, ink: &str) {
-    let x = GUIDE_X;
-    p.rounded(R::new(x - 2, mid - 7, 5, 5), ink, None, 2);
-    p.fill(R::new(x, mid - 2, 1, 2), ink);
-    p.fill(R::new(x - 6, mid, 13, 1), ink);
-    for child in [x - 6, x + 6] {
-        p.fill(R::new(child, mid + 1, 1, 2), ink);
-        p.rounded(R::new(child - 2, mid + 3, 5, 5), ink, None, 2);
-    }
-}
-
 /// Where a soft portfolio's folder mark starts, so its guide (`GUIDE_X`)
 /// falls from the folder's middle.
 const FOLDER_X: u16 = 16;
@@ -958,7 +942,7 @@ fn folder(p: &mut Pen, x: u16, mid: u16, open: bool, ground: &str, line: &str) {
 /// A soft portfolio heading, drawn as a folder in a tree: a folder mark
 /// shown open or closed with the portfolio, the name at project size with
 /// its count muted, and at the right either how many projects need the user
-/// or the details menu. The whole row opens and closes it; the guide its
+/// or the details menu. The folder opens and closes it, the guide its
 /// projects hang from starts under the folder.
 #[allow(clippy::too_many_arguments)]
 fn folder_heading(
@@ -976,11 +960,7 @@ fn folder_heading(
     let accent = t.portfolio(project.portfolio_index);
     let heading = accent.map_or(&t.fg, |c| &c.heading);
     let line = Appearance::blend(ground, heading, if accent.is_some() { 0.84 } else { 0.55 });
-    if project.id.starts_with("category:team-") {
-        team_mark(p, mid, &line);
-    } else {
-        folder(p, FOLDER_X, mid, !collapsed, ground, &line);
-    }
+    folder(p, FOLDER_X, mid, !collapsed, ground, &line);
     if !collapsed {
         p.fill(
             R::new(GUIDE_X, mid + 10, 1, (y + height).saturating_sub(mid + 10)),
@@ -1535,6 +1515,10 @@ fn draw_sidebar(p: &mut Pen, l: Layout, t: &Appearance, m: &Model<'_>, show_togg
                 );
                 p.hit(
                     R::new(0, y, w, header_height),
+                    format!("categories:orchestrate:{id}"),
+                );
+                p.hit(
+                    R::new(0, y, 40.min(w), header_height),
                     format!("categories:toggle:{id}"),
                 );
                 p.hit(
@@ -1557,9 +1541,7 @@ fn draw_sidebar(p: &mut Pen, l: Layout, t: &Appearance, m: &Model<'_>, show_togg
             };
             // Native one-pixel strokes keep the disclosure crisp at every font.
             let title = R::new(44, y + padding, content_right.saturating_sub(76), 18);
-            if id.starts_with("team-") {
-                team_mark(p, title.y + title.height / 2, ink);
-            } else {
+            {
                 let size = 11;
                 let glyph = 3;
                 let center = size / 2;
@@ -1595,6 +1577,10 @@ fn draw_sidebar(p: &mut Pen, l: Layout, t: &Appearance, m: &Model<'_>, show_togg
             );
             p.hit(
                 R::new(0, y, w, header_height),
+                format!("categories:orchestrate:{id}"),
+            );
+            p.hit(
+                R::new(0, y, 40.min(w), header_height),
                 format!("categories:toggle:{id}"),
             );
             for dot in 0..3 {
@@ -1617,7 +1603,8 @@ fn draw_sidebar(p: &mut Pen, l: Layout, t: &Appearance, m: &Model<'_>, show_togg
         let selected = project.id == m.project;
         let row = crate::categories::row_height(project.id);
         // A portfolio's projects sit indented beside its guide, as in a tree.
-        let indent = if p.soft && in_portfolio(m, n) {
+        let planner = project.id.starts_with("orchestrator:");
+        let indent = if (p.soft && in_portfolio(m, n)) || planner {
             let guide = t
                 .portfolio(project.portfolio_index)
                 .map_or(&t.border, |c| &c.guide);
@@ -1629,11 +1616,6 @@ fn draw_sidebar(p: &mut Pen, l: Layout, t: &Appearance, m: &Model<'_>, show_togg
         let band = R::new(indent, y, content_right.saturating_sub(indent), row);
         // Soft rows are taller: centre the two lines in them.
         let top = y + (row - 34) / 2;
-        let manager = project.management.as_ref().is_some_and(|m| m.is_manager);
-        if manager && !selected && m.project_hover != Some(project.id) {
-            let raised = Appearance::blend(&sidebar.background, &t.fg, 0.055);
-            p.highlight(band, &raised);
-        }
         if m.project_hover == Some(project.id) {
             p.highlight(band, &sidebar.hover);
         }
@@ -1652,17 +1634,6 @@ fn draw_sidebar(p: &mut Pen, l: Layout, t: &Appearance, m: &Model<'_>, show_togg
         } else if selected {
             p.highlight(band, &sidebar.selection);
             p.fill(R::new(r.x, r.y, 2, r.height), &t.accent);
-        }
-        // The manager sits on the team guide, clear of the activity column.
-        if manager {
-            let mid = y + row / 2;
-            for dy in 0..=10u16 {
-                let half = 5 - dy.abs_diff(5);
-                p.fill(
-                    R::new(GUIDE_X - half, mid - 5 + dy, 2 * half + 1, 1),
-                    &t.accent,
-                );
-            }
         }
         let working = project.working > 0;
         let background = !working && project.background > 0;
@@ -1746,11 +1717,7 @@ fn draw_sidebar(p: &mut Pen, l: Layout, t: &Appearance, m: &Model<'_>, show_togg
         } else {
             &t.fg
         };
-        let face = if manager {
-            TextFace::weight(TextFace::SEMIBOLD)
-        } else {
-            name_face()
-        };
+        let face = name_face();
         // Soft names are shaped whole, with the font's own kerning and
         // fractional advances; only a working name, whose letters each take
         // the wave's colour, is set letter by letter.
@@ -1758,7 +1725,7 @@ fn draw_sidebar(p: &mut Pen, l: Layout, t: &Appearance, m: &Model<'_>, show_togg
             // Fixed mono positions keep names still as the activity wave passes.
             // A broad crest travels back and forth across the actual name;
             // short names no longer spend most of a cycle outside the wave.
-            let bold = manager || selected || working || p.soft;
+            let bold = selected || working || p.soft;
             let size = if p.soft { SOFT_NAME } else { 11 };
             for (i, c) in project.name.char_indices() {
                 // Sans labels advance by the font's own widths.
@@ -1816,7 +1783,7 @@ fn draw_sidebar(p: &mut Pen, l: Layout, t: &Appearance, m: &Model<'_>, show_togg
                     project.name,
                     &name_color(base, strength),
                     11,
-                    manager || selected || working,
+                    selected || working,
                 );
             }
         }
@@ -1847,7 +1814,10 @@ fn draw_sidebar(p: &mut Pen, l: Layout, t: &Appearance, m: &Model<'_>, show_togg
         );
         // The entire row is the selection target, including its padding and
         // activity mark. More specific controls are layered after this target.
-        p.hit(R::new(0, y, w, row), format!("project:{}", project.id));
+        p.hit(
+            R::new(0, y, w, row),
+            crate::categories::row_action(project.id),
+        );
     }
     if let Some((_, Some(gap))) = m.project_drag
         && gap >= start
@@ -2112,35 +2082,60 @@ fn body_surfaces(
         };
         p.button(refresh, "Refresh", "ui:refresh", t, false);
     }
-    let git_summary = m
-        .git
-        .map_or_else(|| "Checking Git…".into(), |g| g.summary());
-    let git_ink = match git_tone(m.git) {
-        Tone::Warning => &t.warning,
-        Tone::Accent if t.soft => &t.success,
-        Tone::Accent => &t.accent,
-        Tone::Muted => &t.muted,
-    };
-    if t.soft {
-        git_chips(&mut p, l, t, &git_summary, git_ink);
-    } else {
+    let planning = crate::portfolio_agent::is_space(m.project);
+    if planning {
+        p.button(
+            R::new(16, 55, 96, 24),
+            preview_label(m.preview_review),
+            "preview:open",
+            t,
+            m.preview_review,
+        );
+        p.button(
+            R::new(120, 55, 106, 24),
+            "Planner tools",
+            "categories:tools",
+            t,
+            false,
+        );
         p.text(
-            R::new(20, 59, l.width.saturating_sub(40), 20),
-            git_summary,
-            git_ink,
+            R::new(236, 59, l.width.saturating_sub(252), 20),
+            m.preview,
+            &t.muted,
             11,
             false,
         );
+    } else {
+        let git_summary = m
+            .git
+            .map_or_else(|| "Checking Git…".into(), |g| g.summary());
+        let git_ink = match git_tone(m.git) {
+            Tone::Warning => &t.warning,
+            Tone::Accent if t.soft => &t.success,
+            Tone::Accent => &t.accent,
+            Tone::Muted => &t.muted,
+        };
+        if t.soft {
+            git_chips(&mut p, l, t, &git_summary, git_ink);
+        } else {
+            p.text(
+                R::new(20, 59, l.width.saturating_sub(40), 20),
+                git_summary,
+                git_ink,
+                11,
+                false,
+            );
+        }
+        p.hit(
+            R::new(
+                16,
+                if t.soft { 62 } else { 56 },
+                l.width.saturating_sub(32),
+                24,
+            ),
+            "git:details",
+        );
     }
-    p.hit(
-        R::new(
-            16,
-            if t.soft { 62 } else { 56 },
-            l.width.saturating_sub(32),
-            24,
-        ),
-        "git:details",
-    );
     let toolbar = bar_height(t.soft);
     p.fill(l.frame, &t.bg);
     p.fill(R::new(l.frame.x, l.frame.y, l.frame.width, toolbar), bar);
@@ -2211,7 +2206,7 @@ fn body_surfaces(
     if t.soft && space != Space::Apps {
         soft_toolbar(&mut p, l, t, m);
     }
-    if !t.soft && m.app_view && space != Space::Apps && l.frame.width >= 554 {
+    if !planning && !t.soft && m.app_view && space != Space::Apps && l.frame.width >= 554 {
         p.button(
             R::new(l.width.saturating_sub(530), l.frame.y + 6, 106, 26),
             "App Space",
@@ -2245,7 +2240,20 @@ fn body_surfaces(
             false,
         );
     }
-    if space != Space::Apps {
+    if planning {
+        p.text(
+            R::new(
+                l.tabs.x + 12,
+                l.tabs.y,
+                l.tabs.width.saturating_sub(24),
+                l.tabs.height,
+            ),
+            m.project_label,
+            &t.accent,
+            12,
+            true,
+        );
+    } else if space != Space::Apps {
         if !t.soft {
             let y = l.frame.y + 6;
             p.button(
@@ -2516,7 +2524,12 @@ fn body_surfaces(
     );
     if m.transferring {
         p.button(
-            R::new(l.width.saturating_sub(110), l.footer.y + (FOOTER_HEIGHT - 24) / 2, 96, 24),
+            R::new(
+                l.width.saturating_sub(110),
+                l.footer.y + (FOOTER_HEIGHT - 24) / 2,
+                96,
+                24,
+            ),
             "Cancel",
             "cancel-transfer",
             t,
@@ -2524,7 +2537,12 @@ fn body_surfaces(
         );
     } else {
         p.text(
-            R::new(l.width.saturating_sub(185), l.footer.y + (FOOTER_HEIGHT - 20) / 2, 170, 20),
+            R::new(
+                l.width.saturating_sub(185),
+                l.footer.y + (FOOTER_HEIGHT - 20) / 2,
+                170,
+                20,
+            ),
             "Ctrl+Esc / release",
             &t.muted,
             11,
@@ -2551,7 +2569,9 @@ fn soft_toolbar(p: &mut Pen, l: Layout, t: &Appearance, m: &Model<'_>) {
         (m.terminal_font_size.as_str(), "terminal:font:select"),
         ("−", "terminal:font:decrease"),
     ];
-    if m.app_view && l.frame.width >= 554 {
+    if crate::portfolio_agent::is_space(m.project) {
+        buttons.drain(..2);
+    } else if m.app_view && l.frame.width >= 554 {
         buttons.push(("App Space", "view:apps"));
     }
     for (label, action) in buttons {
@@ -3227,7 +3247,12 @@ fn draw_modal(p: &mut Pen, l: Layout, t: &Appearance, m: &Modal<'_>) {
         );
         return;
     }
-    let capacity = usize::from(h.saturating_sub(133) / 68).max(1);
+    let compact_preview = m.preview_hint.is_some() && h < 269;
+    let capacity = if compact_preview {
+        2
+    } else {
+        usize::from(h.saturating_sub(133) / 68).max(1)
+    };
     let range = crate::responsive::field_range(m.fields.len(), m.selected, capacity);
     if range.len() < m.fields.len() {
         p.text(
@@ -3240,7 +3265,11 @@ fn draw_modal(p: &mut Pen, l: Layout, t: &Appearance, m: &Modal<'_>) {
     }
     for (row, i) in range.enumerate() {
         let f = &m.fields[i];
-        let y = r.y + 57 + row as u16 * 68;
+        let y = if compact_preview {
+            r.y + 42 + row as u16 * 53
+        } else {
+            r.y + 57 + row as u16 * 68
+        };
         p.text(
             R::new(r.x + 20, y, w.saturating_sub(40), 20),
             f.label,
@@ -3248,7 +3277,12 @@ fn draw_modal(p: &mut Pen, l: Layout, t: &Appearance, m: &Modal<'_>) {
             11,
             false,
         );
-        let field = R::new(r.x + 20, y + 23, w.saturating_sub(40), 34);
+        let field = R::new(
+            r.x + 20,
+            y + if compact_preview { 21 } else { 23 },
+            w.saturating_sub(40),
+            if compact_preview { 30 } else { 34 },
+        );
         p.boxed(
             field,
             &t.panel,
@@ -3283,6 +3317,33 @@ fn draw_modal(p: &mut Pen, l: Layout, t: &Appearance, m: &Modal<'_>) {
         11,
         false,
     );
+    if let Some(hint) = m.preview_hint {
+        let y = r.y + h - 36;
+        if m.error.is_empty() {
+            p.text(
+                R::new(r.x + 20, y - 21, w - 40, 20),
+                hint,
+                &t.muted,
+                11,
+                false,
+            );
+        }
+        p.button(
+            R::new(r.x + 20, y, 80, 27),
+            "Cancel",
+            "modal:cancel",
+            t,
+            false,
+        );
+        p.button(
+            R::new(r.x + w - 164, y, 144, 27),
+            "Launch preview",
+            "preview:launch",
+            t,
+            true,
+        );
+        return;
+    }
     if m.catalog_available {
         p.button(
             R::new(r.x + 20, r.y + h - 36, 152, 27),
@@ -3724,6 +3785,10 @@ fn draw_session_dropdown(p: &mut Pen, l: Layout, t: &Appearance, m: &SessionPick
         );
     }
 }
+pub(crate) fn preview_label(review: bool) -> &'static str {
+    if review { "Preview!" } else { "Preview" }
+}
+
 fn compact_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surface) {
     let mut p = Pen::new(l.width, l.height, &t.bg).themed(t);
     let mut fg = Pen::new(l.width, l.height, "transparent").themed(t);
@@ -3736,8 +3801,26 @@ fn compact_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surfa
         t,
         false,
     );
+    let planning = crate::portfolio_agent::is_space(m.project);
+    if planning {
+        p.button(
+            R::new(148, 5, 80, 27),
+            preview_label(m.preview_review),
+            "preview:open",
+            t,
+            m.preview_review,
+        );
+        p.button(
+            R::new(232, 5, 100, 27),
+            "Planner tools",
+            "categories:tools",
+            t,
+            false,
+        );
+    }
+    let start = if planning { 336 } else { 152 };
     p.text(
-        R::new(152, 8, l.width.saturating_sub(160), 23),
+        R::new(start, 8, l.width.saturating_sub(start + 8), 23),
         m.project_label,
         &t.fg,
         12,
@@ -3790,14 +3873,19 @@ fn compact_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surfa
                 .saturating_sub(if m.transferring { 90 } else { 12 }),
             20,
         ),
-        m.status,
+        if planning { m.preview } else { m.status },
         &t.muted,
         10,
         false,
     );
     if m.transferring {
         p.button(
-            R::new(l.width.saturating_sub(84), l.footer.y + (FOOTER_HEIGHT - 24) / 2, 80, 24),
+            R::new(
+                l.width.saturating_sub(84),
+                l.footer.y + (FOOTER_HEIGHT - 24) / 2,
+                80,
+                24,
+            ),
             "Cancel",
             "cancel-transfer",
             t,
@@ -4079,7 +4167,8 @@ mod tests {
             id: "p",
             name: "starflux",
             host: "vm",
-            management: None,
+            portfolio_locked: false,
+            worker: None,
             working,
             waiting,
             running,
@@ -4194,29 +4283,15 @@ mod tests {
     }
 
     #[test]
-    fn team_heading_keeps_its_hierarchy_when_collapsed() {
+    fn portfolio_folder_renders_open_and_closed() {
         let t = Appearance::load("playtronics").unwrap();
         let mut group = tab(0, 0, 0, 0, 0);
-        for name in ["▾ WM team (3)", "▸ WM team (3)"] {
+        group.id = "category:portfolio";
+        for name in ["▾ STAR (3)", "▸ STAR (3)"] {
             group.name = name;
-            for id in ["category:team-wm", "category:portfolio"] {
-                group.id = id;
-                let mut p = Pen::new(252, 26, &t.bg).themed(&t);
-                folder_heading(&mut p, &t, &t.bg, &group, 0, 26, 232, false);
-                p.surface.validate().unwrap();
-                // The folder or hierarchy is the only leading mark in either state.
-                assert!(!p.surface.nodes.iter().any(|n| {
-                    let r = n.rect();
-                    r.x > 0 && r.x + r.width <= 14
-                }));
-                for (x, y) in [(24, 8), (18, 18), (30, 18)] {
-                    let node = R::new(x - 2, y - 2, 5, 5);
-                    assert_eq!(
-                        p.surface.nodes.iter().any(|n| n.rect() == node),
-                        id == "category:team-wm"
-                    );
-                }
-            }
+            let mut p = Pen::new(252, 26, &t.bg).themed(&t);
+            folder_heading(&mut p, &t, &t.bg, &group, 0, 26, 232, false);
+            p.surface.validate().unwrap();
         }
     }
 
@@ -4268,27 +4343,14 @@ mod tests {
         }
     }
     #[test]
-    fn management_preserves_host_and_attention() {
+    fn portfolio_lock_stays_visible_on_narrow_rows() {
         let mut project = tab(0, 0, 1, 1, 0);
-        project.management = Some(crate::management::Summary {
-            is_manager: false,
-            role: "Mgr STAR/WM".into(),
-            status: "Review".into(),
-        });
-        let detail = |p: &ProjectTab<'_>, room| {
-            project_detail(p, |s| unicode_width::UnicodeWidthStr::width(s) <= room)
-        };
+        project.portfolio_locked = true;
         assert_eq!(
-            detail(&project, 32),
-            ("vm · Mgr STAR/WM · Approval".into(), Tone::Warning)
+            project_detail(&project, |_| true),
+            ("vm · Locked".into(), Tone::Muted)
         );
-        assert_eq!(detail(&project, 11), ("Mgr STAR/WM".into(), Tone::Warning));
-        project.host = "local";
-        project.waiting = 0;
-        assert_eq!(detail(&project, 20).0, "Mgr STAR/WM · Review");
-        assert_eq!(detail(&project, 17).0, "Mgr STAR/WM · Rev");
-        assert_eq!(detail(&project, 11).0, "Mgr STAR/WM");
-        assert_eq!(detail(&project, 8).0, "Mgr WM");
+        assert_eq!(project_detail(&project, |_| false).0, "Locked");
     }
     #[test]
     fn tabs_and_frames_share_their_wording() {
@@ -4311,12 +4373,61 @@ mod tests {
         assert_eq!(name_wave(3, 12, 40, true), 0.65);
     }
     #[test]
+    fn compact_preview_shows_both_targets_and_actions() {
+        let theme = Appearance::load("kanagawa").unwrap();
+        for selected in 0..2 {
+            let modal = Modal {
+                preview_hint: Some("Click required to launch"),
+                end_terminal: false,
+                sessions: None,
+                applications: None,
+                catalog_available: false,
+                title: "eve-convex · godvii",
+                fields: ["2", "DP-1"]
+                    .into_iter()
+                    .map(|text| ModalField {
+                        label: "Target",
+                        text,
+                        cursor: text.len(),
+                    })
+                    .collect(),
+                selected,
+                error: "",
+            };
+            let mut p = Pen::new(320, 240, "transparent");
+            draw_modal(
+                &mut p,
+                Layout::new(320, 240, Space::Terminals),
+                &theme,
+                &modal,
+            );
+            p.surface.validate().unwrap();
+            let rect = |action: &str| {
+                p.surface
+                    .hits
+                    .iter()
+                    .rev()
+                    .find(|h| h.action == action)
+                    .unwrap()
+                    .rect
+            };
+            let first = rect("modal:field:0");
+            let second = rect("modal:field:1");
+            let cancel = rect("modal:cancel");
+            let launch = rect("preview:launch");
+            assert!(first.y + first.height < second.y && second.y + second.height < launch.y);
+            assert!(cancel.x + cancel.width < launch.x && cancel.y == launch.y);
+        }
+    }
+
+    #[test]
     fn short_forms_keep_each_selected_field_and_accept_button_visible() {
         let theme = Appearance::load("kanagawa").unwrap();
         let text = "/very/long/café/世界/directory/name";
         for (width, height) in [(320, 240), (480, 320), (800, 300), (1200, 700)] {
             for selected in 0..5 {
                 let modal = Modal {
+                    preview_hint: None,
                     end_terminal: false,
                     sessions: None,
                     applications: None,
@@ -4635,6 +4746,8 @@ mod tests {
                     plugin_overlay: false,
                     agent_name: "Codex",
                     agent_state: "running",
+                    preview_review: false,
+                    preview: "eve-convex",
                     status: "Ready",
                     apps: vec![
                         AppCard {
@@ -4673,6 +4786,44 @@ mod tests {
                 );
                 chrome.validate().unwrap();
                 foreground.validate().unwrap();
+                assert!(!chrome.hits.iter().any(|h| h.action == "preview:open"));
+                assert!(!chrome.hits.iter().any(|h| h.action == "categories:tools"));
+                model.project = "pf_0123456789abcdef0123456789abc";
+                let (portfolio, _) = surfaces(Layout::new(width, height, space), &theme, &model);
+                portfolio.validate().unwrap();
+                assert_eq!(
+                    portfolio
+                        .hits
+                        .iter()
+                        .filter(|h| h.action == "categories:tools")
+                        .count(),
+                    1
+                );
+                assert_eq!(
+                    portfolio
+                        .hits
+                        .iter()
+                        .filter(|h| h.action == "preview:open")
+                        .count(),
+                    1
+                );
+                model.preview_review = true;
+                let (pending, _) = surfaces(Layout::new(width, height, space), &theme, &model);
+                pending.validate().unwrap();
+                let button = |surface: &Surface| {
+                    surface
+                        .hits
+                        .iter()
+                        .find(|h| h.action == "preview:open")
+                        .unwrap()
+                        .rect
+                };
+                let r = button(&pending);
+                assert_eq!(r, button(&portfolio));
+                assert!(r.x + r.width <= width && r.y + r.height <= height);
+                assert!(pending.nodes.iter().any(|n| matches!(n, Primitive::Text { text, rect, .. } if text == "Preview!" && rect.x >= r.x && rect.x + rect.width <= r.x + r.width)));
+                model.preview_review = false;
+                model.project = "sample";
                 model.app_view = true;
                 let layout = Layout::new(width, height, space);
                 let (enabled, _) = surfaces(layout, &theme, &model);
@@ -4790,6 +4941,8 @@ mod tests {
             .collect::<Vec<_>>();
         for (height, offset) in [(900, 0), (500, 5)] {
             let model = Model {
+                preview_review: false,
+                preview: "eve-convex",
                 app_view: false,
                 project: &ids[18],
                 project_label: "Zendocon decompile",
@@ -4816,7 +4969,8 @@ mod tests {
                         id,
                         name: id,
                         host: "local",
-                        management: None,
+                        portfolio_locked: false,
+                        worker: None,
                         working: 0,
                         waiting: 0,
                         running: 0,

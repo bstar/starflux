@@ -162,6 +162,9 @@ pub fn rename(id: &str, expected_name: &str, name: &str) -> Result<Session> {
     Ok(session)
 }
 pub fn remember(config: &Config) -> Result<()> {
+    if crate::portfolio_agent::is_space(&config.workspace) {
+        return Ok(());
+    }
     let id = group(config);
     valid(&id)?;
     let _lock = metadata_lock(&id)?;

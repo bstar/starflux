@@ -182,9 +182,9 @@ impl Workspace {
                                 return Ok(());
                             }
                             let action = if let Some(id) = row.id.strip_prefix("category:") {
-                                format!("categories:toggle:{id}")
+                                format!("categories:orchestrate:{id}")
                             } else {
-                                format!("project:{}", row.id)
+                                crate::categories::row_action(&row.id)
                             };
                             self.action(&action)?;
                         }

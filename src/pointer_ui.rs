@@ -14,7 +14,7 @@ fn role(action: &str, rect: PixelRect, manual: bool, full: PixelRect) -> Cursor 
         a if manual
             && rect.x == 0
             && (a.starts_with("project:") && a != "project:new"
-                || a.strip_prefix("categories:toggle:")
+                || a.strip_prefix("categories:orchestrate:")
                     .is_some_and(|id| id != crate::categories::UNASSIGNED)) =>
         {
             Cursor::Grab
@@ -162,7 +162,7 @@ mod tests {
             ("categories:append:x", Cursor::Default),
             ("modal:field:0", Cursor::Text),
             ("project:x", Cursor::Grab),
-            ("categories:toggle:team", Cursor::Grab),
+            ("categories:orchestrate:team", Cursor::Grab),
             ("categories:details:team", Cursor::Pointer),
             ("sessions:pick:2", Cursor::Pointer),
             ("terminate-terminal:1", Cursor::Pointer),

@@ -1,0 +1,9 @@
+{
+  "flake.nix": "9233132efbd5f52bba126964d85edf465c2bdba3d0f058f3ce857d9e97456858",
+  "flake.lock": "14f322fc7515056aecacfd2672dbb631e76756403d8a49ec3437e33c34dd9e43",
+  "scripts/remote-preflight.py": "df28c322c019186d95846490cb1bb39eb51fe8ddd1c65c75cec860047f359240",
+  "scripts/validate-host.py": "684a19e00ef584223591eda36c6afc136f09109df2c842d0cf0dff2fb827cf50",
+  "scripts/preview-workspace.py": "7106e1249bd1fa78b7fc5f5f91adb38574eca8952a791d44dbbb572812d089a9",
+  "scripts/prepare-preview.py": "6a9f8cb47504c419c025d9ce624b0ec02850afa28f06971d6c873655a2d1c1a3",
+  "docs/agent-skill.md": "1e94e050b6d3771439d4d8b44156fd1a988c0e5fdf2b5f9fd1d99bc764800cc6"
+}

@@ -73,10 +73,10 @@ fn automatic(text: &str) -> Option<Rgb> {
 
 fn read(path: PathBuf) -> String {
     let mut text = String::new();
-    if let Ok(file) = std::fs::File::open(path) {
-        if file.take(65537).read_to_string(&mut text).is_err() || text.len() > 65536 {
-            text.clear();
-        }
+    if let Ok(file) = std::fs::File::open(path)
+        && (file.take(65537).read_to_string(&mut text).is_err() || text.len() > 65536)
+    {
+        text.clear();
     }
     text
 }

@@ -16,13 +16,15 @@ The basics:
 Organizing work:
 
 - [Portfolios](categories.md): grouping projects, progress summaries and portfolio agents
-- [Project management](project-management.md) lets one project coordinate others and track reviews
+- [Portfolio planning](project-management.md) delegates work to project agents
 - [Attention inbox and notifications](attention.md): everything waiting on you, in one place
 - [Git worktrees](worktrees.md): creating, opening and removing worktrees
 - [Saved machines](machines.md): SSH connection profiles
 
 Agents and apps:
 
+- [Agent instructions](../AGENTS.md) require pinned Nix tooling for every project handoff
+- [starflux-agents](agent-skill.md) covers pane supervision and skill installation via `starflux agent skill`
 - [Agent identity, health and recovery](agent-lifecycle.md): agent status, hooks and resuming conversations
 - [App Shelf and App Space](app-shelf.md): graphical apps, audio, file delivery and multiple windows
 - [Plugins](plugins.md): local and Git plugins, popups, link handlers and hooks

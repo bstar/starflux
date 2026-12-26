@@ -267,7 +267,7 @@ impl Cache {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::{appearance::Appearance, project_state::Space, shelf};
     use starcore::terminal_graphics::{
@@ -295,6 +295,17 @@ mod tests {
         popup: bool,
         apps: bool,
     ) -> Scene {
+        sample_rows(viewport, phase, tiled, legacy_overlay, popup, apps, None)
+    }
+    pub(crate) fn sample_rows(
+        viewport: Viewport,
+        phase: u16,
+        tiled: bool,
+        legacy_overlay: bool,
+        popup: bool,
+        apps: bool,
+        rows: Option<Vec<shelf::ProjectTab<'_>>>,
+    ) -> Scene {
         let space = if apps { Space::Apps } else { Space::Terminals };
         // The square chrome, whose retained tiles this test measures.
         let theme = Appearance {
@@ -314,11 +325,13 @@ mod tests {
         };
         let layout = shelf::Layout::new(viewport.width as u16, viewport.height as u16, space);
         let model = shelf::Model {
+            preview_review: false,
+            preview: "eve-convex",
             app_view: apps,
             project: "sample",
             project_label: "Renderer benchmark",
             project_offset: 0,
-            project_total: 24,
+            project_total: rows.as_ref().map_or(24, Vec::len),
             sort_hover: false,
             sort_mode_hover: false,
             project_hover: None,
@@ -332,21 +345,24 @@ mod tests {
             theme: &theme.name,
             audio_label: "",
             space,
-            projects: (0..24)
-                .map(|i| shelf::ProjectTab {
-                    portfolio_index: 0,
-                    management: None,
-                    failed: 0,
-                    id: "sample",
-                    name: "Rendering project",
-                    host: "local",
-                    working: usize::from(i % 2 == 0),
-                    waiting: 0,
-                    running: 1,
-                    questions: 0,
-                    background: 0,
-                })
-                .collect(),
+            projects: rows.unwrap_or_else(|| {
+                (0..24)
+                    .map(|i| shelf::ProjectTab {
+                        portfolio_index: 0,
+                        portfolio_locked: false,
+                        worker: None,
+                        failed: 0,
+                        id: "sample",
+                        name: "Rendering project",
+                        host: "local",
+                        working: usize::from(i % 2 == 0),
+                        waiting: 0,
+                        running: 1,
+                        questions: 0,
+                        background: 0,
+                    })
+                    .collect()
+            }),
             terminals: vec![(0, "Agent".into()), (1, "Build".into())],
             terminal_status: Default::default(),
             closable_terminals: Default::default(),

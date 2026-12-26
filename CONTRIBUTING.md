@@ -1,12 +1,94 @@
 # Building and verification
 
-Use Nix for builds and checks. The application and terminal client belong to one Cargo workspace and inherit the same immutable STAR/CORE pin. Never commit a lockfile generated with a path override. `scripts/dev-candidate.py` keeps candidate manifests and locks disposable.
+Follow the [agent instructions](AGENTS.md) for all tooling. Run bare commands below inside the locked `nix develop` shell, including setup and acceptance helpers. Check that optional tools and workstation launchers resolve to the pinned environment or its build outputs before use. Report missing pins.
+
+The application and terminal client belong to one Cargo workspace and inherit the same immutable STAR/CORE pin. Never commit a lockfile generated with a path override. `scripts/dev-candidate.py` keeps candidate manifests and locks disposable.
 
 ```sh
-./scripts/build-local.sh
-nix develop -c scripts/check-release
-nix flake check --print-build-logs
+nix develop --no-update-lock-file -c ./scripts/build-local.sh
+nix develop --no-update-lock-file -c scripts/check-release
+nix flake check --no-update-lock-file --print-build-logs
 ```
+
+## Local portfolio rollout
+
+From the trusted checkout at `/home/bstar/projects/star/starflux`, keep the
+checkout unchanged between build and launch. Use a host with Nix daemon and
+display access. The second command opens a graphical frontend.
+
+```sh
+nix build --no-update-lock-file --impure --no-link .#starflux .#preview
+nix run --no-update-lock-file --impure .#starflux -- --graphical </dev/null
+```
+
+Git flakes omit untracked files. Here the impure evaluation reads only the
+named missing planner, activity module and Preview inputs from the matching
+checkout. A pure release needs these files in the Git source. Keep the
+reviewed Preview manifest and its Rust digest in sync with the flake.
+
+In the new window, open **Orchestrator** from the intended nonempty portfolio.
+This refreshes its private planner.py. The same portfolio reuses its terminal
+and saved command. An already running MCP server still has the old code.
+Wait for delegated jobs to finish and preserve the conversation ID. Use the
+client's in-session reconnect for the portfolio MCP server if supported.
+Verify that the server lists `get_status` and `request_preview` and that
+`get_status` succeeds. If reconnect is unavailable, leave the session intact
+until a conversation-preserving resume under the same restricted configuration
+is confirmed. Avoid resetting workspaces or terminating shared servers.
+
+Codex explicitly preapproves only `list_projects` and `delegate` with approval
+prompts disabled. Check existing client tool filters and authorizations if
+the new tools are hidden or denied. A preview request only queues the current
+portfolio's local eve-convex project for user confirmation.
+
+## One-time recovery of a failed private B desktop
+
+Use this only on godvii for the original private B viewer that reached
+placement but never created its application state. From the owner terminal
+on the same outer STAR/WM display, inspect with `target/eve-preview --inspect-b`.
+An unavailable viewer does not establish that SCREEN has quit.
+
+With no recording or export active, focus the B viewer, press Ctrl+Esc,
+then lowercase q. Allow SCREEN to save and quit. Closing the window alone
+can leave its controller running. Once both have exited and workspace 2
+is clear, run the following from the checkout on the original connector.
+
+```sh
+target/eve-preview --restart-b --main DP-4
+target/eve-preview --inspect-b
+```
+
+Recovery revalidates the original pair, boot, display, reservation and
+viewer records. It reuses the B project home and keeps the original receipts
+alongside a single new `.preview-b/.restart` attempt. Placement alone does
+not prove a first frame. Check for the visible flux-b terminal. If the
+controller remains, evidence conflicts, or the attempt is interrupted,
+stop and inspect. Never remove runtime files, reservations or worktrees
+to bypass a refusal.
+
+## Interrupted private preview placement
+
+From the outer godvii STAR/WM terminal, use the original connector on workspace 2.
+
+```sh
+target/eve-preview --inspect-placement --main DP-4 --save-report
+```
+
+This reads the current inventory and process evidence. The optional
+`--save-report` replaces only `~/.starflux-preview/inspection` (0600).
+The worker can read that file without a screenshot. It contains fixed
+classifications, counts, PID and timestamp. It excludes raw logs, environment
+values, window titles and command lines. The placement field describes the
+current frame. The guard identifies the check blocking receipt recovery.
+A helper phase marks the last checkpoint reached, which may still be running.
+SCREEN transport alone does not establish that the desktop opened.
+
+Only if the report says `opt-in`, the owner can use
+`target/eve-preview --recover-placement --main DP-4` to revalidate the pair,
+companion build and live viewer and exclusively create the missing receipt.
+Neither command starts a viewer, changes focus or launches the inner desktop.
+A legacy marker without the original spawn identity cannot establish which
+process was launched. Keep the reservation, session and worktrees intact.
 
 ## Release gate
 

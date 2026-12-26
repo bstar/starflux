@@ -131,7 +131,10 @@ impl Options {
     }
 }
 
-fn this_project() -> Result<String> {
+fn resolve_project(explicit: Option<&str>) -> Result<String> {
+    if let Some(project) = explicit {
+        return Ok(project.to_owned());
+    }
     std::env::var("STARFLUX_WORKSPACE")
         .ok()
         .filter(|p| !p.is_empty())
@@ -141,9 +144,19 @@ fn this_project() -> Result<String> {
 /// Resolve `PANE` or `PROJECT:PANE`.
 fn pane(word: Option<&String>) -> Result<(String, u8)> {
     let word = word.context(format!("Name the pane\n\n{USAGE}"))?;
+    project_pane(word, None)
+}
+
+fn project_pane(word: &str, explicit: Option<&str>) -> Result<(String, u8)> {
     let (project, number) = match word.rsplit_once(':') {
-        Some((project, number)) => (project.to_string(), number),
-        None => (this_project()?, word.as_str()),
+        Some((project, number)) => {
+            ensure!(
+                explicit.is_none_or(|name| name == project),
+                "Conflicting projects in pane and --project"
+            );
+            (project.to_owned(), number)
+        }
+        None => (resolve_project(explicit)?, word),
     };
     let number: u8 = number
         .parse()
@@ -202,10 +215,7 @@ fn start(args: &[String]) -> Result<Outcome> {
         !options.words.is_empty(),
         "Give the command to start after --\n\n{USAGE}"
     );
-    let project = match options.value("project") {
-        Some(project) => project.to_string(),
-        None => this_project()?,
-    };
+    let project = resolve_project(options.value("project"))?;
     let directory = match options.value("dir") {
         Some(dir) => std::path::absolute(dir)?,
         None => std::env::current_dir()?,
@@ -360,13 +370,10 @@ fn status(args: &[String]) -> Result<Outcome> {
     let options = Options::parse(args, &["project"], &["json"])?;
     let json = options.has("json");
     let panes = if let Some(word) = options.words.first() {
-        let (project, number) = pane(Some(word))?;
+        let (project, number) = project_pane(word, options.value("project"))?;
         vec![(project, number)]
     } else {
-        let project = match options.value("project") {
-            Some(project) => project.to_string(),
-            None => this_project()?,
-        };
+        let project = resolve_project(options.value("project"))?;
         let list = crate::automation::call("panes.list", json!({"project":project}))?;
         list["panes"]
             .as_array()
@@ -434,6 +441,16 @@ mod tests {
         assert_eq!(o.words, words("3 claude --model y"));
         assert!(Options::parse(&words("--bogus"), &[], &[]).is_err());
         assert!(Options::parse(&words("--label"), &["label"], &[]).is_err());
+    }
+    #[test]
+    fn status_respects_explicit_project_for_a_numbered_pane() {
+        for pane in ["1", "flux-a:1"] {
+            assert_eq!(
+                project_pane(pane, Some("flux-a")).unwrap(),
+                ("flux-a".into(), 1)
+            );
+        }
+        assert!(project_pane("flux-b:1", Some("flux-a")).is_err());
     }
     #[test]
     fn panes_are_named_by_number_or_project_and_number() {

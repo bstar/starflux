@@ -1,5 +1,15 @@
 # Agent identity, health and recovery
 
+Follow the [agent instructions](../AGENTS.md) for all tooling, including
+launches, resume commands, hooks and offline fixtures. Resolve CLI and launcher
+placeholders through the target project's pinned Nix environment. Run the
+examples inside that environment and report missing providers or test tools.
+PATH lookup and successful authentication alone do not verify the toolchain.
+
+For local portfolio handoffs see [desktop Nix preparation](project-management.md#prepare-nix-tools-for-a-local-codex-worker).
+A prepared worker verifies its store tools and private cache inside the sandbox.
+Only the user can approve a desktop refresh. A pane restart cannot refresh pins.
+
 Right-click a terminal tab and choose **Agent status / conversation**. From the keyboard, press Ctrl+B, then x to open the pane menu. The status view separates terminal availability, the foreground agent process, its backend connection, and task lifecycle. An alive shell or agent process does not establish that its server connection is healthy. Backend health stays `unknown` unless a failure is explicitly observed or reported.
 
 The known “Automatic reconnect could not restore this session” and “Server connection could not be restored” footers produce `backend_unavailable`, rather than idle. Affected projects get an error marker. Output detection is a heuristic; the inspector labels it accordingly and does not export transcript text.

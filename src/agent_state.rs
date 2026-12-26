@@ -524,6 +524,34 @@ pub fn dismiss_many(config: &Config, ids: &std::collections::BTreeSet<String>) -
     }
     Ok(updated)
 }
+/// Btrfs reports the subvolume device in stat but the superblock device in
+/// /proc/locks. Confirm the writer's actual descriptor before accepting a
+/// different device number. Inodes alone can repeat across subvolumes.
+#[cfg(target_os = "linux")]
+fn holds_codex_writer_lock(pid: u32, target: &fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+
+    let Ok(fds) = fs::read_dir(format!("/proc/{pid}/fd")) else {
+        return false;
+    };
+    fds.flatten().any(|fd| {
+        if !fs::metadata(fd.path())
+            .is_ok_and(|m| m.dev() == target.dev() && m.ino() == target.ino())
+        {
+            return false;
+        }
+        let info = std::path::PathBuf::from(format!("/proc/{pid}/fdinfo")).join(fd.file_name());
+        fs::read_to_string(info).is_ok_and(|info| {
+            info.lines().any(|line| {
+                let mut fields = line.split_whitespace();
+                fields.next() == Some("lock:")
+                    && fields.nth(1) == Some("FLOCK")
+                    && fields.nth(1) == Some("WRITE")
+            })
+        })
+    })
+}
+
 /// Codex keeps empty lock files after exit. Only an active writer matters.
 /// Reading the kernel table avoids taking a lock that could race a real resume.
 #[cfg(target_os = "linux")]
@@ -558,7 +586,14 @@ fn check_codex_writer(home: &std::path::Path, argv: &[String]) -> Result<()> {
         libc::minor(meta.dev()),
         meta.ino()
     );
-    let Ok(locks) = fs::read_to_string("/proc/locks") else {
+    // procfs reports size zero. Small successive reads can skip a live
+    // writer when unrelated locks disappear between reads. Start with room
+    // for a typical lock table, still reading to EOF for larger tables.
+    let mut locks = String::with_capacity(64 * 1024);
+    if fs::File::open("/proc/locks")
+        .and_then(|mut file| std::io::Read::read_to_string(&mut file, &mut locks))
+        .is_err()
+    {
         return Ok(());
     };
     for line in locks.lines() {
@@ -569,7 +604,17 @@ fn check_codex_writer(home: &std::path::Path, argv: &[String]) -> Result<()> {
         let Some(pid) = fields.next().and_then(|v| v.parse::<u32>().ok()) else {
             continue;
         };
-        if fields.next() != Some(key.as_str()) {
+        let Some(device_inode) = fields.next() else {
+            continue;
+        };
+        if device_inode != key
+            && !(device_inode
+                .rsplit(':')
+                .next()
+                .and_then(|s| s.parse::<u64>().ok())
+                == Some(meta.ino())
+                && holds_codex_writer_lock(pid, &meta))
+        {
             continue;
         }
         let env = fs::read(format!("/proc/{pid}/environ")).unwrap_or_default();
@@ -1048,11 +1093,18 @@ mod tests {
         let id = uuid::Uuid::new_v4().to_string();
         let mut argv = vec!["/bin/codex".into(), "resume".into(), id.clone()];
         let file = fs::File::create(locks.join(format!("{id}.lock"))).unwrap();
+        let meta = file.metadata().unwrap();
+        let pid = std::process::id();
+        let unrelated = tempfile::tempfile_in(dir.path()).unwrap();
+        unrelated.lock().unwrap();
+        assert!(!holds_codex_writer_lock(pid, &meta));
         file.lock().unwrap();
+        assert!(holds_codex_writer_lock(pid, &meta));
         assert!(check_codex_writer(dir.path(), &argv).is_err());
         argv[0] = "other".into();
         check_codex_writer(dir.path(), &argv).unwrap();
         argv[0] = "codex".into();
+        file.unlock().unwrap();
         drop(file);
         check_codex_writer(dir.path(), &argv).unwrap();
     }

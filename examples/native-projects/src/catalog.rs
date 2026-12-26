@@ -209,6 +209,14 @@ impl Catalog {
                 else {
                     continue;
                 };
+                // Portfolio spaces have a retained PTY but aren't projects.
+                if id.len() == 32
+                    && id
+                        .strip_prefix("pf_")
+                        .is_some_and(|h| h.bytes().all(|b| b.is_ascii_hexdigit()))
+                {
+                    continue;
+                }
                 let c = read(&path);
                 if c["workspace"] != id || !c["executable"].is_string() {
                     continue;
@@ -261,7 +269,6 @@ impl Catalog {
         let saved = file(".json");
         let order = file(".order.json");
         let folded = file(".portfolios.json");
-        let management = file(".management.json");
         let view = runtime
             .into_iter()
             .flat_map(files)
@@ -310,30 +317,6 @@ impl Catalog {
             .unwrap_or_default();
         let mut groups = Vec::new();
         let mut grouped = HashSet::new();
-        let assignments = &management["assignments"];
-        for i in 0..projects.len() {
-            let children: Vec<_> = projects
-                .iter()
-                .enumerate()
-                .filter(|(j, p)| *j != i && assignments[&p.id]["manager"] == projects[i].id)
-                .map(|(j, _)| j)
-                .collect();
-            if children.is_empty() {
-                continue;
-            }
-            projects[i].lead = true;
-            let mut items = vec![i];
-            for j in children {
-                projects[j].child = true;
-                items.push(j)
-            }
-            grouped.extend(items.iter().copied());
-            groups.push(Group {
-                name: format!("{} team", projects[i].name),
-                items,
-                expanded: true,
-            });
-        }
         let cats = &order["categories"];
         let mut portfolio = |key: &str, name: &str, unassigned: bool| {
             let items: Vec<_> = projects
@@ -472,11 +455,11 @@ mod tests {
         let c = Catalog::from_root(root, None, None)?;
         assert_eq!(c.projects.len(), 3);
         assert_eq!(c.sessions.len(), 2);
-        assert_eq!(c.groups[0].items, [0, 2]);
-        assert!(c.projects[0].lead && c.projects[2].child);
-        assert_eq!(c.groups[1].name, "Tools");
-        assert_eq!(c.groups[1].items, [1]);
-        assert!(!c.groups[1].expanded);
+        assert_eq!(c.groups[0].items, [0, 1]);
+        assert!(c.projects.iter().all(|p| !p.lead && !p.child));
+        assert_eq!(c.groups[0].name, "Tools");
+        assert_eq!(c.groups[1].items, [2]);
+        assert!(c.groups[0].expanded);
         assert_eq!(c.projects[0].active, 1);
         assert!(c.projects[0].tabs[1].source.is_some());
         assert_eq!(c.projects[0].tabs[1].label, "Build");

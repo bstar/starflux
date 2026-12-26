@@ -245,6 +245,9 @@ impl Navigation {
     }
     pub fn observe(&mut self, activity: &BTreeMap<String, Activity>, at: u64) {
         for (project, activity) in activity {
+            if crate::portfolio_agent::is_space(project) {
+                continue;
+            }
             self.priorities.insert(
                 project.clone(),
                 if activity.working > 0 {

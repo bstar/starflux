@@ -1,0 +1,19 @@
+Open a 1920x1080 Playtronics desktop, locally or over SSH
+
+Usage: starport desktop [OPTIONS]
+
+Options:
+      --ssh <HOST>                Run the desktop on a trusted SSH host
+      --ssh-config <FILE>         OpenSSH client configuration file
+      --remote-executable <PATH>  Absolute path to trusted STAR/SCREEN on the SSH host (requires --ssh and --session)
+      --session <NAME>            Open or resume a Playtronics desktop with integrated recording controls (1–35 ASCII characters)
+      --measure                   Print local canvas paint intervals and resize observations to stderr
+      --attach-only               Reconnect only if the named desktop is running
+      --share                     Allow observers at creation on a trusted SSH host (requires sharing-capable SCREEN)
+      --view-only                 Observe an existing shared SSH desktop without control or recording
+      --starflux                  Start the full STAR/FLUX workspace when creating a named desktop
+      --empty                     Start with no applications
+      --fold                      Start STAR/PORT with its native STAR/FOLD pane
+  -h, --help                      Print help
+
+Named desktops: Ctrl+Shift+O controls, Ctrl+Shift+R record/stop, Ctrl+Shift+P pause/resume, Ctrl+Shift+D detach. View-only supports local detach only.

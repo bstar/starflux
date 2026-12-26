@@ -351,6 +351,7 @@ impl Workspace {
         self.navigation.filter_open(&mut self.projects);
         self.navigation.sort(&mut self.projects);
         self.config = config;
+        self.portfolios.clear();
         self.reload_categories();
         self.appearance = crate::settings::Settings::appearance()?;
         self.project_offset = 0;

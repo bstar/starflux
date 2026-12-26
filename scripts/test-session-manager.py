@@ -29,6 +29,7 @@ import uuid
 parser=argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--ssh',action='store_true')
 parser.add_argument('--theme-settings',action='store_true')
+parser.add_argument('--project-location',action='store_true')
 parser.add_argument('--cells',action='store_true')
 parser.add_argument('--native-sources',action='store_true',help='Exercise retained native source ownership instead of the default backend')
 parser.add_argument('--move-project',action='store_true',help='Move a live native terminal to another project')
@@ -94,6 +95,8 @@ with ProofDirectory(prefix='starflux-session-proof-',dir='/tmp' if os.path.isdir
     name='sessions-'+secrets.token_hex(4)
     shell=tmp/'fake-shell'
     shell.write_text("#!/usr/bin/python3\nimport os,sys\nprint('SESSION_PROOF_PID='+str(os.getpid()),flush=True)\nfor line in sys.stdin:print('REPLY='+line.strip(),flush=True)\n")
+    if args.project_location:
+        shell.write_text(shell.read_text().replace('/usr/bin/python3',sys.executable))
     if args.native_images:
         # A 20x20 checkerboard Kitty image on GRAPHICS; DELETE_GRAPHICS removes it.
         shell.write_text("""#!/usr/bin/python3
@@ -233,8 +236,45 @@ os.execv(REAL_PYTHON,[REAL_PYTHON,*sys.argv[1:]])
         # The portfolio agent must start the fixture's fake CLIs, never the
         # user's real Claude Code or Codex.
         agent_bin=tmp/'agent-bin';agent_bin.mkdir()
-        for cli in ('claude','codex'):
-            (agent_bin/cli).write_text('#!/usr/bin/python3\nimport json,os,sys\nopen('+repr(str(tmp/'agent-runs'))+',"a").write(json.dumps(dict(cli=os.path.basename(sys.argv[0]),cwd=os.getcwd(),argv=sys.argv[1:]))+"\\n")\nprint("FAKE-PORTFOLIO-AGENT-READY",flush=True)\nimport time\ntime.sleep(600)\n');(agent_bin/cli).chmod(0o700)
+        tool=agent_bin/'codex'
+        tool.write_text('''#!/usr/bin/python3
+import json,os,sys,time,subprocess
+from pathlib import Path
+root=Path(__file__).resolve().parent.parent
+if sys.argv[1:3]==['mcp','list']:
+    print(json.dumps([dict(name='unrelated',enabled=True)]))
+    sys.exit(0)
+worker='exec' in sys.argv
+prompt=sys.stdin.read() if worker else ''
+with (root/'agent-runs').open('a') as log:
+    print(json.dumps(dict(pid=os.getpid(),cwd=os.getcwd(),argv=sys.argv[1:],prompt=prompt)),file=log)
+if worker:
+    for _ in range(600):
+        if (root/'release').exists():break
+        time.sleep(.05)
+    print('Checked')
+else:
+    print('PORTFOLIO-READY',flush=True)
+    print('Working (1s · esc to interrupt)',flush=True)
+    for _ in range(600):
+        if (root/'dispatch').exists():break
+        time.sleep(.05)
+    args=json.loads(next(a.split('=',1)[1] for a in sys.argv if a.startswith('mcp_servers.portfolio.args=')))
+    server=subprocess.Popen(['python3',*args],stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True)
+    def rpc(method,**params):
+        print(json.dumps(dict(jsonrpc='2.0',id=1,method=method,params=params)),file=server.stdin,flush=True)
+        return json.loads(server.stdout.readline())['result']
+    rpc('initialize',protocolVersion='2025-06-18')
+    assert {'list_projects', 'delegate'} <= {t['name'] for t in rpc('tools/list')['tools']}
+    projects=json.loads(rpc('tools/call',name='list_projects')['content'][0]['text'])
+    assert len(projects)==1
+    report=rpc('tools/call',name='delegate',arguments=dict(project=next(iter(projects)),task='Check scope'))
+    print(report,flush=True)
+    print('Worked for 4s',flush=True)
+    print('› Ask Codex to do anything',flush=True)
+    time.sleep(600)
+''')
+        tool.chmod(0o700)
         env['PATH']=str(agent_bin)+os.pathsep+env['PATH']
     project_directory=tmp
     if args.worktrees or args.narrow:
@@ -755,6 +795,32 @@ GLib.MainLoop().run()
             assert receipt.exists() and receipt.stat().st_mode&0o777==0o600,'one-shot receipt missing or public'
             print(json.dumps(dict(result='PASS',ssh=args.ssh,cells=args.cells,forced_pre_intent_handoff=True,resume_before_gate_release=True,exact_vector_once=True,shared_source=True,ordinary_input_preserved=True,original_process_preserved=True)))
             raise SystemExit(0)
+        if args.project_location:
+            config=tmp/'data/starflux/projects'/(name+'.json')
+            runtime_config=state/(name+'.json')
+            old=json.loads(config.read_text())
+            new=tmp/'moved project'
+            new.mkdir()
+            alias=tmp/'alias'
+            alias.symlink_to(new)
+            def submit_path(path):
+                a.key('char:e',2);a.key('char:u',2);a.paste(str(path));a.accept()
+            a.action('project-location:'+name)
+            wait(lambda:a.snapshot().get('modal_open'),'location editor missing')
+            submit_path(tmp/'missing')
+            wait(lambda:a.snapshot().get('modal_error'),'invalid path accepted')
+            assert json.loads(config.read_text())==old
+            submit_path(alias)
+            wait(lambda:not a.snapshot().get('modal_open'),'location did not save')
+            for path in (config,runtime_config):
+                assert json.loads(path.read_text())==dict(old,directory=str(new))
+            assert alive(original_pid)
+            a.action('terminal:new')
+            pid=wait(lambda:a.snapshot()['panes'][1].get('pid'),'new terminal did not launch')
+            assert Path('/proc',str(pid),'cwd').resolve()==new
+            assert alive(original_pid)
+            print(json.dumps(dict(result='PASS',cells=args.cells,location=True,original_process_preserved=True)))
+            raise SystemExit(0)
         if args.theme_settings:
             def appearance_is(theme):
                 return all(c.snapshot().get('appearance',{}).get('id')==theme for c in (a,b))
@@ -865,29 +931,68 @@ GLib.MainLoop().run()
             a.action('categories:assign:'+name+':'+gid);wait(lambda:cat().get('catalog',{}).get('assignments',{}).get(name)==gid,'project assignment failed')
             if args.portfolio_agent:
                 runs=lambda:[json.loads(l) for l in (tmp/'agent-runs').read_text().splitlines()] if (tmp/'agent-runs').exists() else []
-                a.action('categories:details:'+gid)
-                wait(lambda:[i['action'] for i in (a.snapshot().get('context_menu') or {}).get('items',[])][:2]==['categories:agent-claude:'+gid,'categories:agent-codex:'+gid],'portfolio menu does not offer the portfolio agent')
-                labels=[i['label'] for i in a.snapshot()['context_menu']['items']]
-                assert not any('oordinator' in l or 'PORTFOLIO.md' in l or 'health' in l for l in labels),labels
-                for n,cli in enumerate(('claude','codex')):
-                    a.action('categories:details:'+gid);wait(lambda:(a.snapshot().get('context_menu') or {}).get('title')=='Portfolio projects','portfolio menu did not reopen')
-                    item=next(i for i,x in enumerate(a.snapshot()['context_menu']['items']) if x['action']=='categories:agent-'+cli+':'+gid)
-                    a.action('menu:item:'+str(item))
-                    run=wait(lambda:next((r for r in runs() if r['cli']==cli),None),cli+' portfolio agent did not start')
-                    argv=run['argv'][2:] if run['argv'][:1]==['--settings'] else run['argv']
-                    if cli=='claude':assert run['argv'][0]=='--settings',run
-                    if cli=='claude':
-                        assert argv[-2]=='--append-system-prompt-file',run;brief=Path(argv[-1]);added=argv[:-2]
-                    else:
-                        assert argv[0]=='-C' and '--append-system-prompt-file' not in argv,run;brief=Path(argv[1])/'AGENTS.md';added=argv[2:]
-                    assert brief.exists() and str(brief).startswith(str(tmp/'data')),run
-                    text=brief.read_text();assert 'Work 界' in text and str(project_directory) in text,text
-                    assert added==['--add-dir',str(project_directory)],run
-                    labels=wait(lambda:a.snapshot()['project_state'].get('terminal_labels'),'agent tab has no label')
-                    assert 'Work 界 agent' in labels.values(),labels
-                    wait(lambda:any('FAKE-PORTFOLIO-AGENT-READY' in t['text'] for t in a.snapshot().get('direct_terminals',[])),cli+' agent tab shows no output')
-                assert alive(original_pid)
-                print(json.dumps(dict(result='PASS',cells=args.cells,ssh=args.ssh,clis=['claude','codex'],project_directory_added=True,brief_written=True)))
+                before=a.snapshot()['project_state']
+                def click_header(x):
+                    for action in ('down','up'):
+                        pointer=dict(kind='pointer',action=action,button=0,modifiers=0,x=x,y=4)
+                        if not args.cells:pointer.update(pixel=[x*10,138],y=6)
+                        a.input(pointer)
+                click_header(2)
+                wait(lambda:gid in cat()['collapsed'],'disclosure did not collapse')
+                click_header(2)
+                wait(lambda:gid not in cat()['collapsed'],'disclosure did not expand')
+                assert not runs(),'folder launched the planner'
+                click_header(2)
+                wait(lambda:gid in cat()['collapsed'],'second collapse failed')
+                click_header(10)
+                wait(lambda:a.snapshot()['active_project'].startswith('pf_'),'no portfolio space')
+                space=a.snapshot()['active_project']
+                assert space not in a.snapshot()['project_order']
+                assert gid in cat()['collapsed'],'title changed expansion'
+                assert b.snapshot()['active_project']==name
+                def planner_status(client):
+                    return next((r['summary'] for r in cat(client)['rows']
+                                 if r['id']=='orchestrator:'+gid),None)
+                def delegating(client):
+                    return any((r['id']==name or r['id'].startswith('orchestrator:'+gid+':job:'))
+                               and r['summary'].startswith('running · ') for r in cat(client)['rows'])
+                wait(lambda:all(planner_status(c)=='Terminal active' for c in (a,b)),'planning row missing across views')
+                assert b.snapshot()['project_activity'][name]['working']==0
+                phase=a.snapshot()['wave_phase']
+                wait(lambda:a.snapshot()['wave_phase']!=phase,'orchestrator activity did not animate')
+                (tmp/'dispatch').touch()
+                wait(lambda:len(runs())==2,'planner did not dispatch')
+                wait(lambda:delegating(a) and delegating(b),'delegation row missing')
+                wait(lambda:any('PORTFOLIO-READY' in t['text'] for t in a.snapshot()['direct_terminals']),'planner not on right-hand canvas')
+                wait(lambda:b.snapshot()['project_activity'][name]['working']>0,'missing cross-window activity')
+                b.action('agent:new')
+                wait(lambda:'locked' in b.snapshot()['status'].lower(),'agent launch was not blocked')
+                (tmp/'release').touch()
+                wait(lambda:b.snapshot()['project_activity'][name]['working']==0,'lock did not clear')
+                wait(lambda:planner_status(a) is None and planner_status(b) is None,'idle planner still animating')
+                planner,worker=runs()
+                assert 'NEVER' in str(planner['argv']) and 'read-only' in planner['argv'] and 'shell_tool' in planner['argv']
+                assert 'Check scope' in worker['prompt'] and 'NEVER' not in worker['prompt']
+                assert worker['cwd']==str(project_directory) and planner['cwd']!=worker['cwd']
+                assert 'high' in str(planner['argv']) and 'low' in str(worker['argv'])
+                assert '--add-dir' not in planner['argv']
+                assert 'approval_policy="never"' in planner['argv']
+                assert {arg for arg in planner['argv'] if 'approval_mode' in arg} == {
+                    'mcp_servers.portfolio.tools.list_projects.approval_mode="approve"',
+                    'mcp_servers.portfolio.tools.delegate.approval_mode="approve"',
+                    'mcp_servers.portfolio.tools.get_status.approval_mode="approve"',
+                    'mcp_servers.portfolio.tools.request_preview.approval_mode="approve"',
+                }
+                assert not any('mcp_servers.portfolio' in arg for arg in worker['argv'])
+                assert 'mcp_servers.unrelated.enabled=false' in planner['argv']
+                a.action('project:'+name)
+                wait(lambda:a.snapshot()['active_project']==name,'project did not reopen')
+                for key in ('terminal','terminal_labels','terminal_commands','native_sources'):
+                    assert a.snapshot()['project_state'].get(key)==before.get(key),key
+                a.action('categories:orchestrate:'+gid)
+                wait(lambda:a.snapshot()['active_project']==space and any('PORTFOLIO-READY' in t['text'] for t in a.snapshot()['direct_terminals']),'planner did not resume')
+                assert len(runs())==2 and alive(original_pid) and alive(planner['pid'])
+                print(json.dumps(dict(result='PASS',cells=args.cells,embedded=True,project_tabs_unchanged=True)))
                 raise SystemExit(0)
             # Pointer drop onto a category header changes membership without touching the PTY.
             a.action('categories:toggle:uncategorized');wait(lambda:'uncategorized' in cat().get('collapsed',[]),'target category did not collapse')
@@ -907,43 +1012,22 @@ GLib.MainLoop().run()
             sidebar_pointer('down',source_index);sidebar_pointer('drag',target_index);sidebar_pointer('up',target_index)
             wait(lambda:cat()['catalog']['assignments'].get(name)==gid,'lower edge of category did not accept project')
             a.key('escape',2);a.key('tab');wait(lambda:a.snapshot().get('panel_focus')=='projects','keyboard did not focus sidebar')
-            a.key('enter');wait(lambda:gid in cat().get('collapsed',[]),'keyboard header toggle failed')
+            a.key('left');wait(lambda:gid in cat().get('collapsed',[]),'keyboard header toggle failed')
             a.key('right');wait(lambda:gid not in cat().get('collapsed',[]),'keyboard expand failed');a.key('f:6')
             # A hidden project remains assigned and counted; revealing it keeps its PTY.
             project_dir=tmp/'data/starflux/projects';original=json.loads((project_dir/(name+'.json')).read_text());extra=dict(original,workspace='category-extra',label='Extra project')
             (project_dir/'category-extra.json').write_text(json.dumps(extra));(project_dir/'catalog-version').write_bytes(os.urandom(16))
             wait(lambda:'category-extra' in a.snapshot().get('project_order',[]),'extra fixture did not appear')
-            # Management spans projects in this session, independently of category and view.
-            def choose_management(title,action):
-                menu=wait(lambda:(m if (m:=a.snapshot().get('context_menu')) and m['title']==title else None),title+' menu missing')
-                index=next(i for i,item in enumerate(menu['items']) if item['action']==action)
-                a.action('menu:item:'+str(index))
-            def assignments(client):return client.snapshot()['management']['assignments']
+            # Legacy teams must not override the saved portfolio.
             def row_ids(client):return [r['id'] for r in cat(client)['rows']]
             previous=row_ids(a)
-            team='team-'+name
-            a.action('manage:group:'+name)
-            choose_management('Project management','manage:pick:'+name)
-            choose_management('Add managed project','manage:edit:0:add:'+name+':category-extra')
-            wait(lambda:assignments(b).get('category-extra',{}).get('manager')==name,'manager did not sync')
-            grouped=row_ids(b)
-            assert grouped[:4]==['category:'+team,name,'category-extra','category-end:'+team],grouped
-            assert grouped.count(name)==grouped.count('category-extra')==1
-            b.action('categories:toggle:'+team)
-            wait(lambda:name not in row_ids(b) and 'category-extra' not in row_ids(b),'team did not collapse')
-            assert name in row_ids(a),'team collapse affected the other view'
-            b.action('categories:toggle:'+team)
-            wait(lambda:row_ids(b)==grouped,'team did not expand')
-            choose_management('Project management','manage:member:'+name+':category-extra')
-            choose_management('Managed project','manage:edit:1:review:'+name+':category-extra')
-            wait(lambda:assignments(b)['category-extra']['review'],'review did not sync')
-            shown=json.loads(subprocess.check_output([str(app),'manage','show','category-extra'],env=env))
-            assert shown['manager']==name and shown['members'][0]['review'],shown
-            choose_management('Project management','manage:confirm:'+name)
-            choose_management('End management?','manage:edit:2:end:'+name)
-            wait(lambda:not assignments(a) and not assignments(b),'management did not end')
-            assert row_ids(a)==previous,'ending management changed portfolio order'
-            assert alive(original_pid),'management interrupted the source'
+            session=original.get('collection') or 'default'
+            legacy=project_dir.parent/'sessions'/(session+'.management.json')
+            legacy.write_text(json.dumps(dict(revision=1,assignments={'category-extra':dict(manager=name,review=False)})))
+            (project_dir/'catalog-version').write_bytes(os.urandom(16))
+            time.sleep(.3)
+            assert row_ids(a)==previous and not any(r.startswith('category:team-') for r in row_ids(b))
+            assert alive(original_pid)
             # The spacer belongs to the preceding category, not the next header.
             for source in ['category-extra',name]:
                 rows=cat()['rows'];source_index=next(i for i,r in enumerate(rows) if r['id']==source);target_index=next(i for i,r in enumerate(rows) if r['id']=='category-end:'+gid)
@@ -1281,7 +1365,7 @@ GLib.MainLoop().run()
             a.key('backtab',1);wait(lambda:a.snapshot().get('panel_focus')=='projects','Shift+Tab did not reverse panel focus')
             assert typed()==before,'panel navigation leaked keys into a program'
             assert not b.snapshot().get('panel_focus'),'panel focus affected another frontend'
-            a.key('enter');wait(lambda:'uncategorized' in a.snapshot().get('categories',{}).get('collapsed',[]),'focused category did not collapse');a.key('enter');a.action('workspace:projects');wait(lambda:bool(a.snapshot().get('context_menu')),'project picker did not activate')
+            a.key('left');wait(lambda:'uncategorized' in a.snapshot().get('categories',{}).get('collapsed',[]),'focused category did not collapse');a.key('right');a.action('workspace:projects');wait(lambda:bool(a.snapshot().get('context_menu')),'project picker did not activate')
             a.key('escape');wait(lambda:not a.snapshot().get('context_menu'),'project picker did not close')
             a.key('f:6');wait(lambda:not a.snapshot().get('panel_focus') and a.snapshot()['cell_terminal_focus'],'F6 did not return to terminal input')
             a.paste('AFTER_PANEL');wait(lambda:b'AFTER_PANEL' in typed(),'terminal input did not resume')

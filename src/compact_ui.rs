@@ -22,7 +22,7 @@ impl Workspace {
                             &if let Some(id) = r.id.strip_prefix("category:") {
                                 format!("categories:details:{id}")
                             } else {
-                                format!("project:{}", r.id)
+                                crate::categories::row_action(&r.id)
                             },
                         )
                     })

@@ -282,6 +282,9 @@ impl Workspace {
                 if action == "down"
                     && let Some(control) = &hit
                 {
+                    if self.preview_pointer(&control.action, button)? {
+                        return Ok(());
+                    }
                     if button == 2 && self.middle_click_tab(&control.action)? {
                         return Ok(());
                     }
@@ -303,7 +306,7 @@ impl Workspace {
                             .or_else(|| {
                                 control
                                     .action
-                                    .strip_prefix("categories:toggle:")
+                                    .strip_prefix("categories:orchestrate:")
                                     .filter(|id| *id != crate::categories::UNASSIGNED)
                                     .map(|id| format!("category:{id}"))
                             });
@@ -327,7 +330,7 @@ impl Workspace {
                         });
                     if !moved {
                         if let Some(id) = id.strip_prefix("category:") {
-                            self.category_action(&format!("categories:toggle:{id}"))?;
+                            self.category_action(&format!("categories:orchestrate:{id}"))?;
                         }
                         return Ok(());
                     }
@@ -337,7 +340,7 @@ impl Workspace {
                             .map(str::to_owned)
                             .or_else(|| {
                                 c.action
-                                    .strip_prefix("categories:toggle:")
+                                    .strip_prefix("categories:orchestrate:")
                                     .map(|id| format!("category:{id}"))
                                     .or_else(|| {
                                         c.action

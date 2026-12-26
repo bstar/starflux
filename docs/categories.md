@@ -9,7 +9,7 @@ portfolio. The Add project dialog has a **Portfolio** field: name an existing
 portfolio (case does not matter) or a new one, which is created. Left empty, a
 new project goes into Unassigned and a reopened one keeps its portfolio.
 
-Click a portfolio header to expand or collapse it. Starflux saves these choices
+Click the folder or plus/minus icon to expand or collapse a portfolio. Starflux saves these choices
 immediately for the session, including keyboard changes and Expand all or
 Collapse all. A new window starts with the last saved choices. Windows already
 open keep their own layout across refreshes.
@@ -35,30 +35,24 @@ project into that space to place it after the portfolio's last project. This
 also works when reordering projects already in the same portfolio. The space
 shows **Drop at end of portfolio** during a drag in graphical mode.
 
-## Portfolio agent
+## Portfolio planner
 
-Right-click a portfolio header, or click its **⋯**, and choose **Open portfolio
-agent · Claude Code** or **Open portfolio agent · Codex**. A new tab opens in
-the current project running that CLI with each local project in the portfolio
-added as a working directory (`--add-dir`). It starts with a short list of the
-portfolio's projects: name, directory, and for projects on another machine the
-`ssh` command that reaches them. Give it tasks that span the projects, for
-example "make sure all projects are committed and pushed to main". It checks
-each project, works through them one at a time and asks for permission as the
-CLI always does.
-
-The project list is written to `AGENTS.md` in
-`~/.local/share/starflux/projects/portfolio-agents/<portfolio>/` each time the
-agent opens. Claude Code reads it through `--append-system-prompt-file`; Codex
-starts in that directory (`-C`) and reads it from there. The agent tab opens
-in a local project; from a project on another machine, switch to a local one
-first.
+Click a portfolio name to open its [orchestrator](project-management.md) in
+the right-hand workspace. Click a project to return to its terminals. The
+orchestrator stays available when you switch away or collapse the portfolio.
 
 Portfolio membership and ordering are saved with the session and shared between
 its windows. Expansion is saved independently for each frontend. Concurrent
 portfolio edits are guarded: a stale edit asks you to reopen the menu.
 
 ## Activity summaries
+
+An indented **Orchestrator** row appears beneath the heading while the planner
+works, even when the portfolio is collapsed. **Planning** means the agent is
+working on a turn. **Delegating** means a project worker holds a portfolio lock.
+The row uses the project activity animation and respects reduced motion. Click
+it to return to the orchestrator. It disappears at idle and never contributes
+to the project count.
 
 Headers keep summarizing all assigned projects when collapsed, including projects
 hidden with **Close project**. Their total and hidden counts remain visible.
@@ -78,8 +72,7 @@ collapsing or organizing groups does not alter agents or App Space workers.
 ## Keyboard and compact views
 
 Tab to the Projects panel. Up/Down traverse visible rows; Left collapses a group
-or returns from a project to its header; Right expands it. Enter toggles the
-focused header or selects a project. Menus expose portfolio order controls.
+or returns from a project to its header; Right expands it. Enter opens the focused portfolio planner or selects a project. Menus expose portfolio order controls.
 Selecting a project from the picker reveals its portfolio in that window.
 Cycling through projects leaves collapsed portfolios closed.
 

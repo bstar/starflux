@@ -24,6 +24,11 @@ fn inner(r: Rect) -> Rect {
 }
 fn prompt_title(kind: &Prompt) -> &'static str {
     match kind {
+        Prompt::WorkerNetwork(_) => "Allow network + local sockets beyond Nix?",
+        Prompt::WorkerNix(r) if r.package.is_some() => "Approve local .#starflux package",
+        Prompt::WorkerNix(_) => "Nix workers · prepare .#default or review .#starflux",
+        Prompt::Preview(Some(_)) => "Requested · eve-convex · godvii",
+        Prompt::Preview(None) => "eve-convex · godvii",
         Prompt::Category(_, _, _) => "Portfolio",
         Prompt::PluginLink => "Open link with plugin",
         Prompt::LinkPlugin(_) => "Link plugin / initially disabled",
@@ -44,6 +49,7 @@ fn prompt_title(kind: &Prompt) -> &'static str {
         }
         Prompt::Deliver => "Deliver a file (path on workspace host)",
         Prompt::Project => "Add / reopen project",
+        Prompt::ProjectLocation(_) => "Edit project location",
         Prompt::RenameProject(_) => "Rename project",
         Prompt::RenameTab(_) => "Rename terminal tab",
         Prompt::RecoverTerminal(_, _, _) => "Recover terminal to a shell",
@@ -269,6 +275,8 @@ impl Workspace {
             return;
         };
         let area = b.area;
+        let hint = modal.kind.preview_hint();
+        let preview = hint.is_some();
         if matches!(modal.kind, Prompt::TerminateTerminal(..)) {
             let w = area.width.saturating_sub(2);
             for (row, text) in [
@@ -354,23 +362,51 @@ impl Workspace {
         put(
             b,
             1,
-            area.height.saturating_sub(4),
+            if preview && area.height < 8 {
+                0
+            } else {
+                area.height.saturating_sub(4)
+            },
             area.width.saturating_sub(2),
-            &error,
-            base.fg(color(&self.appearance.error)),
+            if error.is_empty() {
+                hint.unwrap_or_default()
+            } else {
+                &error
+            },
+            base.fg(color(if error.is_empty() {
+                &self.appearance.muted
+            } else {
+                &self.appearance.error
+            })),
         );
         let y = area.height.saturating_sub(2);
         let mut x = area.width.saturating_sub(1);
-        x -= width("Accept") + 2;
-        self.chip(b, x, y, "Accept", "modal:accept", true);
-        x -= width("Cancel") + 3;
+        let accept = if preview { "Launch preview" } else { "Accept" };
+        x = x.saturating_sub(width(accept) + 2);
+        self.chip(
+            b,
+            x,
+            y,
+            accept,
+            if preview {
+                "preview:launch"
+            } else {
+                "modal:accept"
+            },
+            true,
+        );
+        x = x.saturating_sub(width("Cancel") + 3);
         self.chip(b, x, y, "Cancel", "modal:cancel", false);
         put(
             b,
             1,
             y,
             x.saturating_sub(2),
-            "Tab next · Ctrl+Enter accept · Esc",
+            if preview {
+                "Tab next · Esc cancels"
+            } else {
+                "Tab next · Ctrl+Enter accept · Esc"
+            },
             base.fg(color(&self.appearance.muted)),
         );
     }

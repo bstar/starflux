@@ -851,7 +851,8 @@ pub fn config_path(name: &str) -> Result<PathBuf> {
 pub fn config_file(path: &std::path::Path) -> bool {
     path.extension().is_some_and(|s| s == "json")
         && path.file_stem().and_then(|s| s.to_str()).is_some_and(|s| {
-            !s.is_empty()
+            !crate::portfolio_agent::is_space(s)
+                && !s.is_empty()
                 && s.len() <= 32
                 && s.bytes()
                     .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))

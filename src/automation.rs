@@ -1190,6 +1190,10 @@ fn dispatch(request: &Request) -> Result<Value> {
             }
             let p: P = params(p)?;
             let config = project(&p.project)?;
+            ensure!(
+                !crate::portfolio_agent::locked(&config.workspace),
+                "Project locked by portfolio worker"
+            );
             let _lock = project_sync::transaction(&config)?;
             let mut state = ProjectState::load(&config)?;
             if let Some(label) = &p.label {
@@ -1260,6 +1264,10 @@ fn dispatch(request: &Request) -> Result<Value> {
             }
             let t = target(&p.target)?;
             let config = project(&t.project)?;
+            ensure!(
+                !crate::portfolio_agent::locked(&config.workspace),
+                "Project locked by portfolio worker"
+            );
             let _lock = project_sync::transaction(&config)?;
             let (config, _, id, health) = guarded(&t)?;
             if config.externally_owned(id) {
@@ -1314,6 +1322,10 @@ fn dispatch(request: &Request) -> Result<Value> {
             }
             let t = target(&p.target)?;
             let config = project(&t.project)?;
+            ensure!(
+                !crate::portfolio_agent::locked(&config.workspace),
+                "Project locked by portfolio worker"
+            );
             let _lock = project_sync::transaction(&config)?;
             let (config, _, id, health) = guarded(&t)?;
             if config.externally_owned(id)

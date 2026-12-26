@@ -60,7 +60,7 @@ it does not change workspace or App Space navigation.
 ## Panel navigation
 
 In the Projects panel, portfolios support Up/Down row navigation, Left to
-collapse or return to a portfolio header, Right to expand, and Enter to toggle a
+collapse or return to a portfolio header, Right to expand, and Enter to open a portfolio planner from its
 header or select a project. See [project portfolios](categories.md) for saved
 grouping, manual ordering and activity summaries.
 

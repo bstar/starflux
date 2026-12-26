@@ -6,6 +6,7 @@ pub(super) struct CategoryRow {
     pub id: String,
     pub name: String,
     pub detail: String,
+    pub worker: Option<String>,
     pub attention: usize,
     pub working: usize,
     pub project: Option<Config>,
@@ -34,16 +35,6 @@ impl Workspace {
     pub(super) fn category_drop(&mut self, source: &str, gap: usize) -> Result<()> {
         let rows = self.category_rows();
         let target = rows.get(gap);
-        // Dropping on a temporary team must never edit its underlying portfolios.
-        let team_row = |id: &str| {
-            id.starts_with("category:team-")
-                || id.starts_with("category-end:team-")
-                || self.management.team_owner(id).is_some()
-        };
-        if team_row(source) || target.is_some_and(|r| team_row(&r.id)) {
-            self.note("Use Manage projects to change this team".into());
-            return Ok(());
-        }
         if target.is_some_and(|r| r.id == source) {
             return Ok(());
         }
@@ -52,6 +43,10 @@ impl Workspace {
             .map(|r| {
                 r.id.strip_prefix("category:")
                     .or_else(|| r.id.strip_prefix("category-end:"))
+                    .or_else(|| {
+                        r.id.strip_prefix("orchestrator:")
+                            .and_then(|s| s.split(':').next())
+                    })
                     .unwrap_or_else(|| self.category_catalog.category(&r.id))
             })
             .unwrap_or(UNASSIGNED)
@@ -97,50 +92,30 @@ impl Workspace {
             self.category_catalog = c;
         }
         self.category_projects = crate::project_state::catalog(&self.config);
-        self.management = crate::management::Board::load(&self.config, &self.category_projects)
-            .unwrap_or_else(|error| {
-                self.note(format!("Project management: {error:#}"));
-                Default::default()
-            });
+        // Observe retained planners even when another window opened them.
+        self.orchestrators = self
+            .category_catalog
+            .all()
+            .into_iter()
+            .filter_map(|group| {
+                let id = crate::portfolio_agent::space_id(&self.config, &group.id);
+                let space = crate::saved(&id).ok()?;
+                Some((group.id, space))
+            })
+            .collect();
     }
     pub(super) fn sidebar_group(&self, project: &str) -> String {
-        self.management.team_owner(project).map_or_else(
-            || self.category_catalog.category(project).to_owned(),
-            |owner| format!("team-{owner}"),
-        )
-    }
-
-    fn sidebar_groups(&self) -> Vec<crate::categories::Group> {
-        let mut groups = Vec::new();
-        if !self.management.assignments.is_empty() {
-            for p in &self.category_projects {
-                if self.management.members(&p.workspace).next().is_some() {
-                    groups.push(crate::categories::Group {
-                        id: format!("team-{}", p.workspace),
-                        name: format!("{} team", crate::management::label(p)),
-                    });
-                }
-            }
-        }
-        groups.extend(self.category_catalog.all());
-        groups
+        project
+            .strip_prefix("orchestrator:")
+            .and_then(|s| s.split(':').next())
+            .unwrap_or_else(|| self.category_catalog.category(project))
+            .to_owned()
     }
 
     pub(super) fn category_rows(&self) -> Vec<CategoryRow> {
         let mut rows = Vec::new();
-        let groups = self.sidebar_groups();
-        let teams = groups.len() - self.category_catalog.groups.len() - 1;
-        for (index, group) in groups.into_iter().enumerate() {
-            let owner = group.id.strip_prefix("team-");
-            let portfolio_index = if owner.is_some() {
-                self.category_catalog.groups.len() + 1 + index
-            } else {
-                index - teams
-            };
-            let belongs = |id: &str| match self.management.team_owner(id) {
-                Some(manager) => owner == Some(manager),
-                None => self.category_catalog.category(id) == group.id,
-            };
+        for (portfolio_index, group) in self.category_catalog.all().into_iter().enumerate() {
+            let belongs = |id: &str| self.category_catalog.category(id) == group.id;
             let projects = self
                 .category_projects
                 .iter()
@@ -163,14 +138,21 @@ impl Workspace {
                         || self.activity_at.elapsed() > Duration::from_secs(8),
                 );
             }
-            let detail = if projects.is_empty() {
+            let view = self.portfolios.get(&group.id);
+            let workers = view.map_or(0, |v| v.jobs.iter().filter(|j| j.active()).count());
+            let detail = if workers > 0 {
+                format!("Workers · {workers} active · {working} terminals")
+            } else if projects.is_empty() {
                 "No projects".into()
+            } else if working == 0 && attention == 0 && unknown == 0 {
+                "Terminals idle".into()
             } else {
-                if working == 0 && attention == 0 && unknown == 0 {
-                    "Idle".into()
-                } else {
-                    format!("{working} working · {attention} attention · {unknown} unknown")
-                }
+                format!("Terminals · {working} working · {attention} attention · {unknown} unknown")
+            };
+            let selected = if crate::portfolio_agent::is_space(&self.config.workspace) {
+                crate::portfolio_agent::space_id(&self.config, &group.id) == self.config.workspace
+            } else {
+                belongs(&self.config.workspace)
             };
             let collapsed = self.navigation.collapsed_categories.contains(&group.id);
             rows.push(CategoryRow {
@@ -186,32 +168,61 @@ impl Workspace {
                     } else {
                         String::new()
                     },
-                    if belongs(&self.config.workspace) {
-                        " ●"
-                    } else {
-                        ""
-                    }
+                    if selected { " ●" } else { "" }
                 ),
                 detail,
+                worker: None,
                 attention,
-                working,
+                working: working + workers,
                 project: None,
             });
+            // A planner is a status row, never a project or a drag source.
+            // Keep it visible across a collapse without changing member counts.
+            let planner = self
+                .orchestrators
+                .get(&group.id)
+                .map(|p| self.project_activity(p));
+
+            let member_name = |id: &str| {
+                projects
+                    .iter()
+                    .find(|p| p.workspace == id)
+                    .map(|p| p.label.as_deref().unwrap_or(id).to_owned())
+            };
+            let time = crate::portfolio_activity::now();
+            rows.extend(activity_rows(
+                portfolio_index,
+                &group.id,
+                view,
+                member_name,
+                |id| !collapsed && self.projects.iter().any(|p| p.workspace == id),
+                time,
+            ));
+            let jobs = view.map_or(&[][..], |v| v.jobs.as_slice());
+            if planner.is_some_and(|a| a.working > 0) {
+                rows.push(CategoryRow {
+                    portfolio_index,
+                    id: format!("orchestrator:{}", group.id),
+                    name: "Orchestrator".into(),
+                    detail: "Terminal active".into(),
+                    worker: None,
+                    attention: 0,
+                    working: 1,
+                    project: None,
+                });
+            }
             if !collapsed {
-                let leader = owner.and_then(|id| self.projects.iter().find(|p| p.workspace == id));
-                for p in leader.into_iter().chain(
-                    self.projects
-                        .iter()
-                        .filter(|p| Some(p.workspace.as_str()) != owner),
-                ) {
+                for p in &self.projects {
                     if belongs(&p.workspace) {
+                        let job = jobs.iter().find(|j| j.project == p.workspace);
                         rows.push(CategoryRow {
                             portfolio_index,
                             id: p.workspace.clone(),
                             name: p.label.clone().unwrap_or(p.workspace.clone()),
                             detail: p.host.clone().unwrap_or("local".into()),
-                            attention: 0,
-                            working: 0,
+                            worker: job.map(|j| j.detail(time)),
+                            attention: usize::from(job.is_some_and(|j| j.error())),
+                            working: usize::from(job.is_some_and(|j| j.active())),
                             project: Some(p.clone()),
                         });
                     }
@@ -221,6 +232,7 @@ impl Workspace {
                 portfolio_index,
                 id: format!("category-end:{}", group.id),
                 name: String::new(),
+                worker: None,
                 detail: String::new(),
                 attention: 0,
                 working: 0,
@@ -240,9 +252,9 @@ impl Workspace {
             selected: Some(0),
         });
     }
-    /// Opens a Claude Code or Codex terminal tab in the open project that
-    /// can work in every project of the portfolio.
+    /// Launch the portfolio planner independently of the current project.
     fn open_portfolio_agent(&mut self, cli: crate::portfolio_agent::Cli, id: &str) -> Result<()> {
+        self.reload_categories();
         let name = self
             .category_catalog
             .all()
@@ -255,31 +267,74 @@ impl Workspace {
             .filter(|p| self.category_catalog.category(&p.workspace) == id)
             .collect();
         ensure!(!members.is_empty(), "{name} has no projects yet");
-        let argv = crate::portfolio_agent::prepare(cli, id, &name, &members)?;
-        let _lock = crate::project_sync::transaction(&self.config)?;
+        let (space, upgraded) = crate::portfolio_agent::open(&self.config, cli, id, &name)?;
+        self.orchestrators.insert(id.to_owned(), space.clone());
+        self.switch_space(space)?;
         self.sync_project()?;
-        let mut state = self.state.clone();
-        let tab = state.add_terminal()?;
-        ensure!(
-            !self.config.remote(tab),
-            "The portfolio agent runs on this computer; open a local project first"
-        );
-        state.terminal_commands.insert(tab, shell_words::join(argv));
-        state.terminal_launch_pending.push(tab);
-        state.terminal_labels.insert(tab, format!("{name} agent"));
-        state.save(&self.config)?;
-        drop(_lock);
-        self.context_menu = None;
-        self.release();
-        self.state = state;
+        if let Some(pane) = upgraded {
+            self.state.select_terminal(pane);
+            self.save();
+        }
         self.ensure_sessions();
-        self.layout();
-        self.save();
-        self.note(format!(
-            "{name} portfolio agent ({}) opened in a new tab",
-            cli.name()
-        ));
+        self.panel_focus = None;
+        self.cell_ui.terminal_focus = true;
+        self.context_menu = None;
+        if crate::portfolio_agent::upgrade_warning(&self.config) {
+            self.planner_tools(true);
+        } else {
+            self.note(format!("{name} · Portfolio orchestrator"));
+        }
         Ok(())
+    }
+    fn planner_tools(&mut self, previous: bool) {
+        // Cell menus clip each row and omit subtitles that don't fit.
+        // Leave room for the frame even at the 32-column minimum.
+        let status = match (self.cells, previous) {
+            (true, true) => "Server predates update",
+            (true, false) => "Loaded tools unknown",
+            (false, true) => "Server predates update · tools may be stale",
+            (false, false) => "Loaded tools unknown · check in the client",
+        };
+        let lines: &[&str] = if self.cells {
+            &[
+                "Esc to close · Read only",
+                "Wait for jobs and turns",
+                "to finish. Save drafts.",
+                "Record the conversation ID.",
+                "Stay in this chat.",
+                "If the client offers it,",
+                "reconnect only portfolio.",
+                "Otherwise leave it running.",
+                "Resume only after exit,",
+                "with the same ID and",
+                "original restrictions.",
+                "Look for get_status and",
+                "request_preview.",
+                "Test only get_status.",
+                "Do not change approvals.",
+            ]
+        } else {
+            &[
+                "Wait for jobs and turns to finish. Save drafts.",
+                "Record the conversation ID. Stay in this chat.",
+                "If offered, reconnect only portfolio in the client.",
+                "Otherwise leave it running. Do not start a new chat.",
+                "Resume only after exit, with the same ID and",
+                "original restricted launch options. Never run twice.",
+                "Check for get_status and request_preview.",
+                "Verify get_status succeeds without changing access.",
+                "Tool access may be filtered. Do not change approvals.",
+                "Esc to close",
+            ]
+        };
+        self.release();
+        self.context_menu = Some(crate::shelf::ContextMenu {
+            position: [12, 12],
+            title: "Planner tools".into(),
+            subtitle: status.into(),
+            items: lines.iter().map(|&line| item(line, "menu:panel")).collect(),
+            selected: None,
+        });
     }
     pub(super) fn category_action(&mut self, action: &str) -> Result<bool> {
         let Some(command) = action.strip_prefix("categories:") else {
@@ -295,6 +350,10 @@ impl Workspace {
         } else {
             self.category_catalog.revision
         };
+        if command == "tools" && crate::portfolio_agent::is_space(&self.config.workspace) {
+            self.planner_tools(crate::portfolio_agent::upgrade_warning(&self.config));
+            return Ok(true);
+        }
         if command == "global" {
             self.category_menu(
                 "Sidebar options",
@@ -314,7 +373,7 @@ impl Workspace {
             } else {
                 self.navigation
                     .collapsed_categories
-                    .extend(self.sidebar_groups().into_iter().map(|g| g.id));
+                    .extend(self.category_catalog.all().into_iter().map(|g| g.id));
             }
             self.navigation
                 .save_portfolios(&self.config, &self.navigation_scope)?;
@@ -371,19 +430,35 @@ impl Workspace {
             self.category_menu("Move project to portfolio", items);
             return Ok(true);
         }
-        if let Some(owner) = command.strip_prefix("details:team-") {
-            self.management_action(&format!("group:{owner}"))?;
-            return Ok(true);
+        if let Some((group, tail)) = command
+            .strip_prefix("orchestrator:")
+            .and_then(|s| s.split_once(':'))
+        {
+            if let Some(id) = tail.strip_prefix("preview:") {
+                ensure!(
+                    self.modal.is_none() && !self.preview.starts_with("Pending"),
+                    "Preview busy"
+                );
+                let request = self
+                    .portfolios
+                    .get(group)
+                    .and_then(|v| v.request.as_ref())
+                    .filter(|r| r.id() == id && r.fresh())
+                    .context("Preview unavailable")?
+                    .clone();
+                self.context_menu = None;
+                self.open_prompt(Prompt::Preview(Some(Box::new(request))));
+                return Ok(true);
+            }
+            if tail.starts_with("job:") {
+                return self.category_action(&format!("categories:details:{group}"));
+            }
         }
         if let Some(id) = command.strip_prefix("details:") {
             let mut items = vec![
                 item(
-                    "Open portfolio agent · Claude Code",
-                    format!("categories:agent-claude:{id}"),
-                ),
-                item(
-                    "Open portfolio agent · Codex",
-                    format!("categories:agent-codex:{id}"),
+                    "Open portfolio orchestrator",
+                    format!("categories:orchestrate:{id}"),
                 ),
                 item("Expand / collapse", format!("categories:toggle:{id}")),
             ];
@@ -398,12 +473,35 @@ impl Workspace {
                     ),
                 ]);
             }
+            if let Some(view) = self.portfolios.get(id) {
+                if let Some(r) = view.request.as_ref().filter(|r| r.fresh()) {
+                    items.push(item(
+                        format!("Review preview · {}", r.project()),
+                        format!("categories:orchestrator:{id}:preview:{}", r.id()),
+                    ));
+                }
+                for j in &view.jobs {
+                    if let Some(p) = self.category_projects.iter().find(|p| {
+                        p.workspace == j.project
+                            && self.category_catalog.category(&p.workspace) == id
+                    }) {
+                        items.push(item(
+                            format!(
+                                "{} · Worker {}",
+                                p.label.as_deref().unwrap_or(&p.workspace),
+                                j.detail(crate::portfolio_activity::now())
+                            ),
+                            format!("categories:reveal:{}", p.workspace),
+                        ));
+                    }
+                }
+            }
             for p in &self.category_projects {
                 if self.category_catalog.category(&p.workspace) == id {
                     let a = self.project_activity(p);
                     items.push(item(
                         format!(
-                            "{} · {} working · {} waiting · {} failed{}",
+                            "{} · Terminals · {} working · {} waiting · {} failed{}",
                             p.label.as_deref().unwrap_or(&p.workspace),
                             a.working,
                             a.waiting,
@@ -435,15 +533,11 @@ impl Workspace {
             self.reopen_project(config)?;
             return Ok(true);
         }
-        if let Some((cli, id)) = command
-            .strip_prefix("agent-claude:")
-            .map(|id| (crate::portfolio_agent::Cli::Claude, id))
-            .or_else(|| {
-                command
-                    .strip_prefix("agent-codex:")
-                    .map(|id| (crate::portfolio_agent::Cli::Codex, id))
-            })
+        if let Some(id) = command
+            .strip_prefix("orchestrate:")
+            .or_else(|| command.strip_prefix("orchestrator:"))
         {
+            let cli = crate::settings::Settings::default_harness()?;
             self.open_portfolio_agent(cli, id)?;
             return Ok(true);
         }
@@ -487,5 +581,135 @@ impl Workspace {
         self.reload_categories();
         self.context_menu = None;
         Ok(true)
+    }
+}
+
+fn activity_rows(
+    portfolio_index: usize,
+    group: &str,
+    view: Option<&crate::portfolio_activity::View>,
+    member_name: impl Fn(&str) -> Option<String>,
+    visible: impl Fn(&str) -> bool,
+    time: u64,
+) -> Vec<CategoryRow> {
+    let mut rows = Vec::new();
+    if let Some(request) = view.and_then(|v| v.request.as_ref()).filter(|r| r.fresh())
+        && let Some(name) = member_name(request.project())
+    {
+        rows.push(CategoryRow {
+            portfolio_index,
+            id: format!("orchestrator:{}:preview:{}", group, request.id()),
+            name: format!("Preview · {name}"),
+            detail: "Requested · Review".into(),
+            worker: None,
+            attention: 1,
+            working: 0,
+            project: None,
+        });
+    }
+    let jobs = view.map_or(&[][..], |v| v.jobs.as_slice());
+
+    for job in jobs {
+        if !visible(&job.project)
+            && let Some(name) = member_name(&job.project)
+        {
+            let detail = job.detail(time);
+            rows.push(CategoryRow {
+                portfolio_index,
+                id: format!("orchestrator:{}:job:{}", group, job.id),
+                name,
+                worker: Some(detail.clone()),
+                detail,
+                attention: usize::from(job.error()),
+                working: usize::from(job.active()),
+                project: None,
+            });
+        }
+    }
+
+    rows
+}
+
+impl CategoryRow {
+    pub(super) fn tab(&self, mut a: crate::activity::Activity) -> crate::shelf::ProjectTab<'_> {
+        if self.project.is_none() || self.worker.is_some() {
+            a = Default::default();
+            a.failed = self.attention;
+            a.working = self.working;
+        }
+        crate::shelf::ProjectTab {
+            portfolio_index: self.portfolio_index,
+            failed: a.failed,
+            id: &self.id,
+            name: &self.name,
+            host: &self.detail,
+            worker: self.worker.as_deref(),
+            portfolio_locked: self.project.is_some() && crate::portfolio_agent::locked(&self.id),
+            working: a.working,
+            waiting: a.waiting,
+            running: a.running,
+            questions: a.questions,
+            background: a.background,
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn portfolio_collapsed_render() {
+    use starcore::terminal_graphics::renderer::{Backend, SceneRenderer};
+    let view = crate::portfolio_activity::tests::sample_view();
+    let mut rows = vec![CategoryRow {
+        portfolio_index: 0,
+        id: "category:demo".into(),
+        name: "▸ Demo (1)".into(),
+        detail: "1 active worker".into(),
+        worker: None,
+        working: 1,
+        attention: 0,
+        project: None,
+    }];
+    rows.extend(activity_rows(
+        0,
+        "demo",
+        Some(&view),
+        |id| (id == "eve").then(|| "Example".into()),
+        |_| false,
+        crate::portfolio_activity::now(),
+    ));
+    let tabs = rows
+        .iter()
+        .map(|r| {
+            r.tab(crate::activity::Activity {
+                failed: 3,
+                ..Default::default()
+            })
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(tabs.len(), 3);
+    assert_eq!(tabs[1].name, "Preview · Example");
+    assert_eq!(
+        crate::categories::row_action(tabs[1].id),
+        format!("categories:orchestrator:demo:preview:{}", "2".repeat(32))
+    );
+    assert_eq!(tabs[2].name, "Example");
+    assert_eq!((tabs[2].working, tabs[2].failed), (1, 0));
+    assert!(tabs[2].worker.unwrap().starts_with("running · 1:"));
+    let viewport = Viewport {
+        columns: 120,
+        rows: 32,
+        width: 960,
+        height: 576,
+        generation: 1,
+    };
+    let scene =
+        crate::graphical::tests::sample_rows(viewport, 0, false, false, false, false, Some(tabs));
+    let image = SceneRenderer::new(Backend::Cpu)
+        .unwrap()
+        .render(&scene)
+        .unwrap();
+    if std::env::var_os("STARFLUX_CAPTURE_PORTFOLIO").is_some_and(|v| v == "1") {
+        std::fs::create_dir_all("target/portfolio-proof").unwrap();
+        image.save("target/portfolio-proof/activity.png").unwrap();
     }
 }

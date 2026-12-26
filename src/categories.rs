@@ -6,6 +6,13 @@ use std::{collections::BTreeMap, fs};
 pub const UNASSIGNED: &str = "uncategorized";
 pub const HEADER_PADDING: u16 = 6;
 pub const HEADER_HEIGHT: u16 = 32 + HEADER_PADDING * 2;
+pub fn row_action(id: &str) -> String {
+    if id.starts_with("orchestrator:") {
+        format!("categories:{id}")
+    } else {
+        format!("project:{id}")
+    }
+}
 pub fn row_height(id: &str) -> u16 {
     if id.starts_with("category-end:") {
         if crate::shelf::soft() { 6 } else { 12 }

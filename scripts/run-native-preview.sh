@@ -12,6 +12,26 @@ if [[ ! -x "$viewer" || ! -f "$target/run-env.sh" ]]; then
   exit 1
 fi
 export STARFLUX_HOST_LD_LIBRARY_PATH="${STARFLUX_HOST_LD_LIBRARY_PATH-${LD_LIBRARY_PATH-}}"
-export STARFLUX_NATIVE_CONTROLLER="$root/scripts/run-local.sh"
+source "$root/scripts/run-local.sh"
+native_host() {
+  host_window || return 1
+  while (( $# )); do
+    case $1 in
+      --dock|--reduced-motion) ;;
+      --session|--project)
+        (( $# >= 2 )) || return 1
+        shift ;;
+      *) return 1 ;; # fixture, help or invalid input
+    esac
+    shift
+  done
+}
+
+controller="$root/scripts/run-local.sh"
+if native_host "$@"; then
+  resolve_host_package
+  controller="$package/bin/starflux"
+fi
 source "$target/run-env.sh"
+export STARFLUX_NATIVE_CONTROLLER="$controller"
 exec "$viewer" "$@"

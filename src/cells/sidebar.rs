@@ -31,14 +31,11 @@ pub(super) fn fit(height: u16, offset: usize, ids: &[&str]) -> usize {
 pub(super) fn list_rows(rows: u16) -> (u16, u16) {
     (4, rows.saturating_sub(2))
 }
-/// Use the same three-node silhouette as the graphical team mark.
-fn group_heading<'a>(id: &str, label: &'a str) -> (&'static str, &'a str) {
-    let team = id.starts_with("team-");
+fn group_heading(label: &str) -> (&'static str, &str) {
     if let Some(name) = label.strip_prefix("▸ ") {
-        (if team { "▸∴" } else { " ⊞" }, name)
+        (" ⊞", name)
     } else {
-        let name = label.strip_prefix("▾ ").unwrap_or(label);
-        (if team { "▾∴" } else { " ⊟" }, name)
+        (" ⊟", label.strip_prefix("▾ ").unwrap_or(label))
     }
 }
 
@@ -209,14 +206,15 @@ impl Workspace {
                 continue;
             }
             if let Some(id) = row.id.strip_prefix("category:") {
-                let hot = self.control(r, format!("categories:toggle:{id}"));
+                let hot = self.control(r, format!("categories:orchestrate:{id}"));
+                self.control(Rect { width: 3, ..r }, format!("categories:toggle:{id}"));
                 let style = if hot {
                     ground.bg(color(&palette.hover))
                 } else {
                     ground
                 };
                 fill(b, r, style);
-                let (mark, name) = group_heading(id, &row.name);
+                let (mark, name) = group_heading(&row.name);
                 let accent = t.portfolio(project.portfolio_index);
                 let ink = if project.failed > 0 {
                     &t.warning
@@ -271,8 +269,12 @@ impl Workspace {
             }
             shown += 1;
             let open = row.id == self.config.workspace;
-            let hot = self.control(r, format!("project:{}", row.id));
-            let manager = project.management.as_ref().is_some_and(|m| m.is_manager);
+            let indent = if row.id.starts_with("orchestrator:") {
+                2
+            } else {
+                0
+            };
+            let hot = self.control(r, crate::categories::row_action(&row.id));
             let style = if open {
                 ground.bg(color(&palette.selection))
             } else if hot {
@@ -285,9 +287,6 @@ impl Workspace {
                 for line in 0..cells {
                     put(b, 0, y + line, 1, "▌", style.fg(color(&t.accent)));
                 }
-            }
-            if manager {
-                put(b, 1, y, 1, "◆", style.fg(color(&t.accent)));
             }
             let working = project.working > 0;
             let phase = crate::shelf::project_phase(project.id, self.wave_phase, reduced) as u16;
@@ -324,7 +323,7 @@ impl Workspace {
             if let Some((mark, tone)) = mark {
                 put(
                     b,
-                    2,
+                    2 + indent,
                     y,
                     1,
                     mark,
@@ -332,13 +331,13 @@ impl Workspace {
                 );
             }
             let base = if open || working { &t.accent } else { &t.fg };
-            let room = content.saturating_sub(5);
+            let room = content.saturating_sub(5 + indent);
             let length = project.name.chars().count();
-            let mut x = 4;
+            let mut x = 4 + indent;
             for (i, c) in project.name.chars().enumerate() {
                 let text = c.to_string();
                 let w = width(&text);
-                if x + w > 4 + room {
+                if x + w > 4 + indent + room {
                     break;
                 }
                 let tint = if working {
@@ -351,7 +350,7 @@ impl Workspace {
                     base.clone()
                 };
                 let mut s = style.fg(color(&tint));
-                if open || manager {
+                if open {
                     s = s.add_modifier(Modifier::BOLD);
                 }
                 put(b, x, y, w, &text, s);
@@ -363,7 +362,7 @@ impl Workspace {
                 crate::shelf::Tone::Accent => &t.accent,
                 crate::shelf::Tone::Muted => &t.muted,
             };
-            put(b, 4, y + 1, room, &detail, style.fg(color(tone)));
+            put(b, 4 + indent, y + 1, room, &detail, style.fg(color(tone)));
             y += cells;
         }
         self.cell_ui.list_end = y;
@@ -422,13 +421,10 @@ impl Workspace {
 mod tests {
     use super::*;
     #[test]
-    fn team_and_portfolio_marks_keep_the_same_label_column() {
-        for (label, team, portfolio) in [("▸ WM", "▸∴", " ⊞"), ("▾ WM", "▾∴", " ⊟")]
-        {
-            assert_eq!(group_heading("team-wm", label), (team, "WM"));
-            assert_eq!(group_heading("saved", label), (portfolio, "WM"));
-            assert_eq!(width(team), 2);
-            assert_eq!(width(portfolio), 2);
+    fn portfolio_marks_keep_the_same_label_column() {
+        for (label, mark) in [("▸ WM", " ⊞"), ("▾ WM", " ⊟")] {
+            assert_eq!(group_heading(label), (mark, "WM"));
+            assert_eq!(width(mark), 2);
         }
     }
 

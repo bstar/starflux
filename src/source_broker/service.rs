@@ -1263,7 +1263,9 @@ mod tests {
         let lock = directory.lock("lock", Duration::ZERO).unwrap();
         assert!(directory.lock("lock", Duration::ZERO).is_err());
         drop(lock);
-        assert!(directory.lock("lock", Duration::ZERO).is_ok());
+        // A concurrent fork can retain the open file description until exec
+        // closes the inherited O_CLOEXEC descriptor.
+        directory.lock("lock", Duration::from_secs(1)).unwrap();
     }
     #[test]
     fn newer_owner_record_cannot_trigger_a_downgrade_or_worker_spawn() {

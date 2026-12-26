@@ -16,8 +16,6 @@ mod frontend_ui;
 mod keyboard_ui;
 #[path = "machine_ui.rs"]
 mod machine_ui;
-#[path = "management_ui.rs"]
-mod management_ui;
 #[path = "pane_ui.rs"]
 mod pane_ui;
 #[path = "plugin_popup_ui.rs"]
@@ -141,6 +139,8 @@ enum Event {
     AttentionUpdated(std::result::Result<Value, String>),
     Selected(u64, String),
     Health(String, usize, Value, Arc<AtomicBool>),
+    Portfolio(String, crate::portfolio_activity::Views),
+    Preview(String),
     Status(String),
     Delivered(String, usize, String),
     AppDelivered(String, u64, String),
@@ -166,6 +166,9 @@ struct AppHost {
 }
 #[derive(Clone)]
 enum Prompt {
+    WorkerNetwork(Box<crate::portfolio_agent::WorkerNetwork>),
+    WorkerNix(Box<crate::portfolio_agent::NixReview>),
+    Preview(Option<Box<crate::portfolio_activity::Request>>),
     Category(Option<String>, u64, Option<String>),
     LinkPlugin(String),
     PluginLink,
@@ -187,6 +190,7 @@ enum Prompt {
     Project,
     RunCommand,
     RenameProject(String),
+    ProjectLocation(Box<Config>),
     RenameTab(usize),
     RenameAgent(usize),
     RecoverTerminal(String, usize, Option<String>),
@@ -268,8 +272,8 @@ pub struct Workspace {
     category_menu_revision: u64,
     category_cursor: usize,
     category_catalog: crate::categories::Catalog,
-    management: crate::management::Board,
     category_projects: Vec<Config>,
+    orchestrators: BTreeMap<String, Config>,
     popup: Option<plugin_popup_ui::Popup>,
     plugin_token: Option<Instant>,
     plugin_data: Value,
@@ -399,6 +403,7 @@ pub struct Workspace {
     transfer: Option<Arc<AtomicBool>>,
     last_frame: Option<(String, Arc<Vec<u8>>)>,
     drop_target: Option<(Config, Option<(String, u64)>)>,
+    preview: String,
     modal: Option<Modal>,
     context_menu: Option<crate::shelf::ContextMenu>,
     pane_drag: Option<crate::panes::Divider>,
@@ -406,6 +411,8 @@ pub struct Workspace {
     selection_target: Option<(String, usize)>,
     selection_serial: u64,
     activity: BTreeMap<String, crate::activity::Activity>,
+    portfolios: crate::portfolio_activity::Views,
+    portfolio_at: Option<Instant>,
     activity_pending: bool,
     activity_at: Instant,
     wave_at: Instant,
@@ -531,8 +538,8 @@ impl Workspace {
             category_menu_revision: 0,
             category_cursor: 0,
             category_catalog: crate::categories::Catalog::default(),
-            management: Default::default(),
             category_projects: Vec::new(),
+            orchestrators: BTreeMap::new(),
             popup: None,
             plugin_token: None,
             plugin_data: json!({}),
@@ -662,6 +669,7 @@ impl Workspace {
             transfer: None,
             last_frame: None,
             drop_target: None,
+            preview: "eve-convex · godvii · Launch or focus existing".into(),
             modal: None,
             context_menu: None,
             pane_drag: None,
@@ -669,6 +677,8 @@ impl Workspace {
             selection_target: None,
             selection_serial: 0,
             activity: BTreeMap::new(),
+            portfolios: Default::default(),
+            portfolio_at: Some(Instant::now() - Duration::from_secs(1)),
             activity_pending: false,
             activity_at: Instant::now() - Duration::from_secs(3),
             wave_at: Instant::now(),
@@ -913,11 +923,30 @@ impl Workspace {
                 .is_some_and(|health| health["native_retirement_available"] == true)
     }
     fn refresh_activity(&mut self) {
+        if self
+            .portfolio_at
+            .is_some_and(|t| t.elapsed() >= Duration::from_millis(500))
+        {
+            self.portfolio_at = None;
+            let (tx, config, catalog) = (
+                self.tx.clone(),
+                self.config.clone(),
+                self.category_catalog.clone(),
+            );
+            std::thread::spawn(move || {
+                let views = crate::portfolio_activity::scan(&config, &catalog);
+                let _ = tx.send(Event::Portfolio(
+                    crate::session_catalog::group(&config),
+                    views,
+                ));
+            });
+        }
         if !self.activity_pending && self.activity_at.elapsed() >= Duration::from_secs(2) {
             self.activity_pending = true;
             let started_ms = self.notification_started_ms;
             self.publish_notification_focus();
-            let projects = self.category_projects.clone();
+            let mut projects = self.category_projects.clone();
+            projects.extend(self.orchestrators.values().cloned());
             let tx = self.tx.clone();
             std::thread::spawn(move || {
                 let activity = crate::activity::inspect(&projects);
@@ -984,7 +1013,7 @@ impl Workspace {
                             .map(str::to_owned)
                             .or_else(|| {
                                 h.action
-                                    .strip_prefix("categories:toggle:")
+                                    .strip_prefix("categories:orchestrate:")
                                     .filter(|id| *id != crate::categories::UNASSIGNED)
                                     .map(|id| format!("category:{id}"))
                             })
@@ -1056,7 +1085,7 @@ impl Workspace {
                     self.note(format!("Move project/portfolio: {error:#}"));
                 }
             } else if let Err(error) = if let Some(id) = drag.id.strip_prefix("category:") {
-                self.category_action(&format!("categories:toggle:{id}"))
+                self.category_action(&format!("categories:orchestrate:{id}"))
                     .map(|_| ())
             } else {
                 self.switch_project(&drag.id)
@@ -1102,10 +1131,18 @@ impl Workspace {
         self.sidebar_visible()
             && !self.reduced_motion
             && self.state.space != Space::Apps
-            && self.projects.iter().any(|p| {
-                let a = self.project_activity(p);
-                a.working > 0 || a.background > 0
-            })
+            && (self
+                .portfolios
+                .values()
+                .any(|v| v.jobs.iter().any(|j| j.active()))
+                || self
+                    .projects
+                    .iter()
+                    .chain(self.orchestrators.values())
+                    .any(|p| {
+                        let a = self.project_activity(p);
+                        a.working > 0 || a.background > 0
+                    }))
     }
     fn project_activity(&self, project: &Config) -> crate::activity::Activity {
         let mut result = if self.activity_at.elapsed() < Duration::from_secs(8) {
@@ -1147,6 +1184,12 @@ impl Workspace {
             if any && project.agent_mux.is_none() {
                 result = native;
             }
+        }
+        if !crate::portfolio_agent::is_space(&project.workspace)
+            && crate::portfolio_agent::locked(&project.workspace)
+        {
+            result.working = result.working.max(1);
+            result.available = true;
         }
         result
     }
@@ -1903,6 +1946,13 @@ impl Workspace {
             .find(|c| c.workspace == id)
             .context("Project not found")?
             .clone();
+        self.switch_space(config)
+    }
+    fn switch_space(&mut self, config: Config) -> Result<()> {
+        if config.workspace == self.config.workspace {
+            return Ok(());
+        }
+        let id = config.workspace.as_str();
         let mut state = self
             .states
             .remove(id)
@@ -2281,6 +2331,10 @@ impl Workspace {
             .as_ref()
             .map(|(_, c, _)| c.clone())
             .unwrap_or(frozen_config);
+        if pane != 32 && crate::portfolio_agent::locked(&config.workspace) {
+            self.note("Project locked while the portfolio worker runs".into());
+            return;
+        }
         let dest_pane = if pane == 32 { 1 } else { pane };
         let canceled = Arc::new(AtomicBool::new(false));
         self.transfer = Some(canceled.clone());
@@ -2403,7 +2457,18 @@ impl Workspace {
             && self.panel_focus.is_none()
             && (!self.cells || (self.cell_ui.terminal_focus && !self.cells_overlay()))
     }
+    fn portfolio_blocks_input(&mut self) -> bool {
+        if self.state.space != Space::Apps && crate::portfolio_agent::locked(&self.config.workspace)
+        {
+            self.note("Project locked while the portfolio worker runs".into());
+            return true;
+        }
+        false
+    }
     fn paste(&mut self, text: String) {
+        if self.portfolio_blocks_input() {
+            return;
+        }
         if text.is_empty() {
             return;
         }
@@ -2577,6 +2642,11 @@ impl Workspace {
         self.embedded_raw(kind);
     }
     fn embedded_raw(&mut self, kind: EmbeddedKind) {
+        if matches!(&kind, EmbeddedKind::Key { .. } | EmbeddedKind::Text { .. })
+            && self.portfolio_blocks_input()
+        {
+            return;
+        }
         if matches!(&kind, EmbeddedKind::Key { .. } | EmbeddedKind::Text { .. }) {
             self.last_typing = Instant::now();
         }
@@ -2728,6 +2798,11 @@ impl Workspace {
         true
     }
     fn direct_input(&mut self, kind: EmbeddedKind) {
+        if matches!(&kind, EmbeddedKind::Key { .. } | EmbeddedKind::Text { .. })
+            && self.portfolio_blocks_input()
+        {
+            return;
+        }
         if self.clipboard_image_key(&kind) {
             return;
         }
@@ -2840,6 +2915,63 @@ impl Workspace {
                 .to_string()
         });
         let fields = match &kind {
+            Prompt::WorkerNetwork(r) => vec![
+                field(
+                    "Trusted local Codex project · new workers only",
+                    r.directory.clone(),
+                ),
+                field(
+                    "All networks and local sockets, beyond Nix · type trust or revoke",
+                    String::new(),
+                ),
+            ],
+            Prompt::WorkerNix(r) if r.package.is_some() => {
+                let ([_, source, status, nix, args], _) = r.package.as_ref().unwrap();
+                vec![
+                    field(
+                        &format!("{} · .#starflux · {status}", r.id),
+                        r.directory.clone(),
+                    ),
+                    field("Pinned executable", nix.clone()),
+                    field("Fixed arguments", args.clone()),
+                    field(
+                        "Source SHA-256 · review expires in 5 minutes",
+                        source.clone(),
+                    ),
+                    field("Type build to approve this package once", String::new()),
+                ]
+            }
+            Prompt::WorkerNix(r) => vec![
+                field(
+                    &format!(
+                        "{} · Trust this directory for local Codex workers only",
+                        r.id
+                    ),
+                    r.directory.clone(),
+                ),
+                field(
+                    &format!(
+                        "flake.nix {} · lock {} · Type prepare, disable or review",
+                        &r.pins[0][..10],
+                        &r.pins[1][..10]
+                    ),
+                    String::new(),
+                ),
+            ],
+            Prompt::Preview(request) => vec![
+                field(
+                    "Workspace (1–99)",
+                    request
+                        .as_ref()
+                        .and_then(|r| r.workspace())
+                        .unwrap_or(2)
+                        .to_string(),
+                ),
+                field(
+                    "Main display (blank only for one display)",
+                    std::env::var("STARFLUX_PREVIEW_MAIN").unwrap_or_default(),
+                ),
+            ],
             Prompt::Category(id, _, _) => vec![field(
                 "Portfolio name",
                 id.as_ref()
@@ -2967,6 +3099,14 @@ impl Workspace {
                 String::new(),
             )],
             Prompt::Deliver => vec![field("File path on this workspace host", String::new())],
+            Prompt::ProjectLocation(project) => vec![field(
+                if project.host.is_some() {
+                    "Directory on SSH host · new sessions only"
+                } else {
+                    "Project directory · new sessions only"
+                },
+                project.directory.clone().unwrap_or_default(),
+            )],
             Prompt::RenameProject(id) => vec![field(
                 "Project display name",
                 self.projects
@@ -3022,10 +3162,10 @@ impl Workspace {
             None
         };
         self.modal = Some(Modal {
+            selected: usize::from(matches!(kind, Prompt::WorkerNetwork(_))),
             kind,
             catalog,
             fields,
-            selected: 0,
             error: String::new(),
             sessions: None,
         });
@@ -3165,6 +3305,76 @@ impl Workspace {
         let mut created = None;
         let result = (|| -> Result<()> {
             match &modal.kind {
+                Prompt::WorkerNetwork(review) => {
+                    ensure!(values[0] == review.directory, "Project path changed");
+                    review.set_network(&crate::project_state::data_root()?, &values[1])?;
+                    self.note(format!("{} · worker network choice saved", review.id));
+                }
+                Prompt::WorkerNix(review) => {
+                    ensure!(values[0] == review.directory, "Project path changed");
+                    if review.package.is_none() && values[1] == "review" {
+                        self.open_prompt(Prompt::WorkerNix(Box::new(review.package_review()?)));
+                        return Ok(());
+                    }
+                    let build = review.package.is_some();
+                    if let Some(([_, source, _, nix, args], _)) = &review.package {
+                        ensure!(
+                            &values[1] == nix && &values[2] == args && &values[3] == source,
+                            "Review changed. Reopen Nix workers"
+                        );
+                    }
+                    let mut cmd = review.command(values.last().unwrap())?;
+                    let id = review.id.clone();
+                    let disable = values[1] == "disable";
+                    let tx = self.tx.clone();
+                    std::thread::Builder::new().spawn(move || {
+                        let result = match cmd.status() {
+                            Ok(status) if status.success() && build => ".#starflux succeeded",
+                            _ if build => ".#starflux failed or review changed",
+                            Ok(status) if status.success() && disable => "disabled",
+                            Ok(status) if status.success() => "ready for new delegations",
+                            _ => "failed · check project lock, pins, desktop Nix daemon and build logs",
+                        };
+                        let _ = tx.send(Event::Status(format!("{id} · Nix workers {result}")));
+                    })?;
+                    self.note("Updating Nix workers…".into());
+                }
+                Prompt::Preview(request) => {
+                    ensure!(
+                        request.is_some()
+                            || crate::portfolio_agent::is_space(&self.config.workspace),
+                        "Open a portfolio first"
+                    );
+                    ensure!(
+                        !self.preview.starts_with("Pending"),
+                        "Preview already pending"
+                    );
+                    let workspace = preview_placement(&values[0], &values[1])?;
+                    let monitor = values[1].clone();
+                    let mut command = preview_command(workspace, &monitor)?;
+                    let tx = self.tx.clone();
+                    let dispatch = move || -> Result<()> {
+                        std::thread::Builder::new().spawn(move || {
+                            let result = command
+                                .output()
+                                .map_err(|_| "Check host launcher availability".to_owned())
+                                .and_then(|output| preview_result(output, workspace, &monitor));
+                            let _ = tx.send(Event::Preview(
+                                result.unwrap_or_else(|e| format!("Failed · {e}")),
+                            ));
+                        })?;
+                        Ok(())
+                    };
+                    if let Some(r) = request {
+                        r.decide(&self.config, Some(dispatch))?;
+                    } else {
+                        dispatch()?;
+                    }
+                    self.preview = format!(
+                        "Pending · checking viewer placement · workspace {}",
+                        values[0]
+                    );
+                }
                 Prompt::Category(id, revision, project) => {
                     let name = values[0].clone();
                     self.category_catalog =
@@ -3369,6 +3579,22 @@ impl Workspace {
                     );
                     self.deliver(self.state.selected(), vec![path]);
                 }
+                Prompt::ProjectLocation(original) => {
+                    let config = project_state::relocate(original, &values[0])?;
+                    if let Some(project) = self
+                        .projects
+                        .iter_mut()
+                        .find(|p| p.workspace == config.workspace)
+                    {
+                        *project = config.clone();
+                    }
+                    if self.config.workspace == config.workspace {
+                        self.config = config;
+                        self.refresh_git(true);
+                    }
+                    self.reload_categories();
+                    self.note("Location saved · running terminals kept their directories".into());
+                }
                 Prompt::RenameProject(id) => {
                     project_state::validate_label(&values[0])?;
                     let mut config = self
@@ -3527,7 +3753,54 @@ impl Workspace {
         }
         Ok(())
     }
+    fn preview_request(&self) -> Option<&crate::portfolio_activity::Request> {
+        self.portfolios
+            .iter()
+            .find(|(group, _)| {
+                crate::portfolio_agent::space_id(&self.config, group) == self.config.workspace
+            })
+            .and_then(|(_, view)| view.request.as_ref())
+            .filter(|r| r.fresh())
+    }
+
+    // Only direct input may decide a Preview. In particular, notices and
+    // controller actions also use action(), so never grant consent there.
+    fn preview_pointer(&mut self, action: &str, button: u8) -> Result<bool> {
+        if !matches!(
+            self.modal.as_ref().map(|m| &m.kind),
+            Some(Prompt::Preview(_))
+        ) || !matches!(action, "preview:launch" | "modal:cancel")
+        {
+            return Ok(false);
+        }
+        if button == 0 {
+            if action == "preview:launch" {
+                self.accept_prompt()?;
+            } else {
+                self.cancel_preview();
+            }
+        }
+        Ok(true)
+    }
+    fn cancel_preview(&mut self) {
+        if let Some(Prompt::Preview(Some(r))) = self.modal.take().map(|m| m.kind)
+            && let Err(e) = r.decide(&self.config, None::<fn() -> Result<()>>)
+        {
+            self.note(e.to_string());
+        }
+    }
     fn modal_key(&mut self, code: String, modifiers: u8) -> Result<()> {
+        if let Some(Prompt::Preview(request)) = self.modal.as_ref().map(|m| &m.kind) {
+            match preview_key(&code, modifiers, request.is_some()) {
+                Some("modal:cancel") => {
+                    self.cancel_preview();
+                    return Ok(());
+                }
+                Some("modal:accept") => return self.accept_prompt(),
+                _ if code == "enter" => return Ok(()),
+                _ => {}
+            }
+        }
         if matches!(
             self.modal.as_ref().map(|m| &m.kind),
             Some(Prompt::TerminateTerminal(..))
@@ -3823,7 +4096,8 @@ impl Workspace {
         }
 
         if let Some(id) = target.and_then(|t| {
-            t.strip_prefix("categories:toggle:")
+            t.strip_prefix("categories:orchestrate:")
+                .or_else(|| t.strip_prefix("categories:toggle:"))
                 .or_else(|| t.strip_prefix("categories:details:"))
         }) {
             let _ = self.category_action(&format!("categories:details:{id}"));
@@ -3850,10 +4124,29 @@ impl Workspace {
                 format!("PROJECT / {}", project.host.as_deref().unwrap_or("local")),
                 vec![
                     item("Rename project…", "", format!("rename-project:{id}")),
-                    self.management_item(id),
+                    item(
+                        "Edit project location…",
+                        "",
+                        format!("project-location:{id}"),
+                    ),
                     item("Machines…", "", "machines:list".into()),
                     item("Plugins…", "", "plugins:list".into()),
                     item("Git worktrees…", "", format!("worktrees:project:{id}")),
+                    item(
+                        "Worker network…",
+                        if project.host.is_some() {
+                            "Local only"
+                        } else if crate::project_state::data_path()
+                            .join(format!("{id}.worker-network"))
+                            .exists()
+                        {
+                            "Trust saved"
+                        } else {
+                            "Off"
+                        },
+                        format!("worker-network:{id}"),
+                    ),
+                    item("Nix workers…", "Local Codex", format!("worker-nix:{id}")),
                     item(
                         "Open terminals",
                         "",
@@ -3876,6 +4169,11 @@ impl Workspace {
                 vec![
                     item("Rename tab…", "", format!("rename-tab:{id}")),
                     item("Focus tab", "", format!("terminal:{id}")),
+                    item(
+                        "Preview Android fixture…",
+                        "Review",
+                        android_action(&self.config, &self.state, id),
+                    ),
                     item("Agent scroll speed…", "", "agent-scroll:menu".into()),
                     item(
                         "Search terminal history",
@@ -3951,6 +4249,10 @@ impl Workspace {
                     ),
                 ]
                 .into_iter()
+                .filter(|item| {
+                    !item.action.starts_with("android:review:")
+                        || (!self.config.remote(id) && android_review(&self.config).is_some())
+                })
                 .filter(|item| {
                     !item.action.starts_with("recover-terminal:")
                         || self.native_retirement_supported(id)
@@ -4202,6 +4504,15 @@ impl Workspace {
         Ok(())
     }
     fn action(&mut self, action: &str) -> Result<()> {
+        if crate::portfolio_agent::is_space(&self.config.workspace)
+            && (matches!(
+                action,
+                "agent:new" | "terminal:new" | "terminal:split" | "view:apps"
+            ) || action.starts_with("agent-resume:"))
+        {
+            self.note("Select a project for terminals, agents and apps".into());
+            return Ok(());
+        }
         if let Some(id) = action.strip_prefix("popup:close:") {
             self.close_popup(id)?;
             return Ok(());
@@ -4472,6 +4783,10 @@ impl Workspace {
             return Ok(());
         }
         if let Some(target) = action.strip_prefix("agent-resume:") {
+            ensure!(
+                !crate::portfolio_agent::locked(&self.config.workspace),
+                "Project locked by portfolio worker"
+            );
             let (pane, run) = target.split_once(':').context("Invalid resume target")?;
             let pane = pane.parse::<usize>()?;
             let _lock = crate::project_sync::transaction(&self.config)?;
@@ -4559,6 +4874,25 @@ impl Workspace {
                 });
                 return Ok(());
             }
+            if let Some(review) = next.as_deref().filter(|a| a.starts_with("android:review:")) {
+                self.context_menu = None;
+                let mut command = android_review_command(
+                    &self.config,
+                    &self.state,
+                    review,
+                    android_review(&self.config).context("Open the named FLUX desktop")?,
+                )?;
+                let mut child = command.spawn()?;
+                let tx = self.tx.clone();
+                std::thread::Builder::new().spawn(move || {
+                    if !child.wait().is_ok_and(|status| status.success()) {
+                        let _ =
+                            tx.send(Event::Status("Android review closed or unavailable".into()));
+                    }
+                })?;
+                self.note("Android license review only · no preview started".into());
+                return Ok(());
+            }
             // These actions validate the originating menu before replacing it.
             if let Some(next) = next.as_deref().filter(|a| {
                 a.starts_with("terminal-link:")
@@ -4573,6 +4907,14 @@ impl Workspace {
             if let Some(next) = next {
                 self.action(&next)?;
             }
+            return Ok(());
+        }
+        if matches!(action, "modal:cancel" | "modal:accept" | "preview:launch")
+            && matches!(
+                self.modal.as_ref().map(|m| &m.kind),
+                Some(Prompt::Preview(_))
+            )
+        {
             return Ok(());
         }
         if action == "modal:cancel" {
@@ -4626,6 +4968,12 @@ impl Workspace {
             return self.submit_prompt(true);
         }
         if action == "modal:accept" {
+            if matches!(
+                self.modal.as_ref().map(|m| &m.kind),
+                Some(Prompt::WorkerNix(_) | Prompt::WorkerNetwork(_))
+            ) {
+                return Ok(());
+            }
             return self.accept_prompt();
         }
         if let Some(index) = action.strip_prefix("modal:field:") {
@@ -4640,11 +4988,39 @@ impl Workspace {
         if self.modal.is_some() {
             return Ok(());
         }
-        if let Some(command) = action.strip_prefix("manage:") {
-            return self.management_action(command);
-        }
         if let Some(id) = action.strip_prefix("close-project:") {
             return self.close_project(id);
+        }
+        if let Some(id) = action.strip_prefix("worker-network:") {
+            let project = self
+                .projects
+                .iter()
+                .find(|p| p.workspace == id)
+                .context("Unknown project")?;
+            self.open_prompt(Prompt::WorkerNetwork(Box::new(
+                crate::portfolio_agent::WorkerNetwork::new(project)?,
+            )));
+            return Ok(());
+        }
+        if let Some(id) = action.strip_prefix("worker-nix:") {
+            let project = self
+                .projects
+                .iter()
+                .find(|p| p.workspace == id)
+                .context("Unknown project")?;
+            let review = crate::portfolio_agent::NixReview::new(project)?;
+            self.open_prompt(Prompt::WorkerNix(Box::new(review)));
+            return Ok(());
+        }
+        if let Some(id) = action.strip_prefix("project-location:") {
+            let project = self
+                .projects
+                .iter()
+                .find(|p| p.workspace == id)
+                .context("Unknown project")?
+                .clone();
+            self.open_prompt(Prompt::ProjectLocation(Box::new(project)));
+            return Ok(());
         }
         if let Some(id) = action.strip_prefix("rename-project:") {
             self.open_prompt(Prompt::RenameProject(id.into()));
@@ -4792,6 +5168,14 @@ impl Workspace {
             | "projects:sort:activity" => {
                 self.category_action("categories:manage")?;
             }
+            "preview:open" if crate::portfolio_agent::is_space(&self.config.workspace) => {
+                if self.preview.starts_with("Pending") {
+                    self.note(self.preview.clone());
+                } else {
+                    let request = self.preview_request().cloned().map(Box::new);
+                    self.open_prompt(Prompt::Preview(request));
+                }
+            }
             "git:details" => {
                 self.release();
                 self.context_menu = None;
@@ -4894,6 +5278,10 @@ impl Workspace {
                 self.refresh_kitty_fonts();
             }
             "agent:new" => {
+                ensure!(
+                    !crate::portfolio_agent::locked(&self.config.workspace),
+                    "Project locked by portfolio worker"
+                );
                 self.release();
                 let mut state = self.state.clone();
                 state.add_agent()?;
@@ -4921,6 +5309,10 @@ impl Workspace {
                 self.set_space(Space::Agent);
             }
             "terminal:new" => {
+                ensure!(
+                    !crate::portfolio_agent::locked(&self.config.workspace),
+                    "Project locked by portfolio worker"
+                );
                 self.release();
                 self.state.add_terminal()?;
                 self.ensure_sessions();
@@ -4928,6 +5320,10 @@ impl Workspace {
                 self.save()
             }
             "terminal:split" => {
+                ensure!(
+                    !crate::portfolio_agent::locked(&self.config.workspace),
+                    "Project locked by portfolio worker"
+                );
                 self.release();
                 self.state.toggle_split()?;
                 self.ensure_sessions();
@@ -5130,28 +5526,13 @@ impl Workspace {
         category_rows
             .iter()
             .map(|r| {
-                let mut a = r
+                let a = r
                     .project
                     .as_ref()
+                    .filter(|_| r.worker.is_none())
                     .map(|c| self.project_activity(c))
                     .unwrap_or_default();
-                if r.project.is_none() {
-                    a.failed = r.attention;
-                    a.working = r.working;
-                }
-                crate::shelf::ProjectTab {
-                    portfolio_index: r.portfolio_index,
-                    failed: a.failed,
-                    id: &r.id,
-                    name: &r.name,
-                    host: &r.detail,
-                    management: self.management.summary(&r.id, &self.category_projects),
-                    working: a.working,
-                    waiting: a.waiting,
-                    running: a.running,
-                    questions: a.questions,
-                    background: a.background,
-                }
+                r.tab(a)
             })
             .collect()
     }
@@ -5336,6 +5717,7 @@ impl Workspace {
             })
             .collect();
         let modal = self.modal.as_ref().map(|m| crate::shelf::Modal {
+            preview_hint: m.kind.preview_hint(),
             end_terminal: matches!(m.kind, Prompt::TerminateTerminal(..)),
             catalog_available: m.catalog.is_some(),
             applications: m.catalog.as_ref().filter(|c| c.visible).map(|c| {
@@ -5369,6 +5751,11 @@ impl Workspace {
                 }
             }),
             title: match &m.kind {
+                Prompt::WorkerNetwork(_) => "Allow network + local sockets beyond Nix?",
+                Prompt::WorkerNix(r) if r.package.is_some() => "Approve local .#starflux package",
+                Prompt::WorkerNix(_) => "Nix workers · prepare .#default or review .#starflux",
+                Prompt::Preview(Some(_)) => "Requested · eve-convex · godvii",
+                Prompt::Preview(None) => "eve-convex · godvii",
                 Prompt::Category(_, _, _) => "Portfolio",
                 Prompt::PluginLink => "Open link with plugin",
                 Prompt::LinkPlugin(_) => "Link plugin / initially disabled",
@@ -5392,6 +5779,7 @@ impl Workspace {
                 Prompt::RenameSession(_, _) => "Rename session",
                 Prompt::DeleteSession(_) => "Delete session and stop owned programs",
                 Prompt::Deliver => "Deliver a file",
+                Prompt::ProjectLocation(_) => "Edit project location",
                 Prompt::RenameProject(_) => "Rename project",
                 Prompt::RenameTab(_) => "Rename terminal tab",
                 Prompt::RenameAgent(_) => "Rename agent",
@@ -5424,6 +5812,21 @@ impl Workspace {
             .pending_hint()
             .or_else(|| self.panel_hint())
             .or_else(|| self.terminal_review_hint());
+        let preview = self
+            .portfolios
+            .iter()
+            .find_map(|(group, view)| {
+                let launch = view.launch.as_ref()?;
+                (crate::portfolio_agent::space_id(&self.config, group) == self.config.workspace)
+                    .then_some(launch)
+            })
+            .map(|launch| {
+                if self.preview.starts_with("Pending") {
+                    format!("GUI pending · {launch}")
+                } else {
+                    launch.clone()
+                }
+            });
         let model = crate::shelf::Model {
             app_view: self.app_view_available,
             project: &self.config.workspace,
@@ -5487,6 +5890,10 @@ impl Workspace {
             plugin_overlay: self.state.plugin_overlay.is_some(),
             agent_name,
             agent_state,
+            preview_review: self.preview_request().is_some(),
+            preview: preview
+                .as_deref()
+                .unwrap_or("eve-convex · Launch or focus existing"),
             status: keyboard_status.as_deref().unwrap_or(&self.status),
             apps,
             app_desktop: self
@@ -6107,6 +6514,7 @@ impl Workspace {
                     }
                     Input::Pointer {
                         action,
+                        button,
                         pixel,
                         x,
                         y,
@@ -6124,7 +6532,17 @@ impl Workspace {
                             .rev()
                             .find(|h| h.rect.contains(point[0] as u16, point[1] as u16))
                             .map(|h| h.action.clone());
-                        if let Some(action) = action {
+                        if button == 0
+                            && action.as_deref() == Some("modal:accept")
+                            && matches!(
+                                self.modal.as_ref().map(|m| &m.kind),
+                                Some(Prompt::WorkerNix(_) | Prompt::WorkerNetwork(_))
+                            )
+                        {
+                            self.accept_prompt()?;
+                        } else if let Some(action) = action
+                            && !self.preview_pointer(&action, button)?
+                        {
                             self.action(&action)?
                         }
                     }
@@ -6654,6 +7072,20 @@ impl Controller for Workspace {
                         self.effects.push(ServerMessage::Clipboard { text });
                     }
                 }
+                Event::Portfolio(session, views) => {
+                    self.portfolio_at = Some(Instant::now());
+                    if session == crate::session_catalog::group(&self.config) {
+                        crate::portfolio_activity::refresh(&mut self.portfolios, views);
+                        if let Some(modal) = &mut self.modal
+                            && let Prompt::Preview(Some(r)) = &modal.kind
+                            && !r.current(&self.portfolios)
+                        {
+                            modal.error =
+                                "Request expired, changed or handled elsewhere. Close to refresh."
+                                    .into();
+                        }
+                    }
+                }
                 Event::Activity(activity, scan) => {
                     let count_changed = self.attention_unread != scan.unread.len();
                     self.attention_unread = scan.unread.len();
@@ -6715,7 +7147,11 @@ impl Controller for Workspace {
                     }
                 }
                 Event::TerminalHistory(project, pane, epoch, token, result) => {
-                    if let Some(config) = self.projects.iter().find(|p| p.workspace == project)
+                    if let Some(config) = self
+                        .projects
+                        .iter()
+                        .chain([&self.config])
+                        .find(|p| p.workspace == project)
                         && let Ok(state) = ProjectState::load(config)
                         && state.terminal_epochs.get(&pane) == epoch.as_ref()
                         && state.terminal_ids().contains(&pane)
@@ -6907,6 +7343,10 @@ impl Controller for Workspace {
                         self.health.insert((project, pane), value);
                     }
                 }
+                Event::Preview(status) => {
+                    self.preview = status.clone();
+                    self.note(status);
+                }
                 Event::Status(status) => self.status = status,
                 Event::Delivered(project, pane, path) => {
                     self.transfer = None;
@@ -7020,7 +7460,11 @@ impl Controller for Workspace {
                         .get(&key.0)
                         .is_none_or(|s| s.save_terminal_screens)
                 })
-                && let Some(config) = self.projects.iter().find(|c| c.workspace == key.0)
+                && let Some(config) = self
+                    .projects
+                    .iter()
+                    .chain([&self.config])
+                    .find(|c| c.workspace == key.0)
                 && let Some(health) = self.health.get(key).filter(|h| h["alive"] == true)
             {
                 let epoch = self.session_epochs.get(key).cloned().flatten();
@@ -7369,11 +7813,17 @@ impl Controller for Workspace {
                 let apps=self.app_hosts.iter().filter(|(_,h)|h.config.workspace==self.config.workspace).map(|(key,h)|json!({"key":key,"host":h.config.host,"connected":h.client.connected.load(Ordering::Acquire),"transport_pid":h.client.transport_pid(),"worker_pid":*h.client.pid.lock().unwrap(),"windows":h.windows,"layout":h.layout,"selected":h.selected,"focus_known":h.focus_known})).collect::<Vec<_>>();
                 let sessions=self.state.terminal_ids().into_iter().map(|i| { let health=self.health.get(&(self.config.workspace.clone(),self.config.canonical_pane(i))); json!({"pane":i,"agent":health.is_some_and(|h| h["agent"].as_str().is_some() && h["alive"]==true),"health":health}) }).collect::<Vec<_>>();
                 let mut snapshot = json!({"workspace":self.workspace_id,"active_project":self.config.workspace,"project_label":self.config.label,"project_activity":self.projects.iter().map(|p|(&p.workspace,self.project_activity(p))).collect::<BTreeMap<_,_>>(),"wave_phase":self.wave_phase,"reduced_motion":self.reduced_motion,"collection":self.config.collection,"project_order":self.projects.iter().map(|p|&p.workspace).collect::<Vec<_>>(),"project_page":self.project_offset,"project_navigation":{"kind":"sidebar","sort":if self.navigation.recent{"recent"}else{"manual"},"high_first":self.navigation.high_first,"hover":self.sort_hover,"mode_hover":self.sort_mode_hover,"manual_order":self.navigation.manual_order,"dragging":self.project_drag.as_ref().filter(|d|d.moved).map(|d|&d.id),"last_activity":self.projects.iter().map(|p|(&p.workspace,self.navigation.last_activity(&p.workspace))).collect::<BTreeMap<_,_>>(),"scroll":self.project_offset,"visible":self.projects.iter().skip(self.project_offset).take(self.project_page_size).map(|p|&p.workspace).collect::<Vec<_>>(),"sidebar_width":self.shelf_layout().sidebar.width},"agent_mux_read_only":false,"agent_mux_live_attachment":self.config.agent_mux.is_some(),"controller_pid":std::process::id(),"panes":panes,"active":self.state.selected(),"status":self.status,"terminal_presentation":{"fps":self.settings.fps,"transport":self.terminal_transport,"app_video":if self.video_capable && !self.video_failed{"h264-60fps"}else{"frames"},"app_video_packets":self.video.counters().0,"app_video_credits":self.video.counters().1,"app_shared_frames":self.active_app.as_ref().and_then(|k|self.app_hosts.get(k)).is_some_and(|h|h.client.shared_frames.load(Ordering::Acquire)),"burst_fps":if self.settings.fps>=60{125}else{30},"canvas":[self.shelf_layout().canvas.width,self.shelf_layout().canvas.height],"frame":self.desktop.as_ref().and_then(|d|d.latest.lock().unwrap().as_ref().map(|f|[f.width,f.height])),"kitty_configuration":"user"},"audio":{"capable":self.audio_capable,"muted":self.navigation.audio_muted,"active":self.audio_route.as_ref().map(|r|&r.key),"epoch":self.audio_epoch,"blocks_sent":self.audio_route.as_ref().map(|r|r.sent),"credits":self.audio_route.as_ref().map(|r|r.credits),"failed":self.audio_failed},"terminal_typography":self.typography,"terminal_renderer":if self.desktop.is_none(){"native-kitty"}else{"kitty-pixels-legacy"},"direct_terminals":self.terminals.iter().filter(|((p,_),_)|p==&self.config.workspace).map(|((_,pane),t)|json!({"pane":pane,"attachment_pid":t.pid,"exited":t.exited,"reviewing":t.review_status().is_some(),"text":t.text(),"terminal_metadata":t.metadata_diagnostics()})).collect::<Vec<_>>(),"desktop":{"width":self.settings.width,"height":self.settings.height,"windows":self.windows.len(),"project_windows":self.windows.iter().filter(|w|w.app_id.starts_with(&format!("starflux-{}-p",self.config.workspace))).collect::<Vec<_>>()},"sessions":sessions,"project_state":self.state,"apps":apps,"drop_enabled":self.drop_enabled,"history":self.history,"git":self.git_status(),"git_open":self.git_open,"git_scroll":self.git_scroll,"context_menu":self.context_menu.as_ref().map(|m|json!({"title":m.title,"bounds":m.bounds(self.viewport.width as u16,self.viewport.height as u16),"selected":m.selected,"items":m.items.iter().map(|i|json!({"label":i.label,"action":i.action})).collect::<Vec<_>>()})),"modal_open":self.modal.is_some(),"modal_field":self.modal.as_ref().map(|m|m.selected),"application_picker":self.modal.as_ref().and_then(|m|m.catalog.as_ref()).map(|c|json!({"source":c.source,"status":c.status,"query":c.query.text(),"count":c.apps.len(),"selected":c.selected,"matches":c.matches().into_iter().map(|i|&c.apps[i]).collect::<Vec<_>>()})),"appearance":{"treatment":"app-shelf","borders":"single","theme":self.config.theme,"tokens":self.appearance},"viewport":self.viewport});
-                snapshot["management"] = json!(self.management);
+                for (group, view) in &self.portfolios {
+                    for j in &view.jobs {
+                        if let Some(project) = snapshot["project_activity"].get_mut(&j.project) {
+                            project["worker"] = json!({"portfolio":group,"summary":j.detail(crate::portfolio_activity::now())});
+                        }
+                    }
+                }
                 snapshot["appearance"] = json!(self.appearance);
                 snapshot["terminal_font"] = json!({"family":self.fonts.family,"millipoints":self.native_font_points,"controls_available":self.fonts.available});
                 snapshot["modal_error"] = json!(self.modal.as_ref().map(|m| &m.error));
-                snapshot["categories"] = json!({"catalog":self.category_catalog,"collapsed":self.navigation.collapsed_categories,"rows":self.category_rows().iter().map(|r|json!({"id":r.id,"name":r.name,"summary":r.detail})).collect::<Vec<_>>()});
+                snapshot["categories"] = json!({"catalog":self.category_catalog,"collapsed":self.navigation.collapsed_categories,"rows":self.category_rows().iter().map(|r|json!({"id":r.id,"name":r.name,"summary":r.worker.as_ref().unwrap_or(&r.detail)})).collect::<Vec<_>>()});
                 snapshot["graphical_render"] = self.graphical_cache.statistics();
                 snapshot["terminal_presentation"]["queued_cell_frames"] = json!(
                     self.effects
@@ -7779,6 +8229,39 @@ fn word_edit(code: &str, modifiers: u8) -> (String, u8) {
 mod tests {
     use super::*;
     #[test]
+    fn portfolio_worker_network_selection_is_explicit_and_local() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let projects = tmp.path().join("state");
+        let directory = tmp.path().join("checkout");
+        std::fs::create_dir(&projects)?;
+        std::fs::create_dir(&directory)?;
+        let mut config: Config = serde_json::from_value(serde_json::json!({
+            "workspace":"demo", "directory":directory, "executable":"starflux"
+        }))?;
+        let save =
+            |c: &Config| std::fs::write(projects.join("demo.json"), serde_json::to_vec(c).unwrap());
+        save(&config)?;
+        let review = crate::portfolio_agent::WorkerNetwork::new(&config)?;
+        let path = review.network_path(&projects);
+        for choice in ["", "prepare", "true", "trust extra"] {
+            assert!(review.set_network(&projects, choice).is_err());
+            assert!(!path.exists());
+        }
+        review.set_network(&projects, "trust")?;
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&std::fs::read(&path)?)?,
+            serde_json::json!(["demo", directory])
+        );
+        review.set_network(&projects, "revoke")?;
+        assert!(!path.exists());
+        config.host = Some("remote".into());
+        save(&config)?;
+        assert!(review.set_network(&projects, "trust").is_err());
+        assert!(!path.exists());
+        Ok(())
+    }
+
+    #[test]
     fn sidebar_slide_reverses_without_jumping_and_finishes_in_180ms() {
         let started = Instant::now();
         let closing = SidebarSlide { started, from: 1. };
@@ -7921,7 +8404,7 @@ fn placeholder_frame(
 }
 
 /// `~` and `~/…` as the user's home directory; other paths unchanged.
-fn home_path(text: &str) -> std::path::PathBuf {
+pub(crate) fn home_path(text: &str) -> std::path::PathBuf {
     let home = || std::env::var_os("HOME").map(std::path::PathBuf::from);
     match text.strip_prefix('~') {
         Some("") => home().unwrap_or_else(|| text.into()),
@@ -7946,6 +8429,342 @@ mod home_path_tests {
         assert_eq!(
             super::home_path("/srv/x"),
             std::path::PathBuf::from("/srv/x")
+        );
+    }
+}
+
+fn android_action(config: &Config, state: &ProjectState, id: usize) -> String {
+    format!(
+        "android:review:{}:{id}:{:?}",
+        config.workspace,
+        state.terminal_epochs.get(&id)
+    )
+}
+
+fn android_review_command(
+    config: &Config,
+    state: &ProjectState,
+    review: &str,
+    wrapper: &str,
+) -> Result<std::process::Command> {
+    ensure!(
+        config.host.is_none()
+            && state
+                .terminal_ids()
+                .iter()
+                .any(|&id| android_action(config, state, id) == review),
+        "Terminal changed. Reopen the tab menu"
+    );
+    let mut command = crate::host_env::command(wrapper);
+    command
+        .arg(&config.workspace)
+        .env_remove("EVE_ANDROID_LICENSE_ACCEPTED");
+    Ok(command)
+}
+
+fn android_review(config: &Config) -> Option<&'static str> {
+    let home = std::path::PathBuf::from(std::env::var_os("HOME")?);
+    if config.host.is_some()
+        || !android_session(&home, &config.workspace, config.directory.as_deref()?)
+    {
+        return None;
+    }
+    option_env!("STARFLUX_ANDROID_REVIEW")
+}
+
+fn android_session(home: &std::path::Path, workspace: &str, directory: &str) -> bool {
+    let Some(account) = home.ancestors().nth(3) else {
+        return false;
+    };
+    let Some(slot @ ("a" | "b")) = workspace.strip_prefix("flux-") else {
+        return false;
+    };
+    home.is_absolute()
+        && home == account.join(".flux-pair").join(workspace).join("home")
+        && std::path::Path::new(directory)
+            == account
+                .join(".flux-preview-trees")
+                .join(format!("eve-{slot}"))
+}
+
+impl Prompt {
+    fn preview_hint(&self) -> Option<&'static str> {
+        match self {
+            Self::Preview(Some(_)) => Some("Click required to launch"),
+            Self::Preview(None) => Some("Launch or focus existing"),
+            _ => None,
+        }
+    }
+}
+
+fn preview_key(code: &str, modifiers: u8, requested: bool) -> Option<&'static str> {
+    match (code, modifiers) {
+        ("enter", 0 | 2) if !requested => Some("modal:accept"),
+        ("escape", _) => Some("modal:cancel"),
+        _ => None,
+    }
+}
+
+fn preview_placement(workspace: &str, monitor: &str) -> Result<u8> {
+    ensure!(
+        workspace.bytes().all(|b| b.is_ascii_digit()),
+        "Choose workspace 1–99"
+    );
+    let workspace = workspace.parse::<u8>().context("Choose workspace 1–99")?;
+    ensure!((1..=99).contains(&workspace), "Choose workspace 1–99");
+    ensure!(
+        monitor.len() <= 64
+            && !monitor.starts_with('-')
+            && monitor
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c)),
+        "Enter a monitor connector such as DP-1"
+    );
+    Ok(workspace)
+}
+fn preview_desktop(runtime: &std::path::Path, display: &str, hyprland: bool) -> bool {
+    use std::os::unix::fs::{FileTypeExt, MetadataExt};
+    if !runtime.is_absolute() || display.is_empty() || display.contains('/') {
+        return false;
+    }
+    let control = runtime.join(format!("starwm-{display}.sock"));
+    if hyprland {
+        return matches!(control.try_exists(), Ok(false));
+    }
+    let owned = |path: &std::path::Path| {
+        path.symlink_metadata()
+            .is_ok_and(|m| m.file_type().is_socket() && m.uid() == unsafe { libc::getuid() })
+    };
+    display
+        .strip_prefix("wayland-")
+        .is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
+        && owned(&runtime.join(display))
+        && owned(&control)
+}
+
+fn preview_command(workspace: u8, monitor: &str) -> Result<std::process::Command> {
+    ensure!(
+        std::fs::read_to_string("/proc/sys/kernel/hostname")?.trim() == "godvii"
+            && preview_desktop(
+                std::path::Path::new(&std::env::var("XDG_RUNTIME_DIR")?),
+                &std::env::var("WAYLAND_DISPLAY")?,
+                std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_some_and(|s| !s.is_empty()),
+            ),
+        "Open STAR/FLUX on the outer godvii STAR/WM or Hyprland desktop"
+    );
+    crate::portfolio_activity::pins(std::path::Path::new(crate::portfolio_activity::ROOT))?;
+    let nix =
+        option_env!("STARFLUX_PREVIEW_NIX").context("Use the Nix-packaged STAR/FLUX host app")?;
+    Ok(preview_dispatch(nix, workspace, monitor))
+}
+
+fn preview_dispatch(nix: &str, workspace: u8, monitor: &str) -> std::process::Command {
+    let mut cmd = std::process::Command::new(nix);
+    use crate::portfolio_activity::ROOT;
+    cmd.current_dir(ROOT)
+        .env("PWD", ROOT)
+        .args([
+            "run",
+            "--no-update-lock-file",
+            "--impure",
+            ".#preview",
+            "--",
+            "--launch",
+            "--workspace",
+        ])
+        .arg(workspace.to_string())
+        .stdin(std::process::Stdio::null());
+    if !monitor.is_empty() {
+        cmd.args(["--main", monitor]);
+    }
+    cmd
+}
+
+fn preview_result(
+    output: std::process::Output,
+    expected_workspace: u8,
+    expected_monitor: &str,
+) -> std::result::Result<String, String> {
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let report: Value = stdout
+        .lines()
+        .last()
+        .and_then(|line| serde_json::from_str(line).ok())
+        .unwrap_or_default();
+    if output.status.success()
+        && report["status"] == "viewer-placed"
+        && let Some(monitor) = report["monitor"].as_str()
+        && let Some(workspace) = report["workspace"].as_u64()
+        && workspace == u64::from(expected_workspace)
+        && !monitor.is_empty()
+        && (expected_monitor.is_empty() || monitor == expected_monitor)
+        && preview_placement(&workspace.to_string(), monitor).is_ok()
+        && report["pid"].as_u64().is_some_and(|pid| pid > 0)
+        && report["address"]
+            .as_str()
+            .and_then(|s| s.strip_prefix("0x"))
+            .is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_hexdigit()))
+    {
+        return Ok(format!(
+            "Viewer placement verified · workspace {workspace} · Android unchecked"
+        ));
+    }
+    Err("Placement unverified · check launcher and latest attempt time".into())
+}
+
+#[cfg(test)]
+mod preview_tests {
+    use super::*;
+    use std::os::unix::process::ExitStatusExt;
+
+    #[test]
+    fn android_review_is_bound_to_the_menu_target_and_never_approves() {
+        let mut config: Config = serde_json::from_value(json!({
+            "workspace":"flux-a", "directory":"/user/.flux-preview-trees/eve-a",
+            "executable":"starflux"
+        }))
+        .unwrap();
+        let mut state = ProjectState::default();
+        let review = android_action(&config, &state, 0);
+        let command =
+            |c: &Config, s: &ProjectState| android_review_command(c, s, &review, "/review");
+        let cmd = command(&config, &state).unwrap();
+        assert_eq!(cmd.get_args().collect::<Vec<_>>(), ["flux-a"]);
+        assert!(
+            cmd.get_envs()
+                .any(|(k, v)| k == "EVE_ANDROID_LICENSE_ACCEPTED" && v.is_none())
+        );
+        config.host = Some("remote".into());
+        assert!(command(&config, &state).is_err());
+        config.host = None;
+        config.workspace = "flux-b".into();
+        assert!(command(&config, &state).is_err());
+        config.workspace = "flux-a".into();
+        state.terminal_epochs.insert(0, "replacement".into());
+        assert!(command(&config, &state).is_err());
+        state.terminal_epochs.clear();
+        state.terminals.clear();
+        assert!(command(&config, &state).is_err());
+    }
+
+    #[test]
+    fn android_preview_menu_requires_matching_named_tree() {
+        for slot in ["a", "b"] {
+            let name = format!("flux-{slot}");
+            let home = std::path::PathBuf::from(format!("/user/.flux-pair/{name}/home"));
+            let tree = format!("/user/.flux-preview-trees/eve-{slot}");
+            assert!(android_session(&home, &name, &tree));
+            assert!(!android_session(&home, "portfolio", &tree));
+            assert!(!android_session(&home, &name, "/other"));
+            assert!(!android_session(
+                std::path::Path::new("/user"),
+                &name,
+                &tree
+            ));
+            assert!(!android_session(
+                &home,
+                &name,
+                &tree.replace("/user", "/other")
+            ));
+        }
+    }
+
+    #[test]
+    fn preview_desktop_requires_matching_parent() -> Result<()> {
+        use std::os::unix::net::UnixListener;
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        let _display = UnixListener::bind(root.join("wayland-0"))?;
+        let _nested = UnixListener::bind(root.join("starwm-wayland-1.sock"))?;
+        assert!(!preview_desktop(root, "wayland-0", false));
+        assert!(preview_desktop(root, "wayland-0", true));
+        let _parent = UnixListener::bind(root.join("starwm-wayland-0.sock"))?;
+        assert!(preview_desktop(root, "wayland-0", false));
+        assert!(!preview_desktop(root, "wayland-0", true));
+        assert!(!preview_desktop(root, "../wayland-0", false));
+        Ok(())
+    }
+
+    #[test]
+    fn preview_keyboard_actions() {
+        for key in ["tab", "backtab", "2", "space"] {
+            assert_eq!(preview_key(key, 0, false), None);
+        }
+        assert_eq!(preview_key("escape", 0, true), Some("modal:cancel"));
+        for modifiers in [0, 2] {
+            assert_eq!(preview_key("enter", modifiers, true), None);
+            assert_eq!(preview_key("enter", modifiers, false), Some("modal:accept"));
+        }
+    }
+
+    #[test]
+    fn preview_rejects_options_and_invalid_workspaces() {
+        assert_eq!(preview_placement("7", "DP-1").unwrap(), 7);
+        for (workspace, monitor) in [
+            ("+2", ""),
+            ("0", ""),
+            ("100", ""),
+            ("2", "--launch"),
+            ("2", "DP-1;cmd"),
+        ] {
+            assert!(preview_placement(workspace, monitor).is_err());
+        }
+    }
+
+    #[test]
+    fn preview_dispatch_is_fixed_to_the_host_profile() {
+        let cmd = preview_dispatch("/test/nix", 7, "DP-1");
+        assert_eq!(
+            cmd.get_current_dir().unwrap().to_str(),
+            Some("/home/bstar/projects/star/starflux")
+        );
+        assert_eq!(
+            cmd.get_args().collect::<Vec<_>>(),
+            [
+                "run",
+                "--no-update-lock-file",
+                "--impure",
+                ".#preview",
+                "--",
+                "--launch",
+                "--workspace",
+                "7",
+                "--main",
+                "DP-1"
+            ]
+        );
+        assert_eq!(
+            preview_dispatch("/test/nix", 2, "")
+                .get_args()
+                .last()
+                .unwrap(),
+            "2"
+        );
+    }
+
+    #[test]
+    fn preview_requires_verified_placement() {
+        let result = |code, text: &str| {
+            preview_result(
+                std::process::Output {
+                    status: std::process::ExitStatus::from_raw(code),
+                    stdout: text.as_bytes().to_vec(),
+                    stderr: vec![],
+                },
+                4,
+                "DP-1",
+            )
+        };
+        let placed =
+            r#"{"status":"viewer-placed","pid":42,"address":"0x1","monitor":"DP-1","workspace":4}"#;
+        assert!(result(0, placed).unwrap().contains("workspace 4"));
+        assert!(result(256, placed).is_err());
+        assert!(result(0, &placed.replace("DP-1", "DP-2")).is_err());
+        assert!(result(0, &placed.replace(":4}", ":5}")).is_err());
+        assert!(result(0, r#"{"status":"started-unverified"}"#).is_err());
+        assert_eq!(
+            result(256, r#"{"reason":"occupied"}"#).unwrap_err(),
+            "Placement unverified · check launcher and latest attempt time"
         );
     }
 }

@@ -47,7 +47,6 @@ mod kitty_selection;
 mod latency_trace;
 mod layout_snapshots;
 mod machines;
-mod management;
 mod native_backend;
 mod native_links;
 mod native_protocol;
@@ -68,6 +67,7 @@ mod plugin_popup;
 mod plugin_runner;
 mod plugin_store;
 mod plugins;
+mod portfolio_activity;
 mod portfolio_agent;
 mod presentation;
 mod program_resume;
@@ -355,7 +355,7 @@ fn run() -> Result<()> {
             .context("Could not run the STAR/FLUX provider hook with python3");
     }
     if raw.get(1).is_some_and(|arg| arg == "manage") {
-        return management::run(&raw[2..]);
+        anyhow::bail!("Project teams have retired. Open the portfolio heading to delegate work.");
     }
     if raw.get(1).is_some_and(|arg| arg == "agent") {
         let outcome = agent_cli::run(&raw[2..])?;
