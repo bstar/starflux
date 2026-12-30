@@ -43,6 +43,7 @@ fn event(event: &starcore::crossterm::event::Event) -> Option<Input> {
     }
 }
 fn main() -> Result<()> {
+    unsafe { font_frontend::initialize_starport_font() };
     match run() {
         Err(error) if error.to_string() == "Graphical session: STARFLUX_RELOAD_UI" => Ok(()),
         result => {

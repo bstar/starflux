@@ -1,20 +1,23 @@
 # Git worktrees
 
-Press **Ctrl+B**, release it, then **Shift+W** to open the repository's worktree picker. **Git worktrees…** is also in each project's right-click menu. Both graphical and cells presentations support the picker, forms and confirmation, including when Git and terminals run on an SSH project host.
-
-The picker lists the primary checkout and linked worktrees together, with branches, paths and lock state. Select a worktree to open its project or inspect removal options. Missing/prunable entries are shown for diagnosis; this interface does not implicitly prune or repair them.
+Press **Ctrl+B**, release it, then **Shift+W** to open the repository’s worktree
+picker. It lists the primary checkout and linked worktrees together with their
+branches, paths and lock states. Select a worktree to open its containing folder
+or inspect removal options. Missing and prunable entries remain visible.
 
 ## Create and open
 
 Choose **Create & open worktree…**, enter a new branch name and an optional path/base. A blank path creates a sibling of the primary checkout with a name derived from the repository and branch. A blank base uses HEAD. The parent directory must already exist; an existing destination is rejected. Creation uses `git worktree add -b` at a verified commit and never resets another checkout, copies uncommitted edits, stashes changes or overwrites an existing branch.
 
-The new project stays on the source project's host and in its saved session. Its display name includes the repository project and branch. The worktree picker provides the repository grouping; the sidebar preserves its existing manual ordering. Each worktree gets its own terminal sessions and App Space state. Creation starts a fresh shell; it does not restart the repository's agents or reuse its running apps.
+A worktree inside a registered folder joins the project map. Opening it
+refreshes the map and returns to the folder’s sessions without starting a
+shell in the checkout. You can copy the checkout path or full HEAD commit
+ID from the worktree menu.
 
-Opening an already-associated worktree in the same saved session reattaches its project and terminal processes. A second saved session gets its own project association. Existing projects in a linked worktree can be associated without changing their project identity or configured subdirectory. If that session has no primary-repository project, STAR/FLUX records one as the return destination; it does not start its shell until it is opened.
-
-Only the requesting view switches on completion. If you navigate to another project while creation/opening runs, the worktree is saved and its status is reported without stealing your new selection. Other views discover the project without changing focus.
-
-The worktree detail menu can copy the checkout path or the full HEAD commit ID. For SSH projects, the path is on the repository host and the clipboard is on the presenting computer.
+A standalone worktree outside your folders can be opened as a separate
+folder. Reopening it keeps the saved sessions and terminal processes.
+Only the requesting view switches. If you navigate elsewhere during creation,
+STAR/FLUX reports the result and keeps your selection.
 
 ## Remove
 
@@ -38,7 +41,7 @@ The [automation API](automation.md) adds:
 | --- | --- |
 | `worktrees.list` | `project`; returns repository identity and opaque worktree references |
 | `worktrees.create` | `project`, new `branch`, optional `path` and `base`; returns a `target` without opening a project |
-| `worktrees.open` | `project`, complete `target`; opens/reattaches a project and returns its ID and origin |
+| `worktrees.open` | Opens the folder for a complete `target` from `project` and returns the folder ID, directory and optional worktree origin. |
 | `worktrees.set_lock` | `project`, complete fresh `target`, `locked`, optional single-line `reason` when locking; returns the updated `worktree` reference |
 | `worktrees.remove` | `project`, complete fresh `target`, `confirm: "REMOVE"` |
 

@@ -3,8 +3,8 @@
 import argparse
 import base64
 import fcntl
-import getpass
 import json
+import sys
 import os
 from pathlib import Path
 import pty
@@ -21,7 +21,6 @@ import threading
 import time
 
 parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument('--ssh', action='store_true')
 parser.add_argument('--browser', action='store_true')
 parser.add_argument('--plugin-popup', action='store_true')
 parser.add_argument('--plugin-popup-keyboard', action='store_true')
@@ -31,9 +30,9 @@ root = Path(__file__).resolve().parents[1]
 app = Path(os.environ.get('STARFLUX_TEST_APP', str(root / 'scripts/run-local.sh'))).resolve()
 report = root / 'target/cells-proof'
 report.mkdir(parents=True, exist_ok=True)
-(report / ('ssh.log' if args.ssh else 'local.log')).write_bytes(b'')
+(report / ('local.log')).write_bytes(b'')
 from proof_directory import ProofDirectory
-with ProofDirectory(prefix='starflux-cells-') as directory:
+with ProofDirectory(prefix='starflux-cells-',dir='/tmp') as directory:
     tmp = Path(directory)
     runtime = tmp / 'runtime'
     runtime.mkdir(mode=0o700)
@@ -59,14 +58,14 @@ with open(Path(sys.argv[1])/('input-'+str(os.getpid())), 'ab', buffering=0) as o
         os.write(1,data)
 """)
     shell = tmp / 'shell'
-    shell.write_text('#!/bin/sh\nexec python3 ' + shlex.quote(str(fixture)) + ' ' + shlex.quote(str(tmp)) + '\n')
+    shell.write_text("#!" + shutil.which('bash') + '\nexec python3 ' + shlex.quote(str(fixture)) + ' ' + shlex.quote(str(tmp)) + '\n')
     shell.chmod(0o700)
     env = {k: v for k, v in os.environ.items() if k not in (
         'KITTY_WINDOW_ID', 'KITTY_PID', 'KITTY_LISTEN_ON', 'WAYLAND_DISPLAY', 'DISPLAY',
         'SSH_CONNECTION', 'SSH_TTY', 'TMUX', 'STY', 'STAR_CORE_TERMINAL_SOCKET',
     )}
     env.update(XDG_RUNTIME_DIR=str(runtime), XDG_DATA_HOME=str(tmp / 'data'), XDG_CONFIG_HOME=str(tmp / 'config'),
-               SHELL=str(shell), TERM='xterm-256color' if args.ssh else 'xterm', STAR_TERMINAL_RENDERER='native' if args.ssh else 'kitty-pixels',
+               SHELL=str(shell), TERM='xterm', STAR_TERMINAL_RENDERER='kitty-pixels',
                STARFLUX_KITTY=str(tmp / 'kitty-must-not-run'))
     (state / (name + '.json')).write_text(json.dumps(dict(
         workspace=name, host=None, directory=str(tmp), agent=None,
@@ -83,36 +82,7 @@ with open(Path(sys.argv[1])/('input-'+str(os.getpid())), 'ab', buffering=0) as o
     logs = []
     tty_bytes = bytearray()
     master = None
-    sshd = None
-    ssh_config = None
-    remote = None
     cli = [str(app)]
-    if args.ssh:
-        for key in ('host', 'client'):
-            subprocess.run(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-f', str(tmp / key)], check=True)
-        (tmp / 'authorized_keys').write_text((tmp / 'client.pub').read_text())
-        with socket.socket() as sock:
-            sock.bind(('127.0.0.1', 0))
-            port = sock.getsockname()[1]
-        (tmp / 'sshd_config').write_text(f'Port {port}\nListenAddress 127.0.0.1\nHostKey {tmp}/host\nPidFile {tmp}/sshd.pid\nAuthorizedKeysFile {tmp}/authorized_keys\nStrictModes no\nPasswordAuthentication no\nKbdInteractiveAuthentication no\nUsePAM no\nAllowUsers {getpass.getuser()}\nPerSourcePenalties no\nLogLevel ERROR\n')
-        (tmp / 'known_hosts').write_text(f'[127.0.0.1]:{port} ' + (tmp / 'host.pub').read_text())
-        ssh_log = (tmp / 'sshd.log').open('w')
-        logs.append(ssh_log)
-        sshd = subprocess.Popen([shutil.which('sshd') or '/usr/sbin/sshd', '-D', '-e', '-f', str(tmp / 'sshd_config')], stderr=ssh_log)
-        deadline = time.monotonic() + 5
-        while True:
-            try:
-                with socket.create_connection(('127.0.0.1', port), timeout=.1):
-                    break
-            except OSError:
-                assert sshd.poll() is None and time.monotonic() < deadline
-                time.sleep(.02)
-        ssh_config = tmp / 'ssh_config'
-        ssh_config.write_text(f'Host proof\n HostName 127.0.0.1\n Port {port}\n User {getpass.getuser()}\n IdentityFile {tmp}/client\n IdentitiesOnly yes\n BatchMode yes\n StrictHostKeyChecking yes\n UserKnownHostsFile {tmp}/known_hosts\n')
-        remote = tmp / 'remote-starflux'
-        remote.write_text('#!/bin/sh\nexec env ' + shlex.join([k + '=' + env[k] for k in ('PATH', 'XDG_RUNTIME_DIR', 'XDG_DATA_HOME', 'XDG_CONFIG_HOME', 'SHELL', 'STAR_TERMINAL_RENDERER')]) + ' ' + shlex.quote(str(app)) + ' "$@"\n')
-        remote.chmod(0o700)
-        cli += ['--ssh', 'proof', '--ssh-config', str(ssh_config), '--remote-executable', str(remote)]
 
     def command(*extra):
         return subprocess.run([str(app), '--workspace', name, '--frontend', 'v-cells-proof', *extra], env=env, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
@@ -161,7 +131,7 @@ with open(Path(sys.argv[1])/('input-'+str(os.getpid())), 'ab', buffering=0) as o
         opened = tmp / 'browser-url'
         opener = opener_dir / 'xdg-open'
         opener.write_text(
-            '#!/usr/bin/python3\nimport json,sys\nfrom pathlib import Path\n'
+            "#!" + sys.executable + '\nimport json,sys\nfrom pathlib import Path\n'
             f'with Path({str(opened)!r}).open("a") as log: print(json.dumps(sys.argv[1:]),file=log)\n'
         )
         opener.chmod(0o700)
@@ -178,7 +148,7 @@ with open(Path(sys.argv[1])/('input-'+str(os.getpid())), 'ab', buffering=0) as o
         global master, frontend
         master, slave = pty.openpty()
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 24, 80, 0, 0))
-        log = (report / ('ssh.log' if args.ssh else 'local.log')).open('ab')
+        log = (report / ('local.log')).open('ab')
         logs.append(log)
         frontend = subprocess.Popen([*cli, *([mode] if mode else []), '--workspace', name, '--frontend', identity], stdin=slave, stdout=slave, stderr=log, env=presenter_env, start_new_session=True)
         processes.append(frontend)
@@ -278,7 +248,7 @@ with open(Path(sys.argv[1])/('input-'+str(os.getpid())), 'ab', buffering=0) as o
         write(f"\x1b[<35;{text['x'] + 30};{text['y'] + 4}M".encode())
         wait(lambda: b'\x1b]22;\x1b\\' in tty_bytes[pointer_offset:], 'hand pointer did not reset over terminal text')
         # Visible terminal links publish regions to the actual host. Hover
-        # feedback is local even over SSH, and right-click/copy stays in the UI.
+        # feedback is local, and right-click/copy stays in the UI.
         pane=snapshot()['pane_layout']['panes'][0]['rect']
         link_x,link_y=pane['x']+3,pane['y']+1
         pointer_offset=len(tty_bytes)
@@ -324,7 +294,7 @@ with open(Path(sys.argv[1])/('input-'+str(os.getpid())), 'ab', buffering=0) as o
                 return not state.get('context_menu') and 'Link sent to the browser' in state.get('status','')
             wait(chooser_finished,'chooser result did not reach the controller')
             assert inputs()==before,repr(inputs()[len(before):])
-            print(json.dumps(dict(result='PASS',ssh=args.ssh,local_browser=True,osc8_destination=True,
+            print(json.dumps(dict(result='PASS',local_browser=True,osc8_destination=True,
                                   explicit_activation=True,link_chooser=True)))
             raise SystemExit(0)
         assert not any(i['action']=='terminal-link:browser' for i in snapshot()['context_menu']['items'])
@@ -336,7 +306,7 @@ with open(Path(sys.argv[1])/('input-'+str(os.getpid())), 'ab', buffering=0) as o
         # Visible project controls, close without killing, and reopen saved sessions.
         click(locate('☰'))
         wait(lambda: snapshot().get('project_navigation', {}).get('sidebar_width', 0) > 0, 'project sidebar did not open')
-        wait(lambda: locate('STAR/FLUX') and locate('+ Add project'), 'sidebar brand and footer were not drawn')
+        wait(lambda: locate('STAR/FLUX') and locate('+ Open folder'), 'sidebar brand and footer were not drawn')
         full_width = snapshot()['project_navigation']['sidebar_width']
         click(locate('☰'))
         wait(lambda: snapshot().get('project_navigation', {}).get('sidebar_width') == 0,
@@ -344,10 +314,14 @@ with open(Path(sys.argv[1])/('input-'+str(os.getpid())), 'ab', buffering=0) as o
         click(wait(lambda: locate('☰'), 'show sidebar button missing'))
         wait(lambda: snapshot().get('project_navigation', {}).get('sidebar_width') == full_width,
              'sidebar did not expand')
-        row = wait(lambda: locate(name[:12], snapshot()['project_navigation']['sidebar_width']), 'project row missing from the sidebar')
+        # A pre-folder workspace stays accessible through the picker. No
+        # project name or terminal placeholder belongs in the sidebar.
+        assert not locate(name[:12], full_width) and not snapshot()['categories']['rows']
+        row = (4, 6)
         menu_offset = len(tty_bytes)
         click(row, 2)
-        wait(lambda: snapshot().get('context_menu') is not None, 'right-click project menu did not open')
+        wait(lambda: (snapshot().get('context_menu') or {}).get('title') == 'Folders',
+             'right-click folder menu did not open')
         bounds = snapshot()['context_menu']['bounds']
         assert bounds['width'] < 80 and bounds['height'] < 24, bounds
         assert (bounds['x'], bounds['y']) == (row[0] - 1, row[1] - 1), ('menu did not open at the click', bounds, row)
@@ -375,7 +349,7 @@ with open(Path(sys.argv[1])/('input-'+str(os.getpid())), 'ab', buffering=0) as o
         write(b'\x1b')
         wait(lambda: snapshot().get('context_menu') is None, 'Escape did not dismiss the popup')
         # Recovery is reachable for live/hung programs, and cancellation never
-        # sends dialog input to the retained program, locally or over SSH.
+        # sends dialog input to the retained program,.
         before=inputs()
         command('--action','recover-terminal:0')
         wait(lambda: snapshot().get('modal_open'), 'recovery confirmation did not open')
@@ -390,7 +364,7 @@ with open(Path(sys.argv[1])/('input-'+str(os.getpid())), 'ab', buffering=0) as o
         if attachment is None:wait(lambda: snapshot().get('history',[]).count('Terminal reconnected')>reconnects, 'pane did not reconnect')
         else:wait(lambda: snapshot()['direct_terminals'] and snapshot()['direct_terminals'][0]['attachment_pid']!=attachment, 'pane did not reconnect')
         assert snapshot()['panes'][0]['pid']==backend_pid, 'reconnect replaced the running program'
-        add_x, add_y = locate('+ Add project')
+        add_x, add_y = locate('+ Open folder')
         click((add_x + 1, add_y))
         wait(lambda: snapshot().get('modal_open'), 'bottom Add project button did not open the dialog')
         write(b'\x1b')
@@ -398,12 +372,15 @@ with open(Path(sys.argv[1])/('input-'+str(os.getpid())), 'ab', buffering=0) as o
         assert b'[Previous]' not in tty_bytes and b'[Next]' not in tty_bytes, 'obsolete project paging buttons remain'
         click(locate('☰'))
         wait(lambda: snapshot().get('project_navigation', {}).get('sidebar_width') == 0, 'project sidebar did not collapse')
-        added_project = 'added-' + secrets.token_hex(4)
+        import hashlib
+        added_path = (tmp / ('added-' + secrets.token_hex(4))).resolve()
+        added_path.mkdir()
+        added_project = 'dir_' + hashlib.sha256(json.dumps([None, str(added_path)], separators=(',', ':')).encode()).hexdigest()[:24]
         created_projects.append(added_project)
         def add_project():
             write(b'+')
             wait(lambda: snapshot().get('modal_open'), 'Add project did not open')
-            write(b'\x1b[200~' + added_project.encode() + b'\x1b[201~\t\t\t\r')
+            write(b'\x1b[200~' + str(added_path).encode() + b'\x1b[201~\r')
             wait(lambda: snapshot().get('active_project') == added_project and not snapshot().get('modal_open'), 'project did not open')
         add_project()
         wait(lambda: snapshot().get('panes', [{}])[0].get('pid'), 'new project shell did not start')
@@ -527,7 +504,7 @@ with open(Path(sys.argv[1])/('input-'+str(os.getpid())), 'ab', buffering=0) as o
         os.close(master)
         master = None
         tty_bytes.clear()
-        frontend = start_frontend(mode='--cells' if args.ssh else '')
+        frontend = start_frontend(mode='')
         wait(lambda: snapshot().get('presentation') == 'cells' and b'CELLS_READY' in tty_bytes, 'reattachment did not redraw retained terminal')
         assert len(snapshot()['project_state']['terminals']) == terminal_count
         command('--action', 'project:close')
@@ -543,15 +520,15 @@ with open(Path(sys.argv[1])/('input-'+str(os.getpid())), 'ab', buffering=0) as o
         assert unsupported.returncode != 0
         for log in logs:
             log.flush()
-        assert b'Graphical presentation is unavailable' in (report / ('ssh.log' if args.ssh else 'local.log')).read_bytes()
+        assert b'Graphical presentation is unavailable' in (report / ('local.log')).read_bytes()
         conflict = subprocess.run([str(app), '--cells', '--graphical'], env=env, capture_output=True)
         assert conflict.returncode == 2
-        result = dict(result='PASS', transport='ssh' if args.ssh else 'local', unicode=True, parent_terminal=env['TERM'], cells=True, project_add_close_reopen=True, pointer_feedback=True, compact_context_menus=True, mixed_frontends=True, refresh=True, reattach=True, app_view_hidden=True)
-        (report / ('ssh.json' if args.ssh else 'local.json')).write_text(json.dumps(result, indent=2) + '\n')
+        result = dict(result='PASS', transport='local', unicode=True, parent_terminal=env['TERM'], cells=True, project_add_close_reopen=True, pointer_feedback=True, compact_context_menus=True, mixed_frontends=True, refresh=True, reattach=True, app_view_hidden=True)
+        (report / ('local.json')).write_text(json.dumps(result, indent=2) + '\n')
         print(json.dumps(result))
     finally:
         for path in state.glob('*.log'):
-            (report / (('ssh-' if args.ssh else 'local-') + path.name)).write_bytes(path.read_bytes())
+            (report / (('local-') + path.name)).write_bytes(path.read_bytes())
         for identity in ('v-cells-proof', 'v-pixels-proof', 'v-unsupported-proof'):
             (state / (identity + '.close')).touch()
         for process in processes:
@@ -562,8 +539,5 @@ with open(Path(sys.argv[1])/('input-'+str(os.getpid())), 'ab', buffering=0) as o
                 process.wait(timeout=5)
         if master is not None:
             os.close(master)
-        if sshd:
-            sshd.terminate()
-            sshd.wait(timeout=5)
         for log in logs:
             log.close()

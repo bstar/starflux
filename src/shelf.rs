@@ -2,6 +2,8 @@
 use crate::{appearance::Appearance, project_state::Space};
 use starcore::native_surface::{HitRegion, PixelRect as R, Primitive, Surface, TextFace};
 
+mod plan;
+
 const FOOTER_HEIGHT: u16 = 40;
 const TAB_HEIGHT: u16 = 31;
 /// Soft tabs are 32px pills inside a 3px margin.
@@ -242,9 +244,9 @@ impl Layout {
 }
 #[derive(serde::Serialize)]
 pub struct ProjectTab<'a> {
+    pub active: bool,
     pub portfolio_index: usize,
     pub portfolio_locked: bool,
-    pub worker: Option<&'a str>,
     pub failed: usize,
     pub id: &'a str,
     pub name: &'a str,
@@ -299,10 +301,14 @@ pub struct SessionPicker {
 #[derive(serde::Serialize)]
 pub struct Modal<'a> {
     pub preview_hint: Option<&'a str>,
+    pub chat_provider: Option<crate::categories::ChatKind>,
     pub end_terminal: bool,
     pub sessions: Option<SessionPicker>,
+    pub projects: Option<crate::categories::ProjectGrid>,
+    pub plan: Option<crate::plan::view::View>,
     pub applications: Option<ApplicationPicker<'a>>,
     pub catalog_available: bool,
+    pub folder_browse: bool,
     pub title: &'a str,
     pub fields: Vec<ModalField<'a>>,
     pub selected: usize,
@@ -333,14 +339,13 @@ impl ContextMenu {
         } else if matches!(
             self.title.as_str(),
             "Keyboard shortcuts"
-                | "Planner tools"
                 | "Agent status"
                 | "Attention inbox"
                 | "Attention item"
-                | "Machines"
-                | "SSH machine"
-                | "Machine projects"
-                | "Agents on saved machines"
+                | "STAR/PORT"
+                | "Folders"
+                | "Folder chats"
+                | "Other terminals"
                 | "Notification settings"
                 | "Notification delivery"
                 | "Monospace fonts"
@@ -366,19 +371,18 @@ impl ContextMenu {
 }
 #[derive(serde::Serialize)]
 pub struct Model<'a> {
-    pub preview_review: bool,
-    pub preview: &'a str,
     pub app_view: bool,
     pub project: &'a str,
     pub project_label: &'a str,
     pub project_offset: usize,
     pub project_total: usize,
+    pub chat_hint: Option<&'a str>,
     pub sort_hover: bool,
     pub sort_mode_hover: bool,
     pub project_hover: Option<&'a str>,
     pub project_manual: bool,
-    pub project_drag: Option<(&'a str, Option<usize>)>,
     pub project_sort_high: bool,
+    pub logo_ms: u16,
     pub wave_phase: u16,
     pub reduced_motion: bool,
     pub directory: &'a str,
@@ -498,24 +502,6 @@ impl Pen {
         let w = r.width.min(self.surface.width.saturating_sub(r.x));
         let h = r.height.min(self.surface.height.saturating_sub(r.y));
         (w > 0 && h > 0).then(|| R::new(r.x, r.y, w, h))
-    }
-    /// The STAR/FLUX mark, the `>_` prompt the Omarchy bar widget also
-    /// shows: 12 by 9 whole pixels, like a bitmap terminal font.
-    fn mark(&mut self, x: u16, y: u16, c: &str) {
-        for (dx, dy) in [
-            (0, 0),
-            (1, 1),
-            (2, 2),
-            (3, 3),
-            (4, 4),
-            (3, 5),
-            (2, 6),
-            (1, 7),
-            (0, 8),
-        ] {
-            self.fill(R::new(x + dx, y + dy, 2, 1), c);
-        }
-        self.fill(R::new(x + 7, y + 8, 5, 1), c);
     }
     fn fill(&mut self, r: R, c: &str) {
         if let Some(r) = self.clip(r) {
@@ -819,20 +805,6 @@ pub enum Tone {
 }
 /// The second line of a project row: host plus what its agents are doing.
 pub fn project_detail(project: &ProjectTab<'_>, fits: impl Fn(&str) -> bool) -> (String, Tone) {
-    if let Some(worker) = project.worker {
-        let full = format!("Worker {worker}");
-        return (
-            if fits(&full) { full } else { worker.into() },
-            if worker.starts_with("failed") || worker.starts_with("abandoned") {
-                Tone::Warning
-            } else {
-                Tone::Accent
-            },
-        );
-    }
-    if project.id.starts_with("orchestrator:") {
-        return (project.host.into(), Tone::Accent);
-    }
     if project.portfolio_locked {
         // A surviving lock says nothing about job status or terminal health.
         let full = format!("{} · Locked", project.host);
@@ -846,7 +818,9 @@ pub fn project_detail(project: &ProjectTab<'_>, fits: impl Fn(&str) -> bool) -> 
         );
     }
     let working = project.working > 0;
-    let text = if project.failed > 0 {
+    let text = if project.id.starts_with("folder-tab:") {
+        project.host.into()
+    } else if project.failed > 0 {
         format!(
             "{} · {} agent error{}",
             project.host,
@@ -939,12 +913,7 @@ fn folder(p: &mut Pen, x: u16, mid: u16, open: bool, ground: &str, line: &str) {
     }
 }
 
-/// A soft portfolio heading, drawn as a folder in a tree: a folder mark
-/// shown open or closed with the portfolio, the name at project size with
-/// its count muted, and at the right either how many projects need the user
-/// or the details menu. The folder opens and closes it, the guide its
-/// projects hang from starts under the folder.
-#[allow(clippy::too_many_arguments)]
+/// A folder heading with its chat count and context menu.
 fn folder_heading(
     p: &mut Pen,
     t: &Appearance,
@@ -953,7 +922,6 @@ fn folder_heading(
     y: u16,
     height: u16,
     right: u16,
-    drop_target: bool,
 ) {
     let mid = y + height / 2;
     let collapsed = project.name.starts_with('▸');
@@ -977,9 +945,7 @@ fn folder_heading(
         .map_or((name, String::new()), |(label, count)| {
             (label, count.replacen(')', "", 1))
         });
-    let pill = if drop_target {
-        Some(("Drop here".to_string(), &t.accent))
-    } else if project.failed > 0 {
+    let pill = if project.failed > 0 {
         Some((format!("{} needs you", project.failed), &t.warning))
     } else {
         None
@@ -1094,107 +1060,13 @@ pub fn frame_title(agent_name: &str, agent_state: &str, host: &str) -> String {
     if agent_state == "stopped" {
         "Terminal exited · right-click its tab to reopen a shell".into()
     } else if agent_name.is_empty() {
-        format!("Project terminals / {host}")
+        format!("Sessions / {host}")
     } else {
         format!("{agent_name} · {agent_state} / {host}")
     }
 }
 pub fn project_rows(height: u16) -> usize {
-    usize::from(height.saturating_sub(198) / 34).max(1)
-}
-/// A 12 px ring with a 2 px stroke and one open quarter that turns, the
-/// soft themes' activity spinner. `turn` is the rotation, 0 to 1. Edge
-/// pixels take part coverage over `ground`, so the ring stays round.
-fn spinner(p: &mut Pen, at: [u16; 2], ink: &str, ground: &str, turn: f64) {
-    const SIZE: u16 = 12;
-    const SAMPLES: u16 = 4;
-    let (outer, inner) = (6., 4.);
-    let gap = turn * std::f64::consts::TAU;
-    for py in 0..SIZE {
-        for px in 0..SIZE {
-            let mut hits = 0;
-            for sy in 0..SAMPLES {
-                for sx in 0..SAMPLES {
-                    let x = f64::from(px) + (f64::from(sx) + 0.5) / f64::from(SAMPLES) - 6.;
-                    let y = f64::from(py) + (f64::from(sy) + 0.5) / f64::from(SAMPLES) - 6.;
-                    let r = x.hypot(y);
-                    if r > outer || r < inner {
-                        continue;
-                    }
-                    // The open quarter sits right of centre before turning.
-                    let a = (y.atan2(x) - gap).rem_euclid(std::f64::consts::TAU);
-                    if a < std::f64::consts::FRAC_PI_4 || a > 7. * std::f64::consts::FRAC_PI_4 {
-                        continue;
-                    }
-                    hits += 1;
-                }
-            }
-            if hits > 0 {
-                let coverage = f64::from(hits) / f64::from(SAMPLES * SAMPLES);
-                p.fill(
-                    R::new(at[0] + px, at[1] + py, 1, 1),
-                    &Appearance::blend(ground, ink, coverage),
-                );
-            }
-        }
-    }
-}
-fn activity_icon(
-    p: &mut Pen,
-    position: [u16; 2],
-    t: &Appearance,
-    phase: u16,
-    reduced_motion: bool,
-    attention: bool,
-    working: bool,
-) {
-    let [x, y] = position;
-    // A comet orbit: twelve fixed points on an 18 px ring. A bright head
-    // travels continuously and the tail fades by angular distance, so the
-    // motion reads smoothly even though every point stays on whole pixels.
-    const POINTS: usize = 12;
-    let head = if reduced_motion {
-        0.
-    } else {
-        f64::from(phase % 48) / 48. * POINTS as f64
-    };
-    let tint = |strength: f64| {
-        if attention {
-            t.attention_color(&t.border, strength)
-        } else {
-            t.activity_color(&t.border, strength * if working { 1. } else { 0.55 })
-        }
-    };
-    for i in 0..POINTS {
-        let angle = i as f64 / POINTS as f64 * std::f64::consts::TAU - std::f64::consts::FRAC_PI_2;
-        let dx = (8. + 7. * angle.cos()).round() as u16;
-        let dy = (8. + 7. * angle.sin()).round() as u16;
-        // How far this point trails the head, in points (0 = at the head).
-        let behind = (head - i as f64).rem_euclid(POINTS as f64);
-        let strength = if behind > POINTS as f64 - 1. {
-            // The point just ahead brightens as the head arrives.
-            1. - (POINTS as f64 - behind)
-        } else {
-            (1. - behind / (POINTS as f64 * 0.7)).max(0.).powf(1.6)
-        };
-        p.fill(R::new(x + dx, y + dy, 2, 2), &tint(strength.max(0.08)));
-    }
-    // A soft centre that breathes once per orbit.
-    let pulse = if reduced_motion {
-        0.6
-    } else {
-        0.45 + 0.4 * ((f64::from(phase % 48) / 48. * std::f64::consts::TAU).sin() + 1.) * 0.5
-    };
-    p.fill(R::new(x + 7, y + 7, 4, 4), &tint(pulse));
-    let ink = if attention { &t.warning } else { &t.accent };
-    p.fill(
-        R::new(x + 8, y + 8, 2, 2),
-        &if attention {
-            t.attention_color(ink, 0.9)
-        } else {
-            t.activity_color(ink, 0.9)
-        },
-    );
+    usize::from(height.saturating_sub(crate::categories::list_top() + 76) / 34).max(1)
 }
 fn move_surface(surface: &mut Surface, x: u16, width: u16) {
     surface.width = width;
@@ -1240,11 +1112,11 @@ fn fill_color_at(surface: &Surface, x: u16, y: u16) -> String {
         })
         .unwrap_or_else(|| surface.background.clone())
 }
-/// Round exposed corners over `outside`, keeping the join with a header flush,
-/// blending the edge pixels so the curve stays smooth.
+/// The window manager clips the entire decorated window. Only standalone
+/// terminal surfaces need simulated corners over the terminal background.
 fn round_window(surface: &mut Surface, outside: &str, radius: u16, header: bool) {
     let (w, h) = (surface.width, surface.height);
-    if radius == 0 || w < 2 * radius || h < 2 * radius {
+    if header || radius == 0 || w < 2 * radius || h < 2 * radius {
         return;
     }
     const SAMPLES: u16 = 4;
@@ -1256,9 +1128,6 @@ fn round_window(surface: &mut Surface, outside: &str, radius: u16, header: bool)
         (w - radius, h - radius, false, false),
         (0, h - radius, true, false),
     ] {
-        if top && header {
-            continue;
-        }
         for dy in 0..radius {
             for dx in 0..radius {
                 let mut outer = 0;
@@ -1287,8 +1156,6 @@ fn round_window(surface: &mut Surface, outside: &str, radius: u16, header: bool)
         surface.fill(R::new(x, y, 1, 1), &color, 0);
     }
 }
-/// Height of the soft sidebar's header band, the brand and sessions.
-const SIDEBAR_BAND: u16 = 58;
 fn square_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surface) {
     if l.width < 600 {
         return compact_surfaces(l, t, m);
@@ -1316,6 +1183,12 @@ fn square_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surfac
     };
     if let Some(sessions) = m.modal.as_ref().and_then(|m| m.sessions.as_ref()) {
         draw_session_dropdown(&mut fg, l, t, sessions);
+    }
+    if let Some(plan) = m.modal.as_ref().and_then(|m| m.plan.as_ref()) {
+        plan::draw(&mut fg, l, t, plan);
+    }
+    if let Some(grid) = m.modal.as_ref().and_then(|m| m.projects.as_ref()) {
+        draw_project_grid(&mut fg, l, t, grid);
     }
     if m.git_open {
         draw_git(&mut fg, l, t, m);
@@ -1367,7 +1240,8 @@ pub fn sliding_surfaces(
         panel.hit(R::new(0, 0, visible, l.height), "sidebar:sliding");
     }
     let x = (12. + (f64::from(width) - 48.) * progress).round() as u16;
-    let y = if t.soft { 11 } else { 7 } + progress.round() as u16;
+    let start_y = if t.soft { 11. } else { 7. };
+    let y = (start_y + (6. - start_y) * progress).round() as u16;
     sidebar_toggle(
         &mut panel,
         R::new(x, y, 32, 32),
@@ -1391,69 +1265,87 @@ fn sidebar_toggle(p: &mut Pen, target: R, ground: &str, ink: &str, progress: f64
     p.hit(target, "sidebar:toggle");
 }
 
+// Each half turn sends the upper band down the right side. The second
+// half swaps the lanes so the motion continues clockwise.
+fn flip_pose(band: usize, ms: u16) -> (f64, f64, f64) {
+    let center = [0., 1.5, 4.5][band];
+    let side = band as f64 - 1.;
+    let home = (0., side * 7., 1.);
+    let spread = (center, side * 10., 0.86);
+    let inverted = (center, -side * 10., 0.86);
+    let lane = |x: f64, y: f64| (center + side * x, side * y, 0.53);
+    let keys = [
+        (231, home),
+        (672, spread),
+        (1134, lane(-10., 9.)),
+        (1806, lane(-10., -9.)),
+        (2226, inverted),
+        (2520, inverted),
+        (2856, lane(10., -9.)),
+        (3318, lane(10., 9.)),
+        (3738, home),
+    ];
+    for pair in keys.windows(2) {
+        let [(start, a), (end, b)] = [pair[0], pair[1]];
+        if (start..end).contains(&ms) {
+            let t = f64::from(ms - start) / f64::from(end - start);
+            let t = t * t * (3. - 2. * t);
+            let mix = |x: f64, y: f64| x + (y - x) * t;
+            return (mix(a.0, b.0), mix(a.1, b.1), mix(a.2, b.2));
+        }
+    }
+    home
+}
+
+fn draw_flux_logo(p: &mut Pen, [left, center_y]: [u16; 2], ms: u16, size: f64) {
+    let top = center_y.saturating_sub(12);
+    // Horizontal slices of the three seven-unit paths in packaging/starflux.svg.
+    for (i, (width, color)) in [(23., "#40eee0"), (20., "#9152dc"), (14., "#ff7a1a")]
+        .into_iter()
+        .enumerate()
+    {
+        let (dx, dy, scale) = flip_pose(i, ms);
+        let s = scale * size;
+        let cx = f64::from(left) + 12. + (width / 2. - 11.5 + dx) * size;
+        let cy = 12. + dy * size;
+        for y in 0..24 {
+            let v = (f64::from(y) + 0.5 - cy) / s + 3.5;
+            if !(0. ..7.).contains(&v) {
+                continue;
+            }
+            let right = if i < 2 && v >= 5. { 14. } else { width };
+            let x = |u: f64| (cx + (u - v - width / 2.) * s).round() as u16;
+            p.fill(R::new(x(7.), y + top, x(right) - x(7.), 1), color);
+        }
+    }
+}
+
 fn draw_sidebar(p: &mut Pen, l: Layout, t: &Appearance, m: &Model<'_>, show_toggle: bool) {
     let w = l.sidebar.width;
     let content_right = w.saturating_sub(20);
     let sidebar = t.sidebar_palette();
+    let selection = t.chat_selection(&sidebar.background);
     p.fill(R::new(0, 0, w, l.height), &sidebar.background);
     p.fill(R::new(w - 1, 0, 1, l.height), &t.border);
-    // Soft themes leave the design's air above the brand.
-    let drop = if t.soft { 10 } else { 0 };
-    let header = if t.soft {
-        use starcore::theme::color::Rgb;
-        let dark = Rgb::parse_hex(&sidebar.background)
-            .is_ok_and(|c| c.contrast(Rgb::new(255, 255, 255)) > c.contrast(Rgb::new(0, 0, 0)));
-        let header = if dark {
-            Appearance::blend(&sidebar.background, "#ffffff", 0.045 * 0.75)
-        } else {
-            Appearance::blend(&sidebar.background, &t.fg, 0.045)
-        };
-        p.fill(R::new(0, 0, w - 1, SIDEBAR_BAND), &header);
-        p.fill(R::new(0, SIDEBAR_BAND, w - 1, 1), &t.border);
-        header
-    } else {
-        sidebar.background.clone()
-    };
-    p.hit(R::new(0, 0, w - 40, 48 + drop), "sessions:open");
+    let flip_ms = if m.reduced_motion { 0 } else { m.logo_ms };
     if show_toggle {
-        sidebar_toggle(p, R::new(w - 40, 0, 39, 48 + drop), &header, &t.muted, 1.);
+        sidebar_toggle(
+            p,
+            R::new(w - 36, 6, 32, 32),
+            &sidebar.background,
+            &t.muted,
+            1.,
+        );
     }
-    p.mark(16, 10 + drop, if t.soft { &t.accent } else { &t.fg });
-    // The wordmark is SemiBold, its slash raised to sit with the capitals.
-    p.faced_text(
-        R::new(34, 4 + drop, w.saturating_sub(50), 21),
-        if t.soft {
-            "STAR/FLUX"
-        } else {
-            "S T A R / F L U X"
-        },
-        &t.fg,
-        if t.soft {
-            11
-        } else if w >= 188 {
-            10
-        } else {
-            8
-        },
-        TextFace::weight(TextFace::SEMIBOLD).with_caps(),
-    );
-    // Small muted labels are set Medium so they hold up beside the names.
-    p.faced_text(
-        R::new(16, 26 + drop, w.saturating_sub(48), 16),
-        "Sessions",
-        &t.muted,
-        if t.soft { 8 } else { 9 },
-        TextFace::weight(TextFace::MEDIUM),
-    );
     p.text(
-        R::new(16, 63 + drop, w.saturating_sub(60), 22),
-        "Projects",
+        R::new(16, 11, w.saturating_sub(90), 22),
+        "Folders",
         &t.fg,
         if t.soft { 9 } else { 10 },
         t.soft,
     );
     p.faced_text(
-        R::new(content_right.saturating_sub(28), 63 + drop, 28, 22),
+        R::new(w.saturating_sub(70), 11, 28, 22),
         m.project_total.to_string(),
         &t.muted,
         if t.soft { 9 } else { 10 },
@@ -1471,35 +1363,16 @@ fn draw_sidebar(p: &mut Pen, l: Layout, t: &Appearance, m: &Model<'_>, show_togg
                 .iter()
                 .map(|p| crate::categories::row_height(p.id))
                 .sum::<u16>();
-        let r = R::new(8, y, w.saturating_sub(20), 32);
-        if let Some(id) = project.id.strip_prefix("category-end:") {
-            let target = m
-                .project_drag
-                .is_some_and(|(source, gap)| !source.starts_with("category:") && gap == Some(n));
+        if project.id.starts_with("category-end:") {
             let gap = crate::categories::row_height(project.id);
-            if target {
-                p.fill(R::new(8, y, w.saturating_sub(20), 2), &t.accent);
-            }
-            if target && gap >= 12 {
-                p.text(
-                    R::new(24, y, w.saturating_sub(32), 12),
-                    "Drop at end of portfolio",
-                    &t.accent,
-                    8,
-                    false,
-                );
-            }
-            p.hit(R::new(0, y, w, gap), format!("categories:append:{id}"));
+            p.hit(R::new(0, y, w, gap), "categories:background");
             continue;
         }
         if let Some(id) = project.id.strip_prefix("category:") {
             let header_height = crate::categories::row_height(project.id);
             let padding = crate::categories::HEADER_PADDING
                 + header_height.saturating_sub(crate::categories::HEADER_HEIGHT) / 2;
-            let drop_target = m
-                .project_drag
-                .is_some_and(|(source, gap)| !source.starts_with("category:") && gap == Some(n));
-            if m.project_hover == Some(project.id) || drop_target {
+            if m.project_hover == Some(project.id) {
                 p.highlight(R::new(0, y, content_right, header_height), &sidebar.hover);
             }
             if p.soft {
@@ -1511,11 +1384,10 @@ fn draw_sidebar(p: &mut Pen, l: Layout, t: &Appearance, m: &Model<'_>, show_togg
                     y,
                     header_height,
                     content_right,
-                    drop_target,
                 );
                 p.hit(
                     R::new(0, y, w, header_height),
-                    format!("categories:orchestrate:{id}"),
+                    format!("categories:open:{id}"),
                 );
                 p.hit(
                     R::new(0, y, 40.min(w), header_height),
@@ -1566,18 +1438,14 @@ fn draw_sidebar(p: &mut Pen, l: Layout, t: &Appearance, m: &Model<'_>, show_togg
             p.text(title, name, ink, 11, false);
             p.text(
                 R::new(18, y + padding + 21, content_right.saturating_sub(18), 12),
-                if drop_target {
-                    "Drop project here"
-                } else {
-                    project.host
-                },
-                if drop_target { &t.accent } else { &t.muted },
+                project.host,
+                &t.muted,
                 8,
                 false,
             );
             p.hit(
                 R::new(0, y, w, header_height),
-                format!("categories:orchestrate:{id}"),
+                format!("categories:open:{id}"),
             );
             p.hit(
                 R::new(0, y, 40.min(w), header_height),
@@ -1600,11 +1468,10 @@ fn draw_sidebar(p: &mut Pen, l: Layout, t: &Appearance, m: &Model<'_>, show_togg
             );
             continue;
         }
-        let selected = project.id == m.project;
+        let selected = project.active;
         let row = crate::categories::row_height(project.id);
-        // A portfolio's projects sit indented beside its guide, as in a tree.
-        let planner = project.id.starts_with("orchestrator:");
-        let indent = if (p.soft && in_portfolio(m, n)) || planner {
+        // Chats sit beside their folder's guide.
+        let indent = if p.soft && in_portfolio(m, n) {
             let guide = t
                 .portfolio(project.portfolio_index)
                 .map_or(&t.border, |c| &c.guide);
@@ -1614,26 +1481,46 @@ fn draw_sidebar(p: &mut Pen, l: Layout, t: &Appearance, m: &Model<'_>, show_togg
             0
         };
         let band = R::new(indent, y, content_right.saturating_sub(indent), row);
-        // Soft rows are taller: centre the two lines in them.
-        let top = y + (row - 34) / 2;
-        if m.project_hover == Some(project.id) {
-            p.highlight(band, &sidebar.hover);
+        if let Some(folder) = project.id.strip_prefix("folder-new:") {
+            // Give each action its own hit region, independent of chat title layout.
+            let start = if p.soft { 36 } else { 8 };
+            let count = if content_right >= 244 + indent { 3 } else { 2 };
+            let actions = [("+ New chat", "new"), ("Plans", "plan"), ("Tasks", "tasks")];
+            let mut x = start;
+            for (i, (text, action)) in actions.into_iter().take(count).enumerate() {
+                let width = if i == 0 { 82 } else { 54 };
+                let target = R::new(x, y, width, row);
+                if i > 0 {
+                    p.fill(R::new(x, y + (row - 12) / 2, 1, 12), &t.border);
+                }
+                p.centered_text(
+                    target,
+                    text,
+                    if i == 0 { &t.fg } else { &t.muted },
+                    10,
+                    false,
+                );
+                p.hit(target, format!("categories:folder-{action}:{folder}"));
+                x += width;
+            }
+            continue;
         }
-        if m.project_drag.is_some_and(|(id, _)| id == project.id) {
-            p.border(r, &t.border);
-        }
-        if selected && p.soft {
-            // Soft themes mark the selection with a short accent bar alone,
-            // leaving the row on the sidebar's own ground.
-            p.rounded(
-                R::new(band.x + 14, y + 10, 3, row.saturating_sub(20)),
-                &t.accent,
-                None,
-                1,
+        let single = project.id.starts_with("folder-");
+        let top = y + row.saturating_sub(if single { 24 } else { 34 }) / 2;
+        if selected {
+            let pad = R::new(
+                band.x + 6,
+                y + 1,
+                band.width.saturating_sub(8),
+                row.saturating_sub(2),
             );
-        } else if selected {
-            p.highlight(band, &sidebar.selection);
-            p.fill(R::new(r.x, r.y, 2, r.height), &t.accent);
+            p.rounded(pad, &selection, None, 6);
+            p.fill(
+                R::new(pad.x, pad.y, 6.min(pad.width), pad.height),
+                &selection,
+            );
+        } else if m.project_hover == Some(project.id) {
+            p.highlight(band, &sidebar.hover);
         }
         let working = project.working > 0;
         let background = !working && project.background > 0;
@@ -1679,44 +1566,15 @@ fn draw_sidebar(p: &mut Pen, l: Layout, t: &Appearance, m: &Model<'_>, show_togg
                 15,
                 true,
             );
-        } else if p.soft && (working || background) {
-            // The design's spinner: accent while working; muted, dimmer and
-            // at half speed in the background. 24 ticks of 40 ms a turn.
-            let ground = &sidebar.background;
-            let (ink, ticks) = if working {
-                (crest.clone().unwrap_or_else(|| t.accent.clone()), 24.)
-            } else {
-                (Appearance::blend(ground, &t.muted, 0.8), 48.)
-            };
-            let turn = time / ticks;
-            spinner(p, [icon_x + 3, top + 10], &ink, ground, turn);
-        } else if working {
-            activity_icon(
+        } else if working || background {
+            draw_flux_logo(
                 p,
-                [icon_x, top + 7],
-                t,
-                phase % 48,
-                m.reduced_motion,
-                project.waiting > 0,
-                working,
-            );
-        } else if background {
-            // Dimmer and at half speed, so it reads apart from work.
-            activity_icon(
-                p,
-                [icon_x, top + 7],
-                t,
-                (phase / 2) % 48,
-                m.reduced_motion,
-                false,
-                false,
+                [icon_x.saturating_sub(3), label.y + label.height / 2],
+                flip_ms,
+                if working { 0.625 } else { 0.5 },
             );
         }
-        let base = if working || (selected && (!p.soft || t.is_playtronics())) {
-            &t.accent
-        } else {
-            &t.fg
-        };
+        let base = if working { &t.accent } else { &t.fg };
         let face = name_face();
         // Soft names are shaped whole, with the font's own kerning and
         // fractional advances; only a working name, whose letters each take
@@ -1787,6 +1645,14 @@ fn draw_sidebar(p: &mut Pen, l: Layout, t: &Appearance, m: &Model<'_>, show_togg
                 );
             }
         }
+        // Hit testing and scrolling use the same bounds as the painted row.
+        p.hit(
+            R::new(0, y, w, row),
+            crate::categories::row_action(project.id),
+        );
+        if single {
+            continue;
+        }
         let room = content_right.saturating_sub(44 + indent);
         let face = TextFace::weight(TextFace::MEDIUM).with_tabular();
         let (detail, tone) = project_detail(project, |text| {
@@ -1811,47 +1677,6 @@ fn draw_sidebar(p: &mut Pen, l: Layout, t: &Appearance, m: &Model<'_>, show_togg
             },
             if p.soft { SOFT_DETAIL } else { 8 },
             face,
-        );
-        // The entire row is the selection target, including its padding and
-        // activity mark. More specific controls are layered after this target.
-        p.hit(
-            R::new(0, y, w, row),
-            crate::categories::row_action(project.id),
-        );
-    }
-    if let Some((_, Some(gap))) = m.project_drag
-        && gap >= start
-        && gap <= start + rows
-    {
-        if gap == m.projects.len() {
-            p.text(
-                R::new(
-                    16,
-                    126 + m.projects[start..gap]
-                        .iter()
-                        .map(|p| crate::categories::row_height(p.id))
-                        .sum::<u16>(),
-                    w.saturating_sub(32),
-                    18,
-                ),
-                "Drop at end",
-                &t.accent,
-                9,
-                false,
-            );
-        }
-        p.fill(
-            R::new(
-                12,
-                crate::categories::list_top()
-                    + m.projects[start..gap]
-                        .iter()
-                        .map(|p| crate::categories::row_height(p.id))
-                        .sum::<u16>(),
-                w.saturating_sub(28),
-                2,
-            ),
-            &t.accent,
         );
     }
     if m.projects.len() > rows {
@@ -1902,27 +1727,15 @@ fn draw_sidebar(p: &mut Pen, l: Layout, t: &Appearance, m: &Model<'_>, show_togg
     if l.height > 140 {
         p.primary(
             R::new(14, l.height - 66, w.saturating_sub(28), 30),
-            "+ Add project",
+            "+ Open folder",
             "project:new",
             t,
         );
-        p.text(
-            R::new(14, l.height - 28, w.saturating_sub(24), 21),
-            format!(
-                "{} projects · {} shown",
-                m.project_total,
-                m.projects
-                    .iter()
-                    .skip(start)
-                    .take(rows)
-                    .filter(|project| !project.id.starts_with("category:")
-                        && !project.id.starts_with("category-end:"))
-                    .count()
-            ),
-            &t.muted,
-            8,
-            false,
-        );
+        if let Some(label) = m.chat_hint {
+            let hint = R::new(14, l.height - 28, w.saturating_sub(24), 21);
+            p.text(hint, format!("{label} · Ctrl+B, r"), &t.muted, 8, false);
+            p.hit(hint, format!("rename-tab:{}", m.terminal));
+        }
     }
 }
 
@@ -2082,30 +1895,7 @@ fn body_surfaces(
         };
         p.button(refresh, "Refresh", "ui:refresh", t, false);
     }
-    let planning = crate::portfolio_agent::is_space(m.project);
-    if planning {
-        p.button(
-            R::new(16, 55, 96, 24),
-            preview_label(m.preview_review),
-            "preview:open",
-            t,
-            m.preview_review,
-        );
-        p.button(
-            R::new(120, 55, 106, 24),
-            "Planner tools",
-            "categories:tools",
-            t,
-            false,
-        );
-        p.text(
-            R::new(236, 59, l.width.saturating_sub(252), 20),
-            m.preview,
-            &t.muted,
-            11,
-            false,
-        );
-    } else {
+    {
         let git_summary = m
             .git
             .map_or_else(|| "Checking Git…".into(), |g| g.summary());
@@ -2206,7 +1996,7 @@ fn body_surfaces(
     if t.soft && space != Space::Apps {
         soft_toolbar(&mut p, l, t, m);
     }
-    if !planning && !t.soft && m.app_view && space != Space::Apps && l.frame.width >= 554 {
+    if !t.soft && m.app_view && space != Space::Apps && l.frame.width >= 554 {
         p.button(
             R::new(l.width.saturating_sub(530), l.frame.y + 6, 106, 26),
             "App Space",
@@ -2240,20 +2030,7 @@ fn body_surfaces(
             false,
         );
     }
-    if planning {
-        p.text(
-            R::new(
-                l.tabs.x + 12,
-                l.tabs.y,
-                l.tabs.width.saturating_sub(24),
-                l.tabs.height,
-            ),
-            m.project_label,
-            &t.accent,
-            12,
-            true,
-        );
-    } else if space != Space::Apps {
+    if space != Space::Apps {
         if !t.soft {
             let y = l.frame.y + 6;
             p.button(
@@ -2418,7 +2195,7 @@ fn body_surfaces(
             15,
             false,
         );
-        p.text(R::new(l.canvas.x+24,l.canvas.y+88,l.canvas.width.saturating_sub(48),60),"The app host needs S T A R / F L U X and a usable graphics device.\nAgent and terminal sessions stay available.",&t.muted,12,false);
+        p.text(R::new(l.canvas.x+24,l.canvas.y+88,l.canvas.width.saturating_sub(48),60),"The app host needs star/FLUX and a usable graphics device.\nAgent and terminal sessions stay available.",&t.muted,12,false);
     }
     if m.app_view && space != Space::Apps && l.shelf.height > 0 {
         let card = R::new(l.shelf.x, l.shelf.y, 190.min(l.shelf.width), l.shelf.height);
@@ -2549,9 +2326,12 @@ fn body_surfaces(
             false,
         );
     }
-    // The session manager drops from the sidebar instead; see
-    // `square_surfaces`.
-    if let Some(modal) = m.modal.as_ref().filter(|m| m.sessions.is_none()) {
+    // The session dropdown and project browser span the whole window.
+    if let Some(modal) = m
+        .modal
+        .as_ref()
+        .filter(|m| m.sessions.is_none() && m.projects.is_none() && m.plan.is_none())
+    {
         draw_modal(&mut fg, l, t, modal)
     }
     (p.surface, fg.surface)
@@ -3176,7 +2956,148 @@ fn draw_application_picker(
         false,
     );
 }
+fn draw_project_grid(
+    p: &mut Pen,
+    l: Layout,
+    t: &Appearance,
+    grid: &crate::categories::ProjectGrid,
+) {
+    let (w, h) = (grid.width.min(l.width), grid.height.min(l.height));
+    let r = R::new((l.width - w) / 2, (l.height - h) / 2, w, h);
+    p.hit(R::new(0, 0, l.width, l.height), "modal:cancel");
+    p.hit(r, "modal:field:0");
+    p.boxed(r, &t.bg, if p.soft { &t.border } else { &t.accent });
+    let compact = grid.step < 36;
+    let pad = if w < 500 { 10 } else { 20 };
+    let left = r.x + pad;
+    let inner = w.saturating_sub(pad * 2);
+    p.text(
+        R::new(left, r.y + 8, inner.saturating_sub(42), 27),
+        format!("{}  /  Projects", grid.folder),
+        &t.fg,
+        if compact { 14 } else { 17 },
+        true,
+    );
+    p.button(
+        R::new(r.x + w.saturating_sub(pad + 26), r.y + 8, 26, 24),
+        "×",
+        "modal:cancel",
+        t,
+        false,
+    );
+    let field = R::new(
+        left,
+        r.y + if compact { 38 } else { 48 },
+        inner,
+        if compact { 28 } else { 34 },
+    );
+    p.pad(field, &t.panel);
+    let text = crate::responsive::edit_window(
+        &grid.query,
+        grid.cursor,
+        usize::from(inner.saturating_sub(88) / 8),
+    );
+    p.text(
+        R::new(left + 10, field.y, 52, field.height),
+        "Filter",
+        &t.muted,
+        12,
+        false,
+    );
+    p.text(
+        R::new(left + 64, field.y, inner.saturating_sub(74), field.height),
+        text,
+        &t.fg,
+        13,
+        false,
+    );
+    let column_width = inner / grid.columns as u16;
+    for (index, name) in grid.items.iter().enumerate() {
+        let x = left + (index % grid.columns) as u16 * column_width;
+        let y = r.y + grid.top + (index / grid.columns) as u16 * grid.step;
+        let rect = R::new(x, y, column_width.saturating_sub(4), grid.step - 4);
+        let selected = grid.start + index == grid.selected;
+        if selected {
+            p.marked(rect, &t.selection, R::new(x, y, 3, rect.height), &t.accent);
+        }
+        p.hit(rect, format!("modal:project:item:{}", grid.start + index));
+        p.text(
+            R::new(x + 10, y, rect.width.saturating_sub(16), rect.height),
+            name,
+            if selected { &t.accent } else { &t.fg },
+            13,
+            selected,
+        );
+    }
+    if grid.items.is_empty() {
+        p.text(
+            R::new(left, r.y + grid.top, inner, grid.step),
+            grid.range(),
+            &t.muted,
+            13,
+            false,
+        );
+    }
+    let foot = r.y + h.saturating_sub(if compact { 50 } else { 68 });
+    p.fill(R::new(left, foot, inner, 1), &t.border);
+    p.text(
+        R::new(left, foot + 2, inner, 23),
+        grid.path_hint(usize::from(inner / 8)),
+        &t.fg,
+        12,
+        false,
+    );
+    let bottom = r.y + h.saturating_sub(if compact { 25 } else { 35 });
+    if !grid.items.is_empty() {
+        p.text(
+            R::new(left, bottom, inner.saturating_sub(86), 22),
+            grid.range(),
+            &t.muted,
+            12,
+            false,
+        );
+    }
+    if w >= 560 {
+        p.text(
+            R::new(left + 152, bottom, inner.saturating_sub(252), 22),
+            "Arrow keys to browse   ·   Esc to close",
+            &t.muted,
+            12,
+            false,
+        );
+    }
+    if grid.matches > grid.capacity {
+        let right = left + inner;
+        if grid.start > 0 {
+            p.button(
+                R::new(right.saturating_sub(74), bottom, 34, 22),
+                "‹",
+                "modal:project:pageup",
+                t,
+                false,
+            );
+        }
+        if grid.start + grid.items.len() < grid.matches {
+            p.button(
+                R::new(right.saturating_sub(34), bottom, 34, 22),
+                "›",
+                "modal:project:pagedown",
+                t,
+                false,
+            );
+        }
+    }
+}
+
 fn draw_modal(p: &mut Pen, l: Layout, t: &Appearance, m: &Modal<'_>) {
+    if let Some(plan) = &m.plan {
+        plan::draw(p, l, t, plan);
+        return;
+    }
+    if let Some(grid) = &m.projects {
+        draw_project_grid(p, l, t, grid);
+        return;
+    }
     if let Some(sessions) = &m.sessions {
         draw_sessions(p, l, t, sessions);
         return;
@@ -3186,7 +3107,8 @@ fn draw_modal(p: &mut Pen, l: Layout, t: &Appearance, m: &Modal<'_>) {
         return;
     }
     let w = 640.min(l.width.saturating_sub(24));
-    let h = (135 + m.fields.len() as u16 * 68).min(l.height.saturating_sub(20));
+    let h = (135 + m.fields.len() as u16 * 68 + if m.chat_provider.is_some() { 40 } else { 0 })
+        .min(l.height.saturating_sub(20));
     let r = R::new((l.width - w) / 2, (l.height - h) / 2, w, h);
     p.boxed(r, &t.bg, if p.soft { &t.border } else { &t.accent });
     p.text(
@@ -3310,6 +3232,18 @@ fn draw_modal(p: &mut Pen, l: Layout, t: &Appearance, m: &Modal<'_>) {
         );
         p.hit(field, format!("modal:field:{i}"));
     }
+    if let Some(selected) = m.chat_provider {
+        let button = (w.saturating_sub(56) / 3).min(112);
+        for (i, provider) in crate::categories::ChatKind::ALL.into_iter().enumerate() {
+            p.button(
+                R::new(r.x + 20 + i as u16 * (button + 8), r.y + 126, button, 28),
+                provider.label(),
+                format!("modal:provider:{}", provider.id()),
+                t,
+                selected == provider,
+            );
+        }
+    }
     p.text(
         R::new(r.x + 20, r.y + h - 56, w.saturating_sub(40), 23),
         m.error,
@@ -3344,7 +3278,20 @@ fn draw_modal(p: &mut Pen, l: Layout, t: &Appearance, m: &Modal<'_>) {
         );
         return;
     }
-    if m.catalog_available {
+    if m.folder_browse {
+        let width = w.saturating_sub(148).min(172);
+        p.button(
+            R::new(r.x + 20, r.y + h - 36, width, 27),
+            if width >= 152 {
+                "Browse in STAR/FOLD"
+            } else {
+                "STAR/FOLD"
+            },
+            "modal:folder-browse",
+            t,
+            false,
+        );
+    } else if m.catalog_available {
         p.button(
             R::new(r.x + 20, r.y + h - 36, 152, 27),
             "Browse system apps",
@@ -3355,7 +3302,15 @@ fn draw_modal(p: &mut Pen, l: Layout, t: &Appearance, m: &Modal<'_>) {
     } else {
         p.text(
             R::new(r.x + 20, r.y + h - 30, w.saturating_sub(165), 21),
-            "Tab / next   Ctrl+Enter / accept",
+            if m.chat_provider.is_some() {
+                if w >= 380 {
+                    "Tab to switch · Enter to start"
+                } else {
+                    "Tab to switch"
+                }
+            } else {
+                "Tab / next   Ctrl+Enter / accept"
+            },
             &t.muted,
             10,
             false,
@@ -3363,10 +3318,16 @@ fn draw_modal(p: &mut Pen, l: Layout, t: &Appearance, m: &Modal<'_>) {
     }
     p.button(
         R::new(r.x + w - 120, r.y + h - 36, 100, 27),
-        "Accept",
+        if m.chat_provider.is_some() {
+            "Start chat"
+        } else if m.folder_browse {
+            "Open folder"
+        } else {
+            "Accept"
+        },
         "modal:accept",
         t,
-        false,
+        m.chat_provider.is_some() || m.folder_browse,
     );
 }
 
@@ -3785,9 +3746,6 @@ fn draw_session_dropdown(p: &mut Pen, l: Layout, t: &Appearance, m: &SessionPick
         );
     }
 }
-pub(crate) fn preview_label(review: bool) -> &'static str {
-    if review { "Preview!" } else { "Preview" }
-}
 
 fn compact_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surface) {
     let mut p = Pen::new(l.width, l.height, &t.bg).themed(t);
@@ -3801,24 +3759,7 @@ fn compact_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surfa
         t,
         false,
     );
-    let planning = crate::portfolio_agent::is_space(m.project);
-    if planning {
-        p.button(
-            R::new(148, 5, 80, 27),
-            preview_label(m.preview_review),
-            "preview:open",
-            t,
-            m.preview_review,
-        );
-        p.button(
-            R::new(232, 5, 100, 27),
-            "Planner tools",
-            "categories:tools",
-            t,
-            false,
-        );
-    }
-    let start = if planning { 336 } else { 152 };
+    let start = 152;
     p.text(
         R::new(start, 8, l.width.saturating_sub(start + 8), 23),
         m.project_label,
@@ -3873,7 +3814,7 @@ fn compact_surfaces(l: Layout, t: &Appearance, m: &Model<'_>) -> (Surface, Surfa
                 .saturating_sub(if m.transferring { 90 } else { 12 }),
             20,
         ),
-        if planning { m.preview } else { m.status },
+        m.status,
         &t.muted,
         10,
         false,
@@ -4162,13 +4103,13 @@ mod tests {
         background: usize,
     ) -> ProjectTab<'static> {
         ProjectTab {
+            active: false,
             portfolio_index: 0,
             failed,
             id: "p",
             name: "starflux",
             host: "vm",
             portfolio_locked: false,
-            worker: None,
             working,
             waiting,
             running,
@@ -4176,6 +4117,16 @@ mod tests {
             background,
         }
     }
+    #[test]
+    fn flip_moves_clockwise_and_returns_home() {
+        assert!(flip_pose(0, 1400).0 > 0.);
+        assert!(flip_pose(2, 3000).0 > 4.5);
+        assert!(flip_pose(0, 2300).1 > flip_pose(2, 2300).1);
+        for band in 0..3 {
+            assert_eq!(flip_pose(band, 0), flip_pose(band, 4199));
+        }
+    }
+
     #[test]
     fn project_animation_timing_varies_and_wraps_cleanly() {
         let mut speeds = std::collections::BTreeSet::new();
@@ -4262,7 +4213,7 @@ mod tests {
         for name in ["▾ Creative (2)", "▸ Creative (2)"] {
             group.name = name;
             let mut p = Pen::new(252, 26, &palette.background).themed(&t);
-            folder_heading(&mut p, &t, &palette.background, &group, 0, 26, 232, false);
+            folder_heading(&mut p, &t, &palette.background, &group, 0, 26, 232);
             p.surface.validate().unwrap();
             for (label, ink) in [
                 ("Creative", &t.portfolio(1).unwrap().heading),
@@ -4290,7 +4241,7 @@ mod tests {
         for name in ["▾ STAR (3)", "▸ STAR (3)"] {
             group.name = name;
             let mut p = Pen::new(252, 26, &t.bg).themed(&t);
-            folder_heading(&mut p, &t, &t.bg, &group, 0, 26, 232, false);
+            folder_heading(&mut p, &t, &t.bg, &group, 0, 26, 232);
             p.surface.validate().unwrap();
         }
     }
@@ -4358,7 +4309,7 @@ mod tests {
         assert_eq!(tab_label("a", Some("needs_approval")), "a ?");
         assert_eq!(tab_label("a", Some("stopped")), "a ×");
         assert_eq!(tab_label("a", Some("working")), "a ▪");
-        assert_eq!(frame_title("", "running", "vm"), "Project terminals / vm");
+        assert_eq!(frame_title("", "running", "vm"), "Sessions / vm");
         assert_eq!(
             frame_title("codex", "working", "vm"),
             "codex · working / vm"
@@ -4377,11 +4328,15 @@ mod tests {
         let theme = Appearance::load("kanagawa").unwrap();
         for selected in 0..2 {
             let modal = Modal {
+                chat_provider: None,
                 preview_hint: Some("Click required to launch"),
                 end_terminal: false,
                 sessions: None,
+                projects: None,
+                plan: None,
                 applications: None,
                 catalog_available: false,
+                folder_browse: false,
                 title: "eve-convex · godvii",
                 fields: ["2", "DP-1"]
                     .into_iter()
@@ -4427,12 +4382,16 @@ mod tests {
         for (width, height) in [(320, 240), (480, 320), (800, 300), (1200, 700)] {
             for selected in 0..5 {
                 let modal = Modal {
+                    chat_provider: None,
                     preview_hint: None,
                     end_terminal: false,
                     sessions: None,
+                    projects: None,
+                    plan: None,
                     applications: None,
                     catalog_available: false,
-                    title: "Saved SSH machine",
+                    folder_browse: false,
+                    title: "STAR/PORT",
                     fields: (0..5)
                         .map(|_| ModalField {
                             label: "Field",
@@ -4475,13 +4434,13 @@ mod tests {
         }
     }
     #[test]
-    fn title_bar_keeps_the_top_flush_and_the_bottom_round() {
+    fn decorated_window_preserves_the_panel_fill_at_every_corner() {
         let mut surface = Surface::new(100, 80, "#f0f4f9".into());
         surface.fill(R::new(0, 0, 100, 80), "#f0f4f9", 0);
         round_window(&mut surface, "#011627", WINDOW_RADIUS, true);
         for x in [0, 99] {
             assert_eq!(fill_color_at(&surface, x, 0), "#f0f4f9");
-            assert_eq!(fill_color_at(&surface, x, 79), "#011627");
+            assert_eq!(fill_color_at(&surface, x, 79), "#f0f4f9");
         }
     }
     #[test]
@@ -4497,30 +4456,20 @@ mod tests {
         assert_eq!(fill_color_at(&surface, 11, 11), "#f0f4f9");
     }
     #[test]
-    fn the_spinner_is_a_ring_with_an_open_quarter_that_turns() {
-        let pen = |turn| {
-            let mut p = Pen {
-                surface: Surface::new(40, 40, "#ffffff".into()),
-                soft: true,
-            };
-            spinner(&mut p, [10, 10], "#000000", "#ffffff", turn);
-            p.surface
-                .nodes
-                .iter()
-                .filter_map(|n| match n {
-                    Primitive::Fill { rect, .. } => Some((rect.x - 10, rect.y - 10)),
-                    _ => None,
-                })
-                .collect::<std::collections::HashSet<_>>()
-        };
-        let still = pen(0.);
-        // Nothing at the centre; the ring's left and top are drawn.
-        assert!(!still.contains(&(6, 6)) && !still.contains(&(5, 5)));
-        assert!(still.contains(&(0, 6)) && still.contains(&(6, 0)));
-        // The open quarter is on the right, and a quarter turn moves it down.
-        assert!(!still.contains(&(11, 6)));
-        let turned = pen(0.25);
-        assert!(turned.contains(&(11, 6)) && !turned.contains(&(6, 11)));
+    fn row_flip_keeps_three_bands_inside_the_icon_column() {
+        for ms in (0..4200).step_by(40) {
+            let mut p = Pen::new(48, 48, "#ffffff");
+            draw_flux_logo(&mut p, [10, 22], ms, 0.625);
+            let mut colors = std::collections::HashSet::new();
+            for node in &p.surface.nodes {
+                if let Primitive::Fill { rect, color, .. } = node {
+                    assert!(rect.x >= 10 && rect.x + rect.width <= 34);
+                    assert!((10..34).contains(&rect.y));
+                    colors.insert(color);
+                }
+            }
+            assert_eq!(colors.len(), 3);
+        }
     }
     #[test]
     fn a_long_soft_tab_label_stays_clear_of_the_rounded_ends() {
@@ -4722,12 +4671,13 @@ mod tests {
                     project_label: "sample",
                     project_offset: 0,
                     project_total: 1,
+                    chat_hint: None,
                     sort_hover: false,
                     sort_mode_hover: false,
                     project_hover: None,
                     project_manual: true,
-                    project_drag: None,
                     project_sort_high: true,
+                    logo_ms: 0,
                     wave_phase: 0,
                     reduced_motion: false,
                     directory: "/work/sample",
@@ -4746,8 +4696,6 @@ mod tests {
                     plugin_overlay: false,
                     agent_name: "Codex",
                     agent_state: "running",
-                    preview_review: false,
-                    preview: "eve-convex",
                     status: "Ready",
                     apps: vec![
                         AppCard {
@@ -4788,42 +4736,6 @@ mod tests {
                 foreground.validate().unwrap();
                 assert!(!chrome.hits.iter().any(|h| h.action == "preview:open"));
                 assert!(!chrome.hits.iter().any(|h| h.action == "categories:tools"));
-                model.project = "pf_0123456789abcdef0123456789abc";
-                let (portfolio, _) = surfaces(Layout::new(width, height, space), &theme, &model);
-                portfolio.validate().unwrap();
-                assert_eq!(
-                    portfolio
-                        .hits
-                        .iter()
-                        .filter(|h| h.action == "categories:tools")
-                        .count(),
-                    1
-                );
-                assert_eq!(
-                    portfolio
-                        .hits
-                        .iter()
-                        .filter(|h| h.action == "preview:open")
-                        .count(),
-                    1
-                );
-                model.preview_review = true;
-                let (pending, _) = surfaces(Layout::new(width, height, space), &theme, &model);
-                pending.validate().unwrap();
-                let button = |surface: &Surface| {
-                    surface
-                        .hits
-                        .iter()
-                        .find(|h| h.action == "preview:open")
-                        .unwrap()
-                        .rect
-                };
-                let r = button(&pending);
-                assert_eq!(r, button(&portfolio));
-                assert!(r.x + r.width <= width && r.y + r.height <= height);
-                assert!(pending.nodes.iter().any(|n| matches!(n, Primitive::Text { text, rect, .. } if text == "Preview!" && rect.x >= r.x && rect.x + rect.width <= r.x + r.width)));
-                model.preview_review = false;
-                model.project = "sample";
                 model.app_view = true;
                 let layout = Layout::new(width, height, space);
                 let (enabled, _) = surfaces(layout, &theme, &model);
@@ -4941,19 +4853,18 @@ mod tests {
             .collect::<Vec<_>>();
         for (height, offset) in [(900, 0), (500, 5)] {
             let model = Model {
-                preview_review: false,
-                preview: "eve-convex",
                 app_view: false,
                 project: &ids[18],
                 project_label: "Zendocon decompile",
                 project_offset: offset,
                 project_total: 20,
+                chat_hint: None,
                 sort_hover: false,
                 sort_mode_hover: false,
                 project_hover: None,
                 project_manual: true,
-                project_drag: None,
                 project_sort_high: true,
+                logo_ms: 0,
                 wave_phase: 0,
                 reduced_motion: false,
                 directory: "/work/zendocon",
@@ -4964,13 +4875,13 @@ mod tests {
                 projects: ids
                     .iter()
                     .map(|id| ProjectTab {
+                        active: id == &ids[18],
                         portfolio_index: 0,
                         failed: 0,
                         id,
                         name: id,
                         host: "local",
                         portfolio_locked: false,
-                        worker: None,
                         working: 0,
                         waiting: 0,
                         running: 0,

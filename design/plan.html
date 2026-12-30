@@ -1,0 +1,365 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-starflux'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; object-src 'none'">
+<title>star/FLUX · Plan dashboard</title>
+<style>
+:root{color-scheme:dark;--bg:#14171b;--panel:#1a1e24;--raised:#242a31;--text:#edf2f7;--muted:#a3afbd;--line:#333a43;--accent:#91dcfe;--green:#7bdfb1;--amber:#ffc37d;--red:#ff98a8;--violet:#bca6ff;--blue:#77c9ff;--tint:color-mix(in srgb,var(--accent) 10%,var(--panel));--soft:color-mix(in srgb,var(--muted) 9%,var(--panel));--pad:clamp(20px,3.3vw,64px);--gap:20px;font:14px/1.45 "Inter","IBM Plex Sans","Noto Sans",sans-serif;letter-spacing:-.012em;font-variant-numeric:tabular-nums}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--text);overflow:hidden}
+article,nav,header,footer,section,aside,div,main,button,span{min-height:0}
+article{height:100vh;max-width:1740px;margin:auto;display:flex;flex-direction:column;padding:0 var(--pad)}
+header,footer,.line,nav,.row,.metrics,.tools,.pill,.sectionhead,.legend,.status,.wedge,.eyebrow{display:flex;align-items:center}
+header{height:68px;flex:none;gap:14px;border-bottom:1px solid var(--line)}
+button{color:inherit;font:inherit;letter-spacing:inherit;background:none;border:none;padding:0;cursor:pointer;text-align:left}
+.btn{flex:none;padding:8px 14px;border:1px solid var(--line);border-radius:7px;line-height:18px;font-size:13px;font-weight:550;background:var(--panel);white-space:nowrap}
+.btn.primary{background:var(--accent);color:var(--bg);border-color:var(--accent);font-weight:660}
+.btn.secondary{background:var(--tint);color:var(--accent);border-color:transparent}
+.btn.ghost{border-color:transparent;background:transparent;color:var(--muted)}
+.btn.quiet{color:var(--red)}
+.btn.close,.btn.nav{font-size:18px;font-weight:400;padding:5px 9px}
+.tools{flex:none;gap:8px}
+.crumb{flex:1;color:var(--muted);font-size:13px}
+.logo{display:flex;gap:10px;align-items:center;font-size:14px;font-weight:720;letter-spacing:.05em;white-space:nowrap;flex:none}
+.logo svg{width:24px;height:24px;color:var(--accent)}
+.subtle{color:var(--muted)}.emphasis{color:var(--accent)}
+.slash{color:var(--muted);opacity:.6;margin:0 4px}
+.trunc{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.titlebar{display:grid;grid-template-columns:1.3fr 1fr;gap:5%;align-items:center;padding:24px 0 18px;flex:none}
+h1,h2,p{margin:0}
+h1{font-weight:620;letter-spacing:-.035em;font-size:clamp(23px,2.2vw,36px);line-height:1.25}
+.eyebrow{gap:10px;font-size:12px;color:var(--muted);margin-bottom:9px}
+.pill,.status{gap:6px;font-size:11.5px;line-height:20px;font-weight:610;border-radius:5px;white-space:nowrap;flex:none;padding:1px 9px;color:var(--c,var(--accent));background:color-mix(in srgb,currentColor 11%,var(--panel))}
+.dot{height:6px;width:6px;background:currentColor;border-radius:50%;flex:none}
+.summary{font-size:13px;color:var(--muted);line-height:1.48;margin-top:8px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere}
+.progress{align-self:center}
+.meter{background:var(--soft);height:6px;border-radius:4px;display:flex;gap:3px;overflow:hidden}
+.meter span{display:block;border-radius:3px;min-width:3px}
+.line{gap:8px;justify-content:space-between}
+.percent{font-size:25px;font-weight:580;letter-spacing:-.035em;line-height:1}
+.caption{color:var(--muted);font-size:12px}
+.progress .meter{margin:12px 0;height:8px}
+.legend{gap:7px 15px;flex-wrap:wrap;color:var(--muted);font-size:11.5px}
+.legend button{display:flex;align-items:center;gap:6px}
+.legend .on{color:var(--text);text-decoration:underline;text-underline-offset:4px}
+.legend b{color:var(--text);font-weight:560}
+nav{flex:none;gap:26px;border-bottom:1px solid var(--line);height:51px}
+.tab{font-size:13px;line-height:1;display:flex;align-items:center;gap:8px;height:100%;font-weight:560;color:var(--muted);position:relative;padding:0 1px;white-space:nowrap}
+.tab.current{color:var(--accent)}
+.tab.current:after{content:"";height:2px;position:absolute;left:0;right:0;bottom:-1px;background:var(--accent)}
+.tab span{font-size:11px;background:var(--raised);padding:4px 6px;border-radius:5px}
+.tab.current span{background:var(--tint)}
+.tab svg{width:16px;height:16px}
+main{display:grid;gap:var(--gap);grid-template-columns:minmax(0,1.26fr) minmax(0,1fr);flex:1;padding:18px 0;overflow:hidden}
+main.expand{grid-template-columns:1fr}
+.stack{display:flex;flex-direction:column;gap:var(--gap);overflow:hidden}
+.card{border:1px solid var(--line);background:var(--panel);border-radius:12px;overflow:hidden;display:flex;flex-direction:column}
+.sectionhead{justify-content:space-between;gap:12px;flex:none;padding:14px 19px}
+.label{font-size:11px;text-transform:uppercase;color:var(--muted);font-weight:625;letter-spacing:.1em}
+.sectionhead .tools{gap:6px}
+.list{border:1px solid var(--line);border-radius:10px;overflow:hidden;display:flex;flex-direction:column;background:var(--panel)}
+.row{gap:12px;border-top:1px solid color-mix(in srgb,var(--line) 65%,transparent);padding:0 16px;flex:1 1 64px;max-height:76px;position:relative}
+.row.selected{background:var(--tint)}
+.row.selected:before{content:"";position:absolute;left:0;top:0;bottom:0;width:3px;background:var(--accent)}
+.name{flex:1;overflow:hidden}
+.name strong{display:block;line-height:1.4;font-size:14px;font-weight:560}
+.name small{display:block;line-height:1.45;font-size:11.5px;color:var(--muted);margin-top:3px}
+.order,.priority{font:12px/1.4 "IBM Plex Mono",monospace;letter-spacing:0;color:var(--muted);flex:none}
+.order{height:29px;width:29px;background:var(--soft);border-radius:7px;text-align:center;line-height:29px}
+.selected .order{color:var(--accent);background:color-mix(in srgb,var(--accent) 10%,var(--panel))}
+.mini{width:22%;max-width:150px}
+.mini .line{font-size:11px;color:var(--muted);margin-bottom:6px}
+.mini .meter{height:4px;background:color-mix(in srgb,var(--text) 12%,transparent)}
+.mark{height:17px;width:17px;border:1px solid var(--muted);border-radius:5px;flex:none;text-align:center;font-size:12px;line-height:16px;position:relative}
+.mark.on{color:var(--bg);background:var(--accent);border-color:var(--accent)}
+.chev{font-size:19px;color:var(--muted);opacity:.6}
+.selected .chev{color:var(--accent);opacity:1}
+.inspector{padding:4px 22px 20px;overflow:hidden;flex:1;color:var(--text);overflow-wrap:anywhere}
+.inspector p{margin-bottom:8px;line-height:1.53;font-size:13px}
+.inspector .Title{font-size:20px;line-height:1.25;letter-spacing:-.025em;font-weight:600;margin:3px 0 12px}
+.inspector .Accent{font-size:12px;letter-spacing:.01em;font-weight:580;color:var(--accent);margin-top:11px}
+.inspector .Muted{color:var(--muted);font-size:12px}
+.inspector .Warning{color:var(--amber)}.inspector .Success{color:var(--green)}
+.inspector p:first-child{margin-top:0}
+.jump{display:block;width:100%;text-align:left;color:var(--text);border-top:1px solid var(--line);font-size:13px;line-height:1.4;padding:9px 0}
+.inspector.compact p{line-height:1.35;margin:2px 0;font-size:12.5px}
+.inspector.compact p.Title{font-size:16px}
+.inspector.compact .jump{font-size:12px;line-height:1.3;padding:5px 0}
+.jump::after{content:"›";float:right;color:var(--accent)}
+.jump .dot{display:inline-block;margin:0 7px 1px 0}
+.inline-actions{flex-wrap:wrap;gap:9px;padding:16px 22px 21px;border-top:1px solid var(--line)}
+.inline-actions .btn{padding:7px 12px}
+.inline-actions .btn.primary{order:-1}
+.marker{font-size:11px;color:var(--amber)}
+.coverage-note{font-size:12px;color:var(--muted);line-height:1.4;padding:0 20px 12px;flex:none}
+.focus{flex:1}
+.empty{display:flex;flex-direction:column;justify-content:center;align-items:flex-start;gap:12px;padding:26px;flex:1}
+.empty h2{font-size:20px;font-weight:570}
+.empty p{font-size:13px;max-width:425px;color:var(--muted)}
+.extra{flex:none}
+.extra .line,.outline .line{display:flex;justify-content:flex-start;padding:10px 19px;border-top:1px solid var(--line);gap:13px;max-width:100%;width:100%}
+.extra .line .trunc,.outline .line .trunc{flex:1;font-size:13px}
+.footer{flex:none}
+footer{min-height:64px;flex:none;gap:8px;border-top:1px solid var(--line)}
+footer .tools{max-width:100%;gap:7px}
+footer .btn{padding:7px 12px}
+footer .pair-review{width:100%}
+.pair-review .btn.primary{margin-left:auto}
+.footnote{color:var(--muted);font-size:11px;text-align:right;flex:1}
+.notice{padding:8px 0;border-top:1px solid var(--line);font-size:12px;color:var(--accent)}
+.notice.error{color:var(--red)}
+@media(min-width:1450px){:root{--gap:28px}.row{padding:0 22px}.inspector{padding:8px 26px 20px}.inspector p{font-size:14px}}
+@media(min-height:900px){
+header{height:76px}.titlebar{padding:34px 0 26px}.summary{-webkit-line-clamp:3;font-size:14px}
+main{padding:24px 0}nav{height:54px}.titlebar .eyebrow{margin-bottom:12px}
+.row{max-height:80px}.name strong{font-size:15px}.name small{font-size:12px}
+footer{min-height:76px}
+}
+@media(min-height:1150px){
+:root{--gap:27px}.titlebar{padding:45px 0 35px}.summary{-webkit-line-clamp:4;margin-top:12px}
+header{height:88px}h1{font-size:32px}.row{max-height:86px}.sectionhead{padding:20px 23px}
+.inspector p{font-size:15px;line-height:1.6}.inspector .Title{font-size:24px}.inspector .Accent{font-size:14px}
+main{padding:30px 0}.name strong{font-size:16px}.name small{font-size:13px}
+.extra .line,.outline .line{padding:16px 22px}.extra .line .trunc,.outline .line .trunc{font-size:14px}
+.focus{flex:0 1 auto;min-height:240px}.inspector{flex:0 1 auto}.jump{padding:13px 0;font-size:14px}.tab svg{width:18px;height:18px}.empty{padding:34px}nav{height:60px}.tab{font-size:15px}
+}
+@media(max-width:1050px){
+:root{--pad:20px;--gap:14px}
+header{gap:8px}.btn{padding:7px 10px;font-size:12px}.logo{font-size:12px}.logo svg{width:20px}
+nav{gap:18px}.titlebar{gap:3%;grid-template-columns:1.05fr 1fr}
+.legend{gap:5px 10px;font-size:11px}.row{gap:9px;padding:0 12px}.name strong{font-size:13px}
+.inspector{padding:4px 15px 15px}.chev{display:none}.sectionhead{padding:11px 15px}.status{font-size:10px}
+}
+@media(max-height:699px){
+header{height:51px}.titlebar{padding:12px 0}.summary,.legend,.footnote{display:none}
+.titlebar h1{font-size:21px}.eyebrow{margin-bottom:4px}.percent{font-size:21px}
+nav{height:39px}main{padding:12px 0}.sectionhead{padding:8px 14px}
+footer{min-height:50px}.btn{font-size:12px;padding:5px 10px}
+.row{max-height:55px}.inspector .Title{font-size:17px}.inspector p{font-size:12px;margin-bottom:5px}
+}
+</style>
+</head>
+<body><article></article>
+<script nonce="starflux">
+"use strict"
+// The controller passes data to paint(). No project text becomes markup.
+const $ = (tag,cls,content,action) => {
+  const node=document.createElement(tag)
+  if(cls) node.className=cls
+  if(content!==undefined) node.textContent=content
+  if(action) node.dataset.action=action
+  return node
+}
+const box = (cls,...kids) => {const x=$("div",cls); x.append(...kids.filter(Boolean)); return x}
+const span=(cls,text)=>$("span",cls,text)
+const icons = {
+  brand:"M2 12 12 2l10 10-10 10Z M7 12l5-5 5 5-5 5Z M2 12h5m10 0h5",
+  Milestones:"M5 21V3m0 1h13l-3 5 3 5H5",
+  Tasks:"M9 6h12M9 12h12M9 18h12M2 5l1.5 1.5L6 4M2 11l1.5 1.5L6 10M2 17l1.5 1.5L6 16",
+  Gaps:"M12 3 2 20h20ZM12 9v4m0 3v.3",
+  "Next steps":"M4 6h12m-4-4 4 4-4 4M4 17h16m-4-4 4 4-4 4",
+  Coverage:"M3 5h8v14H3z M13 5h8v14h-8z M6 9h2m8 0h2m-12 4h2m8 0h2",
+  Agents:"M12 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0ZM1 21v-2a7 5 0 0 1 14 0v2M16 4a4 4 0 0 1 0 7m1 3a6 5 0 0 1 5 5v2"
+}
+function icon(name){
+  const ns="http://www.w3.org/2000/svg",s=document.createElementNS(ns,"svg"),p=document.createElementNS(ns,"path")
+  for(const [key,value] of Object.entries({viewBox:"0 0 24 24",fill:"none",stroke:"currentColor","stroke-width":"1.75","stroke-linejoin":"round","stroke-linecap":"round"}))s.setAttribute(key,value)
+  p.setAttribute("d",icons[name]);s.append(p);return s
+}
+function button(label,action,cls=""){return $("button","btn "+cls,label,action)}
+function actionButton({label,action}){
+  const cls=["approve","create-tasks","launch","suggest"].includes(action) || label==="Analyze plan" || action.startsWith("web-confirm:")?"primary":
+    action==="choose" || action==="resolve"?"secondary":action==="discard"?"quiet":action==="back"?"ghost":""
+  return button(action==="back"?"‹  Plans":label,action,cls)
+}
+const tones={Ready:"blue",Active:"violet",Review:"amber",Blocked:"red",Done:"green",Planned:"muted",Proposed:"muted"}
+const swatch=(color)=>"var(--"+color+")"
+function pill(name,ink){
+  const el=box("pill",span("dot"),span("",name))
+  el.style.setProperty("--c",swatch(ink||tones[name]||"accent"))
+  return el
+}
+function bar(values){
+  const el=box("meter")
+  for(const [key,count] of values){
+    if(count<=0) continue
+    const node=span("")
+    node.style.flex=count
+    node.style.background=key==="Planned"?"var(--line)":swatch(tones[key])
+    el.append(node)
+  }
+  return el
+}
+function overall(view,d){
+  const [done,total]=view.progress
+  if(!total){
+    const n=view.counts[5]
+    return box("progress",box("line",span("caption","Document outline"),button("Review sections  ›","filter:5","secondary")),
+      $("h2","",n+" section"+(n===1?"":"s")))
+  }
+  const values=Object.keys(tones).slice(0,5).map((k,i)=>[k,d.statuses[i]])
+  if(d.unscheduled) values.push(["Planned",d.unscheduled])
+  const header=box("line",span("caption",done+" of "+total+(total===1?" task complete":" tasks complete")),span("percent",total?Math.round(100*done/total)+"%":"—"))
+  const legend=box("legend")
+  for(const [key,count] of values.toReversed()){
+    if(!count)continue
+    const i=Object.keys(tones).indexOf(key)
+    const tag=$("button",d.status===i?"on":"",undefined,d.status===i?"filter:1":"status:"+i),dot=span("dot")
+    dot.style.color=swatch(tones[key])
+    tag.append(dot,$("b","",count),document.createTextNode(key==="Planned" && d.proposal?"proposed":key.toLowerCase()))
+    legend.append(tag)
+  }
+
+  return box("progress",header,bar(values.toReversed()),legend)
+}
+function item(r,n,v){
+  const el=$("div","row"+(n===v.selected?" selected":""),undefined,"row:"+n)
+  if(r.checked!=null)el.append($("button","mark"+(r.checked?" on":""),r.checked?"✓":"","check:"+n))
+  if(r.priority!=null){
+    const p=span("priority","P"+r.priority)
+    if(r.priority<2)p.style.color=swatch(r.priority===0?"red":"amber")
+    el.append(p)
+  } else el.append(span("order",String(n+1).padStart(2,"0")))
+  el.append(box("name",$("strong","trunc",r.title),$("small","trunc",r.meta)))
+  if(r.progress){
+    let [done,total]=r.progress
+    el.append(box("mini",box("line",span("",done+" / "+total),span("emphasis",Math.round(done*100/total)+"%")),bar([["Done",done],["Planned",total-done]])))
+  }else if(r.status)el.append(pill(r.status))
+  else if(v.filter===1) el.append(pill(v.dashboard.proposal?"Proposed":"Planned"))
+  else if(v.filter===2) el.append(pill(r.meta.includes("Resolved")?"Resolved":r.meta.split(" ")[0],r.meta.includes("Resolved")?"green":/Critical|High/.test(r.meta)?"red":"amber"))
+  else if(v.filter===5) el.append(r.meta.includes("No references")?pill("Unlinked","amber"):pill("Linked","green"))
+  el.append(span("chev","›"))
+  return el
+}
+function section(label,...tools){return box("sectionhead",span("label trunc",label),box("tools",...tools))}
+function listView(v,d){
+  const card=box("list")
+  const pages=v.total>v.rows.length
+  const count=pages? (v.start+1)+"–"+(v.start+v.rows.length)+" / "+v.total:""
+  card.append(section(d.group||d.tabs[v.filter],span("caption",count),v.start?button("‹","pageup","nav"):null,v.start+v.rows.length<v.total?button("›","pagedown","nav"):null))
+  if(v.filter===5)card.append($("p","coverage-note",d.unmapped?"Sections without a task or gap reference · "+d.unmapped+" of "+v.total:"All sections are referenced. Check that the work covers each requirement."))
+  if(v.rows.length) v.rows.forEach((r,i)=>card.append(item(r,v.start+i,v)))
+  else if(d.outline.length && v.filter===0){
+    const outline=box("outline")
+    for(const [index,[n,text]] of d.outline.entries()){
+      const line=$("button","line",undefined,"outline:"+index)
+      line.append(span("priority","L"+n),span("trunc",text),span("chev","›"))
+      outline.append(line)
+    }
+    card.firstChild.firstChild.textContent="Document outline"
+    card.append(outline)
+  } else {
+    const help=d.phase==="Awaiting analysis"?"Ask an agent to review the plan and suggest milestones, risks and a development sequence.":d.phase==="Analyzing"?"You can follow the review in the planning chat.":v.filter===4?"Start an agent from a ready task. Its chat and progress reports will appear here.":""
+    card.append(box("empty",$("h2","",v.empty),$("p","",help)))
+  }
+  return card
+}
+function inspector(v,d){
+  const panel=box("inspector")
+  let text=""
+  for(const line of v.detail){
+    text+=(text?" ":"")+line.text
+    if(line.continued && line!==v.detail.at(-1))continue
+    if(line.continued)text+=" …"
+    if(line.action){
+      const jump=$("button","jump",text.replace(/^›\s+/,""),line.action)
+      const status=text.match(/^P[0-3]\s*·\s*(\w+)\s*·/)?.[1] || text.match(/·\s*(\w+)$/)?.[1]
+      if(status && Object.hasOwn(tones,status)){
+        const dot=span("dot")
+        dot.style.color=swatch(tones[status]);jump.prepend(dot)
+      }
+      panel.append(jump)
+    } else if(text)panel.append($("p",line.tone,text))
+    text=""
+  }
+  if(text)panel.append($("p","Normal",text))
+  const title=(v.expanded?"Expanded view":v.rows.length?["Milestone","Task details","Gap review","Development advice","Agent report","Source coverage"][v.filter]:"Overview")
+  return box("card focus",section(title,v.offset?button("↑","less","nav"):null,v.offset+v.detail.length<v.length?button("↓","more","nav"):null,
+    v.rows.length?button(v.expanded?"‹  List":"Expand","details","secondary"):null),panel)
+}
+function contextCard(title,values,action){
+  const node=box("card extra",section(title,button("View all",action,"ghost")))
+  values.forEach(([label,text,target])=>{
+    const row=$("button","line",undefined,target||action)
+    row.append(span("priority",label),span("trunc",text),span("chev","›"))
+    node.append(row)
+  })
+  return node
+}
+window.paint = ([v,theme])=>{
+  const d=v.dashboard, article=document.querySelector("article")
+  article.replaceChildren()
+  for(const [key,prop] of Object.entries({bg:"bg",panel:"panel",raised:"raised",text:"fg",muted:"muted",line:"border",accent:"accent",red:"error",green:"success",amber:"warning"})){
+    if(/^#[a-f0-9]{6}$/i.test(theme[prop]))article.style.setProperty("--"+key,theme[prop])
+  }
+  const [r,g,b]=[1,3,5].map(i=>parseInt(theme.panel.slice(i,i+2),16))
+  const light=r*.299+g*.587+b*.114>155
+  article.style.setProperty("--blue",light?"#156897":"#77c9ff")
+  article.style.setProperty("--violet",light?"#7045ac":"#bca6ff")
+  const header=$("header")
+  header.append(box("logo",icon("brand"),span("","star/FLUX")),span("slash","/"),span("crumb trunc",v.folder),
+    box("tools",...v.tools.map(actionButton),button("×","close","close")))
+  const badge=pill(d.phase,d.stale?"red":d.phase==="Approved"?"green":d.proposal?"amber":"accent")
+  const info=box("intro",box("eyebrow",badge,span("trunc",d.source)),$("h1","trunc",d.title),$("p","summary",d.summary))
+  const nav=$("nav")
+  d.tabs.forEach((label,i)=>{
+    const tab=$("button","tab"+(v.filter===i?" current":""),undefined,"filter:"+i)
+    tab.append(icon(label),document.createTextNode(label),span("",v.counts[i]))
+    if(i===2 && d.open_gaps || i===4 && d.attention || i===5 && d.unmapped)tab.lastChild.style.color=swatch("amber")
+    nav.append(tab)
+  })
+  const main=$("main",v.expanded?"expand":"")
+  const left=box("stack",listView(v,d)),right=box("stack",inspector(v,d))
+  if(!v.expanded)main.append(left)
+  main.append(right)
+  const footer=$("footer")
+  const actions=box("tools",...v.buttons.map(actionButton))
+  const pairing=v.buttons.some(b=>b.action.startsWith("web-confirm:"))
+  if(pairing){
+    // Keep Allow away from the Paste code and Pair browser click targets.
+    actions.classList.add("pair-review");footer.append(actions)
+  } else {
+    if(innerHeight>=1150 && v.buttons.length){
+      actions.classList.add("inline-actions");right.firstChild.append(actions)
+    } else footer.append(actions)
+    footer.append(span("footnote trunc",d.selected?d.selected+" selected":"↑ ↓ Select     ·     Tab Switch view     ·     Esc Back"))
+  }
+  article.append(header,box("titlebar",info,overall(v,d)),nav,main)
+  if(v.message)article.append(box("notice trunc"+(v.error?" error":""),span("",v.message)))
+  article.append(footer)
+  if(!v.expanded){
+    const extra=(col,card)=>{
+      const last=col.lastChild
+      if(col.clientHeight-last.offsetTop+col.offsetTop-last.offsetHeight<220 && !last.classList.contains("focus"))return
+      if(col===right && col.clientHeight<660)return
+      col.append(card)
+      if(col.scrollHeight>col.clientHeight+2 || col.querySelector(".row")?.clientHeight<43 ||
+        col.querySelector(".inspector")?.scrollHeight>col.querySelector(".inspector")?.clientHeight+1)card.remove()
+    }
+    if(d.next_steps.length && v.filter!==3)extra(left,contextCard("Development recommendations",d.next_steps.map((t,i)=>["0"+(i+1),t,"advice:"+i]),"filter:3"))
+    if(d.issues.length && v.filter!==2)extra(right,contextCard(d.open_gaps+(d.open_gaps===1?" open gap":" open gaps"),d.issues.map(([i,l,t])=>[l,t,"gap:"+i]),"filter:2"))
+    if(d.ready.length && v.filter===1)extra(right,contextCard("Suggested assignments",d.ready.map(([n,t],i)=>["#"+d.suggested[i],t,"proposal:"+n]),"status:0"))
+  }
+  const content=right.querySelector(".inspector")
+  if(content.scrollHeight>content.clientHeight+1)content.classList.add("compact")
+  // DOM bounds map back to the same action names as STAR/FLUX's native view.
+  // Clip hidden children to scroll parents so no invisible button is active.
+  const hits=[]
+  for(const el of document.querySelectorAll("[data-action]")){
+    let {left,top,right,bottom}=el.getBoundingClientRect()
+    for(let p=el.parentElement;p;p=p.parentElement){
+      if(getComputedStyle(p).overflow!=="hidden")continue
+      const b=p.getBoundingClientRect()
+      left=Math.max(left,b.left);top=Math.max(top,b.top)
+      right=Math.min(right,b.right);bottom=Math.min(bottom,b.bottom)
+    }
+    const x=Math.max(0,Math.round(left)), y=Math.max(0,Math.round(top))
+    const width=Math.min(innerWidth,Math.round(right))-x,height=Math.min(innerHeight,Math.round(bottom))-y
+    if(width>=10 && height>=10)hits.push([el.dataset.action,x,y,width,height])
+  }
+  return hits
+}
+</script>
+</body>
+</html>

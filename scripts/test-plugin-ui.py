@@ -1,12 +1,11 @@
 """Private plugin UI acceptance; run through test-session-manager.py --plugin-ui."""
-import json, os, shlex, subprocess, time, uuid
+import sys, json, os, shlex, subprocess, time, uuid
 from pathlib import Path
 
 def api(method,params=None,write=False,ok=True):
     request=dict(version=1,id='plugin-ui',method=method,params=params or {})
     if write:request['operation_id']=str(uuid.uuid4())
     command=[str(app),'--api',json.dumps(request)]
-    if args.ssh:command=ssh_args+[shlex.join(['env',*[key+'='+env[key] for key in ('XDG_RUNTIME_DIR','XDG_DATA_HOME','XDG_CONFIG_HOME','PATH','SHELL','TMUX_TMPDIR','STARFLUX_AGENT_MUX') if key in env],*command])]
     response=json.loads(subprocess.check_output(command,env=env,timeout=15));assert response['ok']==ok,response
     return response.get('result',response.get('error'))
 
@@ -63,7 +62,7 @@ def jobs():return api('plugins.jobs',dict(plugin='ui-fixture'))['jobs']
 
 package=tmp/'UI plugin with spaces 界';package.mkdir()
 script=package/'runner'
-script.write_text('''#!/usr/bin/python3
+script.write_text("#!" + sys.executable + '''
 import json,os,subprocess,sys,time
 from pathlib import Path
 context=json.load(sys.stdin)
@@ -250,7 +249,7 @@ def git(*args):return subprocess.check_output(['git','-c','core.hooksPath=/dev/n
 git('init','-q','-b','main');git('config','user.name','UI package fixture');git('config','user.email','ui@example.invalid')
 managed_manifest=dict(version=1,id='managed-ui',name='Managed UI fixture',actions=[dict(id='echo',title='Show pinned version',argv=['package:runner'])])
 (managed/'starflux-plugin.json').write_text(json.dumps(managed_manifest))
-(managed/'runner').write_text('#!/usr/bin/python3\nimport json,sys\nfrom pathlib import Path\njson.load(sys.stdin)\nprint(Path(__file__).with_name("version").read_text())\n');(managed/'runner').chmod(0o700)
+(managed/'runner').write_text("#!" + sys.executable + '\nimport json,sys\nfrom pathlib import Path\njson.load(sys.stdin)\nprint(Path(__file__).with_name("version").read_text())\n');(managed/'runner').chmod(0o700)
 (managed/'version').write_text('UI_VERSION_ONE');git('add','.');git('commit','-qm','one');git('tag','v1')
 (managed/'version').write_text('UI_VERSION_TWO');git('add','.');git('commit','-qm','two');git('tag','v2')
 def managed_entry():return next((p for p in api('plugins.list')['plugins'] if p['id']=='managed-ui'),None)
@@ -289,4 +288,4 @@ wait(lambda:a.snapshot().get('modal_open'),'managed uninstall dialog did not reo
 a.paste('UNINSTALL');accept_plugin();wait(lambda:managed_entry() is None,'managed UI uninstall failed')
 assert managed.exists() and not Path(first['path']).parent.parent.exists()
 assert alive(original_pid) and a.snapshot()['panes'][0]['pid']==original_pid
-print(json.dumps(dict(result='PASS',ssh=args.ssh,cells=args.cells,keyboard_entry=True,link_opt_in=True,declared_link_handlers=True,handler_pagination=True,complete_command_review=True,execution=True,unicode=True,log_pagination=True,control_bytes_visible=True,cancel_child_cleanup=True,stale_revision=True,narrow_controls=True,closed_callbacks=True,independent_frontends=True,unlink_retains_files=True,shipped_example=True,managed_install=True,managed_update=True,version_rollback=True,damaged_package_disable=True,uninstall_cancel=True,owned_uninstall=True,terminal_preserved=True)))
+print(json.dumps(dict(result='PASS',cells=args.cells,keyboard_entry=True,link_opt_in=True,declared_link_handlers=True,handler_pagination=True,complete_command_review=True,execution=True,unicode=True,log_pagination=True,control_bytes_visible=True,cancel_child_cleanup=True,stale_revision=True,narrow_controls=True,closed_callbacks=True,independent_frontends=True,unlink_retains_files=True,shipped_example=True,managed_install=True,managed_update=True,version_rollback=True,damaged_package_disable=True,uninstall_cancel=True,owned_uninstall=True,terminal_preserved=True)))

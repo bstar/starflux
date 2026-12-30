@@ -52,6 +52,7 @@ struct TerminalTable {
 fn retired(id: &str) -> &str {
     match id {
         "paper" => "harbor",
+        "kaleidoscope" => "playtronics",
         id => id,
     }
 }
@@ -157,29 +158,27 @@ impl Appearance {
     }
     pub fn load(id: &str) -> Result<Self> {
         let id = retired(id);
-        let file = if id == "system" {
-            match starcore::theme::system::theme() {
-                Some((file, source))
-                    if file.meta.name.eq_ignore_ascii_case("playtronics")
-                        || matches!(source, starcore::theme::system::Source::Omarchy(ref path)
-                            if playtronics::is_current(path)) =>
-                {
-                    // Retain System so the next desktop theme change is followed.
-                    let mut theme = Self::load("playtronics")?;
-                    theme.id = id.into();
-                    theme.name = "System / Playtronics".into();
-                    return Ok(theme);
-                }
-                Some((file, _)) => file,
-                None => ThemeFile::parse(
-                    starcore::theme::BUILTINS
-                        .iter()
-                        .find(|b| b.id == "kanagawa")
-                        .unwrap()
-                        .toml,
-                )?,
-            }
-        } else if let Some(b) = builtins().find(|b| b.id == id) {
+        // Follow STAR/FLEET's live desktop selection. Playtronics owns
+        // the default, including headless and newly created workspaces.
+        if id == "system" {
+            let desktop = starcore::theme::desktop::current();
+            let palette = desktop
+                .as_ref()
+                .and_then(|d| {
+                    let id = if d.theme.is_empty() {
+                        d.chrome()?.theme()
+                    } else {
+                        &d.theme
+                    };
+                    builtins().find(|b| b.id == id).map(|b| b.id)
+                })
+                .unwrap_or("playtronics");
+            let mut theme = Self::load(palette)?;
+            theme.id = id.into();
+            theme.name = format!("System / {}", theme.name);
+            return Ok(theme);
+        }
+        let file = if let Some(b) = builtins().find(|b| b.id == id) {
             ThemeFile::parse(b.toml)?
         } else {
             bail!("Unknown theme '{id}'. Run starflux --themes for available palettes")
@@ -361,7 +360,7 @@ impl Appearance {
             .get(index.checked_rem(self.portfolios.len())?)
     }
     pub fn is_playtronics(&self) -> bool {
-        self.id == "playtronics" || self.name == "System / Playtronics"
+        self.id == "playtronics" || self.name == "System / Kaleidoscope"
     }
     pub fn tab_color(&self) -> String {
         if self.is_playtronics() {
@@ -406,6 +405,10 @@ impl Appearance {
             (Ok(a), Ok(b)) => mix(a, b, amount.clamp(0., 1.)).to_hex(),
             _ => b.to_owned(),
         }
+    }
+    pub fn chat_selection(&self, background: &str) -> String {
+        let fill = Self::blend(background, &self.fg, 0.12);
+        Self::blend(&fill, "#000000", 0.09)
     }
     pub fn attention_color(&self, base: &str, strength: f64) -> String {
         self.activity_tint(base, &self.warning, strength)
@@ -456,7 +459,7 @@ mod tests {
     fn active_system_follows_playtronics() {
         let system = Appearance::load("system").unwrap();
         assert_eq!(system.id, "system");
-        assert_eq!(system.name, "System / Playtronics");
+        assert_eq!(system.name, "System / Kaleidoscope");
         let explicit = Appearance::load("playtronics").unwrap();
         assert_eq!(system.ansi, explicit.ansi);
         assert_eq!(system.accent, explicit.accent);
@@ -465,6 +468,10 @@ mod tests {
     }
     #[test]
     fn playtronics_preserves_graphite_and_monitor_inks() {
+        let renamed = Appearance::load("kaleidoscope").unwrap();
+        assert_eq!(renamed.name, "Kaleidoscope");
+        assert_eq!(renamed.id, "playtronics");
+        assert!(renamed.is_playtronics());
         let t = Appearance::load("playtronics").unwrap();
         assert_eq!(t.bg, "#16181a");
         assert_eq!(t.panel, "#1e2124");

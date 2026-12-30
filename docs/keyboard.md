@@ -8,19 +8,22 @@ The default prefix is **Ctrl+B**. Release it, then press the command key. The st
 | --- | --- |
 | ? | Shortcut help |
 | e | Workspace menu / all controls |
-| Shift+P | Project picker |
+| Shift+P | Browse the current folder’s projects in a searchable grid |
+| Shift+G | Open [Plans](project-plan.md) to import, organize or analyze a plan |
+| Shift+K | Open [Tasks](project-plan.md#keyboard-guide) to prioritize and assign work |
 | Shift+T | Terminal tab picker |
 | s | Session picker |
-| Shift+M | Saved SSH machines |
+| Shift+M | Approved STAR/PORT connections |
 | Shift+U | [Plugin workflows](plugins.md) |
 | l | Choose a URL visible in the focused terminal |
 | i | Global attention inbox |
+| Shift+C | New named chat in the current folder |
 | c | New terminal tab |
 | n / p | Next / previous tab |
 | 1–9 | Select tab by position |
-| ] / [ | Next / previous project |
-| a | Add project |
-| m | Project context menu |
+| ] / [ | Next / previous folder |
+| a | Open folder |
+| m | Folder context menu |
 | x | Pane menu, including reconnect/recovery |
 | v | Toggle split |
 | % / " | Split right / down |
@@ -31,7 +34,7 @@ The default prefix is **Ctrl+B**. Release it, then press the command key. The st
 | o / Shift+O | Cycle pane focus / swap with next pane |
 | < / > | Shrink / grow focused pane |
 | ! | Close split pane, keep terminal |
-| r | Rename tab |
+| r | Name the current terminal or rename its chat |
 | g | Git status |
 | Shift+W | Repository worktree picker |
 | w / t | App Space / terminals (App Space requires graphical capabilities) |
@@ -59,12 +62,13 @@ it does not change workspace or App Space navigation.
 
 ## Panel navigation
 
-In the Projects panel, portfolios support Up/Down row navigation, Left to
-collapse or return to a portfolio header, Right to expand, and Enter to open a portfolio planner from its
-header or select a project. See [project portfolios](categories.md) for saved
-grouping, manual ordering and activity summaries.
+In the Folders panel, use Up and Down to move between rows. Left collapses
+a folder and Right expands it. Enter opens the highlighted chat, the new
+chat dialog or the folder root. In **New chat**, Tab and Shift+Tab switch
+between Codex, Claude and Terminal. Enter starts the chat and Escape cancels.
+See [project folders](categories.md) for discovery and agent context.
 
-**Ctrl+B, then Tab / Shift+Tab** hop between Projects, workspace controls, terminal tabs and each visible split pane (or App Space). **Ctrl+B, then an arrow** focuses an adjacent pane. Plain Tab and Shift+Tab pass through while the terminal or app has input capture. Dialogs keep Tab for their fields.
+**Ctrl+B, then Tab / Shift+Tab** hop between Folders, workspace controls, terminal tabs and each visible split pane (or App Space). **Ctrl+B, then an arrow** focuses an adjacent pane. Plain Tab and Shift+Tab pass through while the terminal or app has input capture. Dialogs keep Tab for their fields.
 
 Once workspace navigation is active, plain Tab/Shift+Tab cycles panels, arrows navigate, and Enter returns to terminal/app input or activates the focused control. F6 toggles workspace navigation; Ctrl+Esc also enters it. Captured App Space F6 remains available to the application; use Ctrl+Esc to leave its input. Set `"direct": {"F6": "disabled"}` to disable the built-in F6 terminal focus shortcut.
 
@@ -72,7 +76,7 @@ The prefix is configurable, which helps when an outer session already uses Ctrl+
 
 ## Configuration
 
-Edit `~/.config/starflux/keys.json` (or `$XDG_CONFIG_HOME/starflux/keys.json`) on the controller machine. For an SSH workspace, this is the remote machine. Entries override individual defaults. Use `disabled` to remove a binding; use `"prefix": null` to disable prefix handling. Direct bindings require a modifier or function key.
+Edit `~/.config/starflux/keys.json` (or `$XDG_CONFIG_HOME/starflux/keys.json`) on the controller machine. Entries override individual defaults. Use `disabled` to remove a binding; use `"prefix": null` to disable prefix handling. Direct bindings require a modifier or function key.
 
 ```json
 {

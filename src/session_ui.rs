@@ -119,7 +119,7 @@ impl Workspace {
         Some(m.sessions.as_ref()?.model(
             m.fields[0].1.text(),
             m.fields[0].1.cursor(),
-            &session_catalog::group(&self.config),
+            &session_catalog::group(self.session_folder()),
             &m.error,
         ))
     }
@@ -325,6 +325,7 @@ impl Workspace {
         Ok(false)
     }
     pub(super) fn open_session(&mut self, config: Config) -> Result<()> {
+        let config = crate::folders::for_view(config);
         self.release();
         self.save();
         self.navigation.save(&self.navigation_scope)?;
@@ -343,15 +344,17 @@ impl Workspace {
         self.active_app = None;
         self.projects = project_state::catalog(&config);
         self.state = ProjectState::load_view(&config, &self.controller_id)?;
-        self.navigation_scope =
-            format!("{}-{}", self.controller_id, session_catalog::group(&config));
+        self.navigation_scope = format!(
+            "{}-{}",
+            self.controller_id,
+            session_catalog::view_group(&config)
+        );
         self.navigation =
             crate::navigation::Navigation::load_view(&config, &self.navigation_scope, &[])?;
-        self.navigation.open_project(&config.workspace);
+        self.navigation.reveal_session(&config);
         self.navigation.filter_open(&mut self.projects);
         self.navigation.sort(&mut self.projects);
         self.config = config;
-        self.portfolios.clear();
         self.reload_categories();
         self.appearance = crate::settings::Settings::appearance()?;
         self.project_offset = 0;

@@ -1,5 +1,37 @@
 # Working on STAR/FLUX
 
+## Deliver changes to the running app
+
+For app changes, identify the executable or package the user's desktop
+launcher and live session actually use. Build and test the changed app
+with the locked environment, then use the supported deployment or activation
+path for that launcher. Preserve active sessions and unsaved work. Ask
+before any disruptive restart or action that requires additional permission.
+
+Verify the launched build and exercise the requested behavior in the app.
+For visual changes, inspect the affected screen and state, including the
+specific row or control shown in any screenshot. A mockup, edited source,
+passing tests, or a separate preview alone cannot establish that the user's
+app has changed. If activation or verification is blocked, state exactly
+what is built, what is live, and what remains before claiming completion.
+For design-only requests, keep the work in the requested review format.
+
+### Playtronics desktop deployment
+
+On this desktop, trace `starflux-native` through `/etc/playtronics/dev-bin`
+and `~/.local/share/playtronics/overrides/starflux-native`. Inspect the
+resolved wrapper's `STARFLUX_NATIVE_CONTROLLER` and `flux-native-preview`
+paths. Check the live viewer, graphical relay and `--serve-view` executable
+paths separately. They can differ from each other and the system package.
+Determine which component paints the requested UI before editing.
+
+For an implementation request, build the affected components and deploy
+through the desktop override. Preserve the previous target for rollback,
+keep the Nix outputs rooted, and verify a fresh launch through the actual
+launcher. Check that the new process paths match the build and inspect the
+visible change. Do not stop at Cargo tests or a local build. Keep existing
+sessions intact and identify any windows still running the old build.
+
 Use the project's pinned Nix environment to provision **and run all tooling**.
 This covers setup, inspection, editing helpers, development, builds, formatting,
 tests, diagnostics and verification. Apply it in every local and SSH worktree,

@@ -21,6 +21,8 @@ mod cold_start;
 mod compositor;
 mod features;
 mod fixture;
+mod fold_picker;
+mod folders;
 mod font_frontend;
 mod frontend;
 mod frontend_commands;
@@ -46,7 +48,7 @@ mod keyboard;
 mod kitty_selection;
 mod latency_trace;
 mod layout_snapshots;
-mod machines;
+
 mod native_backend;
 mod native_links;
 mod native_protocol;
@@ -59,6 +61,8 @@ mod osc8_tests;
 mod pane_transfer;
 mod panes;
 mod pasted_files;
+mod plan;
+mod plans;
 mod plugin_cli;
 mod plugin_links;
 mod plugin_packages;
@@ -67,9 +71,10 @@ mod plugin_popup;
 mod plugin_runner;
 mod plugin_store;
 mod plugins;
-mod portfolio_activity;
+mod port;
 mod portfolio_agent;
 mod presentation;
+mod preview_pins;
 mod program_resume;
 mod program_status;
 mod project;
@@ -111,7 +116,8 @@ use std::{
 #[derive(Parser)]
 #[command(
     version,
-    about = "S T A R / F L U X — persistent local/SSH terminals in cells or graphics"
+    about = "star/FLUX — persistent project folders and STAR/PORT sessions in cells or graphics",
+    after_help = "Run starflux plans --help for the local browser workspace."
 )]
 struct Args {
     /// Render text cells directly in the launching terminal
@@ -156,31 +162,31 @@ struct Args {
     /// Application-wide Kitty/chrome theme (see --themes); defaults to system
     #[arg(long)]
     theme: Option<String>,
+    /// Open a persistent session at a local project folder
+    #[arg(long,conflicts_with_all=["directory","agent","workspace","folder_context","folder_mcp"])]
+    folder: Option<PathBuf>,
+    /// Print a fresh, read-only folder map as JSON
+    #[arg(long, conflicts_with = "folder_mcp")]
+    folder_context: Option<PathBuf>,
+    /// Serve the read-only folder_context, project_plan and read_plan tools over stdio
+    #[arg(long)]
+    folder_mcp: Option<PathBuf>,
+    /// Allow a planning chat to submit its draft or a task chat to report progress.
+    #[arg(long, hide = true, requires = "folder_mcp")]
+    plan_session: Option<String>,
     /// List available shared palettes
     #[arg(long)]
     themes: bool,
     /// Chrome shape for every theme: auto (the theme's own), soft or classic
     #[arg(long)]
     shape: Option<String>,
-    /// SSH destination for this project (legacy workspaces retain their sessions)
-    #[arg(long)]
-    host: Option<String>,
-    /// Render locally while attaching to a saved STAR/FLUX workspace over SSH
-    #[arg(long, conflicts_with = "host")]
-    ssh: Option<String>,
-    /// Forward new SSH workspace attention to this machine's desktop
-    #[arg(long)]
-    ssh_notifications: bool,
-    /// Connect to a saved machine by identity or label
-    #[arg(long, conflicts_with_all = ["host", "ssh", "ssh_config"])]
-    machine: Option<String>,
-    /// STAR/FLUX executable on the workspace host
-    #[arg(long, default_value = "starflux")]
-    remote_executable: String,
-    /// OpenSSH configuration file for the remote host
-    #[arg(long)]
-    ssh_config: Option<PathBuf>,
-    /// Project working directory on its host
+    /// Attach to a one-use STAR/PORT workspace grant
+    #[arg(long,conflicts_with_all=["workspace","directory","agent","folder","api","api_stdio","share_view","folder_context","folder_mcp"])]
+    peer: Option<String>,
+    /// Offer a saved local workspace on a private IPv4 address through STAR/PORT
+    #[arg(long,requires="workspace",conflicts_with_all=["api","api_stdio","folder_context","folder_mcp"])]
+    share_view: Option<String>,
+    /// Working folder for a local session
     #[arg(long)]
     directory: Option<String>,
     /// Accepted for older scripts; every terminal is native
@@ -222,7 +228,7 @@ struct Args {
     /// Application executable and arguments for --app-launch
     #[arg(last = true, requires = "app_launch")]
     app_argv: Vec<String>,
-    /// S T A R / F L U X executable on the app host (default: starflux)
+    /// star/FLUX executable on the app host (default: starflux)
     #[arg(long)]
     desktop_helper: Option<String>,
     /// Send a workspace action (e.g. terminal:new, terminal:split, git:details)
@@ -297,6 +303,9 @@ fn auto_workspace() -> String {
     format!("session-{}-{stamp:x}", std::process::id())
 }
 fn relay(route: &str) -> Result<()> {
+    if let Some(id) = route.strip_prefix("peer:") {
+        return session::relay(&port::socket(id)?);
+    }
     let view = frontend::View::parse(route)?;
     let path = view.ensure()?;
     if std::env::var_os("SSH_CONNECTION").is_none() && std::env::var_os("KITTY_WINDOW_ID").is_some()
@@ -332,7 +341,7 @@ fn prepare_pane_launch(view: &frontend::View, pane: u8, expected: Option<&str>) 
 }
 
 fn main() -> Result<()> {
-    refresh::load_return()?;
+    unsafe { font_frontend::initialize_starport_font() };
     refresh::finish(run())
 }
 fn run() -> Result<()> {
@@ -354,8 +363,15 @@ fn run() -> Result<()> {
         return Err(hook.args(options).exec())
             .context("Could not run the STAR/FLUX provider hook with python3");
     }
+    if raw.get(1).is_some_and(|arg| arg == "plans") {
+        return plans::run(&raw[1..]);
+    }
+    if raw.get(1).is_some_and(|arg| arg == "--plans-agent") {
+        ensure!(raw.len() == 3, "Expected a plan launch identity");
+        return plans::worker(&raw[2]);
+    }
     if raw.get(1).is_some_and(|arg| arg == "manage") {
-        anyhow::bail!("Project teams have retired. Open the portfolio heading to delegate work.");
+        anyhow::bail!("Project teams have retired. Open a project folder with --folder PATH.");
     }
     if raw.get(1).is_some_and(|arg| arg == "agent") {
         let outcome = agent_cli::run(&raw[2..])?;
@@ -569,41 +585,18 @@ fn run() -> Result<()> {
         return automation::worker();
     }
     let mut a = Args::parse();
-    let mut machine_workspace = false;
-    if let Some(id) = &a.machine {
-        let machine = machines::get(id)?;
-        ensure!(
-            machine.enabled,
-            "Machine is disabled; enable it in the machine manager before connecting"
+    if let Some(path) = &a.folder_context {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&folders::discover(path)?)?
         );
-        ensure!(
-            !raw.iter()
-                .any(|v| v == "--remote-executable" || v.starts_with("--remote-executable=")),
-            "--machine uses its saved remote executable"
-        );
-        a.ssh = Some(machine.target);
-        a.ssh_config = machine.ssh_config;
-        a.remote_executable = machine.remote_executable;
-        if !raw
-            .iter()
-            .any(|v| v == "--workspace" || v.starts_with("--workspace="))
-            && let Some(workspace) = machine.workspace
-        {
-            a.workspace = workspace;
-            machine_workspace = true;
-        }
+        return Ok(());
+    }
+    if let Some(path) = &a.folder_mcp {
+        return folders::serve(path, a.plan_session.as_deref());
     }
     if a.api.is_some() || a.api_stdio {
-        return if let Some(host) = &a.ssh {
-            automation::remote(
-                host,
-                &a.remote_executable,
-                a.ssh_config.as_deref(),
-                a.api.as_deref(),
-            )
-        } else {
-            automation::run(a.api.as_deref())
-        };
+        return automation::run(a.api.as_deref());
     }
     let mode = if a.cells {
         presentation::Mode::Cells
@@ -622,124 +615,17 @@ fn run() -> Result<()> {
         );
         return Ok(());
     }
-    ensure!(
-        !a.ssh_notifications || a.ssh.is_some(),
-        "--ssh-notifications requires --ssh or --machine"
-    );
-    if let Some(host) = &a.ssh {
-        if !a.refresh
-            && !machine_workspace
-            && !raw
-                .iter()
-                .any(|s| s == "--workspace" || s.starts_with("--workspace="))
-        {
-            let mut command = Command::new("ssh");
-            if let Some(path) = &a.ssh_config {
-                command.arg("-F").arg(path);
-            }
-            let output = command
-                .args([
-                    "-T",
-                    "-o",
-                    "ConnectTimeout=10",
-                    "-o",
-                    "ServerAliveInterval=15",
-                    "-o",
-                    "ServerAliveCountMax=3",
-                    "--",
-                    host,
-                ])
-                .arg(shell_words::join([
-                    a.remote_executable.as_str(),
-                    "--default-workspace",
-                ]))
-                .output()?;
-            ensure!(
-                output.status.success(),
-                "Read default session on SSH host: {}",
-                String::from_utf8_lossy(&output.stderr).trim()
-            );
-            let workspace = String::from_utf8(output.stdout)?.trim().to_owned();
-            ensure!(
-                !workspace.is_empty()
-                    && workspace.len() <= 32
-                    && workspace
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b)),
-                "SSH host returned an invalid default workspace"
-            );
-            a.workspace = workspace;
-        }
-        if a.refresh {
-            return refresh::request_remote(
-                host,
-                &a.workspace,
-                &a.remote_executable,
-                a.ssh_config.as_deref(),
-            );
-        }
-        let view = frontend::View::new(&a.workspace, a.frontend.as_deref())?;
-        if let Some(pane) = a.focus_pane {
-            let mut command = Command::new("ssh");
-            if let Some(path) = &a.ssh_config {
-                command.arg("-F").arg(path);
-            }
-            let pane_text = pane.to_string();
-            let mut argv = vec![
-                a.remote_executable.as_str(),
-                "--prepare-pane-launch",
-                &view.workspace,
-                &view.id,
-                &pane_text,
-            ];
-            argv.extend(a.focus_pane_epoch.as_deref());
-            command
-                .args([
-                    "-T",
-                    "-o",
-                    "ConnectTimeout=10",
-                    "-o",
-                    "ServerAliveInterval=5",
-                    "-o",
-                    "ServerAliveCountMax=3",
-                    "--",
-                    host,
-                ])
-                .arg(shell_words::join(argv))
-                .stdin(std::process::Stdio::null());
-            let output = command.output()?;
-            ensure!(
-                output.status.success(),
-                "Focus remote pane: {}",
-                String::from_utf8_lossy(&output.stderr).trim()
-            );
-        }
-        refresh::register_remote(
-            host,
-            &a.workspace,
-            &a.remote_executable,
-            a.ssh_config.as_deref(),
-            &view.id,
-            mode,
-            a.ssh_notifications,
-        )?;
-        let _notifications = if a.ssh_notifications {
-            Some(notifications::SshDelivery::start(
-                host.clone(),
-                a.ssh_config.clone(),
-                a.remote_executable.clone(),
-                a.workspace.clone(),
-                view.id.clone(),
-            )?)
-        } else {
-            None
-        };
+    if let Some(ip) = &a.share_view {
+        return port::share(&a.workspace, ip);
+    }
+    if let Some(id) = &a.peer {
+        port::socket(id)?;
         return presentation::run(
             Launch {
-                executable: a.remote_executable.clone(),
-                host: Some(host.clone()),
-                ssh_config: a.ssh_config.clone(),
-                session: view.route(),
+                executable: std::env::current_exe()?.to_string_lossy().into_owned(),
+                host: None,
+                ssh_config: None,
+                session: format!("peer:{id}"),
                 directory: None,
                 attach_only: true,
                 play: None,
@@ -805,22 +691,12 @@ fn run() -> Result<()> {
         return Ok(());
     }
     if a.sessions {
-        let mut names = Vec::new();
-        for entry in [root()?, project_state::data_root()?]
-            .into_iter()
-            .flat_map(|r| fs::read_dir(r).into_iter().flatten())
-        {
-            let path = entry?.path();
-            if path.extension().is_some_and(|s| s == "json")
-                && let Ok(config) = serde_json::from_slice::<Config>(&fs::read(path)?)
-            {
-                names.push(config.workspace);
+        let projects = session_catalog::projects();
+        let folders = folders::catalog(&projects);
+        for config in &projects {
+            if folders.owner(&config.workspace) == config.workspace {
+                println!("{}", config.workspace);
             }
-        }
-        names.sort();
-        names.dedup();
-        for name in names {
-            println!("{name}");
         }
         return Ok(());
     }
@@ -836,13 +712,40 @@ fn run() -> Result<()> {
         || a.capture
         || a.deliver.is_some()
         || a.action.is_some();
+    if !explicit_workspace
+        && !management
+        && a.agent.is_none()
+        && a.app.is_none()
+        && a.folder.is_none()
+    {
+        a.folder = a.directory.take().map(PathBuf::from);
+    }
+    if let Some(path) = &a.folder {
+        ensure!(!management, "Use --workspace for session management");
+        let canonical = path.canonicalize()?;
+        let projects = session_catalog::projects();
+        let saved_folder = folders::containing(&projects, &canonical).cloned();
+        let base = match saved_folder {
+            Some(c) => c,
+            None => match session_catalog::default_project()? {
+                Some(id) => saved(&id)?,
+                None => serde_json::from_value(
+                    serde_json::json!({"workspace":"discovery","executable":"starflux"}),
+                )?,
+            },
+        };
+        a.workspace = folders::open(&base, path)?.workspace;
+        explicit_workspace = true;
+    }
     if !explicit_workspace && !management {
-        let default =
-            if a.directory.is_none() && a.host.is_none() && a.agent.is_none() && a.app.is_none() {
-                session_catalog::default_project()?
-            } else {
-                None
-            };
+        let default = if a.directory.is_none() && a.agent.is_none() && a.app.is_none() {
+            session_catalog::default_project()?.or_else(|| {
+                folders::containing(&session_catalog::projects(), &std::env::current_dir().ok()?)
+                    .map(|f| f.workspace.clone())
+            })
+        } else {
+            None
+        };
         if let Some(project) = default {
             a.workspace = project;
             explicit_workspace = true;
@@ -864,8 +767,8 @@ fn run() -> Result<()> {
         adopted: Default::default(),
         native_terminals: a.native_terminals,
         theme: a.theme.clone().unwrap_or_else(appearance::default_theme),
-        host: a.host,
-        ssh_config: a.ssh_config,
+        host: None,
+        ssh_config: None,
         directory: a.directory,
         agent: a.agent,
         executable: crate::plugin_panes::launcher()?
@@ -884,10 +787,6 @@ fn run() -> Result<()> {
     let path = config_path(&a.workspace)?;
     if management {
         config = saved(&a.workspace)?;
-    }
-    if let Some(ssh_config) = &config.ssh_config {
-        config.ssh_config =
-            Some(fs::canonicalize(ssh_config).context("SSH configuration not found")?);
     }
     if let Some(report) = a.agent_report {
         ensure!(report.len() <= 65536, "Agent report exceeds 64 KiB");
@@ -1035,11 +934,25 @@ fn run() -> Result<()> {
                 app_config.desktop_helper = target.helper.clone();
                 app_desktop::stop(&app_config)?;
             }
-            fs::remove_file(&path)?;
+            // A saved project can be open as a child of a folder without
+            // having a standalone controller in the current runtime.
             let data = project_state::data_root()?;
-            let _ = fs::remove_file(data.join(format!("{}.json", config.workspace)));
-            let _ = fs::remove_file(data.join(format!("{}.layout.json", config.workspace)));
-            let _ = fs::remove_file(data.join(format!("{}.model.json", config.workspace)));
+            for file in std::iter::once(path).chain(
+                [
+                    "json",
+                    "layout.json",
+                    "model.json",
+                    "folder.json",
+                    "context.json",
+                ]
+                .map(|suffix| data.join(format!("{}.{suffix}", config.workspace))),
+            ) {
+                match fs::remove_file(file) {
+                    Ok(()) => {}
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => return Err(e.into()),
+                }
+            }
             project_state::catalog_changed()?;
         }
         return Ok(());
@@ -1063,24 +976,36 @@ fn run() -> Result<()> {
         let existing = saved(&a.workspace)?;
         starcore::fs::write_private(&path, &serde_json::to_vec_pretty(&existing)?)?;
     }
+    // Compare saved launch paths by location, so the same folder may be
+    // reopened via a relative path or a symlink.
+    if let Some(directory) = &config.directory {
+        let folder = std::fs::canonicalize(directory).context("Choose an existing folder")?;
+        ensure!(folder.is_dir(), "Choose a folder");
+        config.directory = Some(folder.to_str().context("Folder path must be UTF-8")?.into());
+    }
     if path.exists() {
         let existing = saved(&a.workspace)?;
         ensure!(
             !(config.host.is_some() && config.host != existing.host
                 || config.agent.is_some() && config.agent != existing.agent
-                || config.directory.is_some() && config.directory != existing.directory
+                || config
+                    .directory
+                    .as_deref()
+                    .is_some_and(|dir| !folders::same_directory(
+                        &existing,
+                        std::path::Path::new(dir)
+                    ))
                 || config.ssh_config.is_some() && config.ssh_config != existing.ssh_config),
             "Workspace already has a different launch configuration; choose another --workspace or explicitly --stop the existing one first"
         );
         config = existing;
+    } else if config.directory.is_some() {
+        folders::register(&config)?;
     } else {
-        if config.directory.is_none() {
-            config.directory = Some(if config.host.is_some() {
-                "~".into()
-            } else {
-                std::env::current_dir()?.display().to_string()
-            });
-        }
+        // A plain launch has no consent to register and scan a whole
+        // directory tree (often $HOME). It cannot claim a child directory.
+        config.directory = Some(std::env::current_dir()?.display().to_string());
+        folders::require_owner(&config)?;
         starcore::fs::write_private(&path, &serde_json::to_vec_pretty(&config)?)?;
     }
     if a.native_terminals {
@@ -1133,7 +1058,7 @@ fn run() -> Result<()> {
             Command::new(std::env::var("STARFLUX_KITTY").unwrap_or_else(|_| "kitty".into()));
         c.args([
             "--title",
-            "S T A R / F L U X",
+            "star/FLUX",
             "-o",
             "initial_window_width=1400",
             "-o",

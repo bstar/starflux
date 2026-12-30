@@ -260,7 +260,7 @@ mod tests {
     #[test]
     fn only_live_children_outside_the_agent_group_are_background_jobs() {
         let shell = "539699 (bash) S 3661575 539699 539699 0 -1 4194560 0";
-        let zombie = "3661577 (omarchy-agent-a) Z 3661575 3661575 53887 34816 3661575 0";
+        let zombie = "3661577 (flux-agent-a) Z 3661575 3661575 53887 34816 3661575 0";
         let helper = "4000 (mcp server) S 3661575 3661575 53887 34816 3661575 0";
         assert!(detached_job(shell, 3661575));
         assert!(!detached_job(zombie, 3661575));

@@ -14,7 +14,7 @@ use std::{
     io::{Read, Seek},
     os::unix::process::CommandExt,
     path::PathBuf,
-    process::{Command, Stdio},
+    process::Stdio,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 const HELPER: &str = include_str!("../scripts/git-worktrees.py");
@@ -130,31 +130,11 @@ fn host(config: &Config, action: &str, mut request: Value) -> Result<Value> {
     }
     request["directory"] = json!(directory);
     let encoded = STANDARD.encode(serde_json::to_vec(&request)?);
-    let mut command = if let Some(remote) = &config.host {
-        let mut c = Command::new("ssh");
-        if let Some(path) = &config.ssh_config {
-            c.arg("-F").arg(path);
-        }
-        c.args([
-            "-T",
-            "-o",
-            "BatchMode=yes",
-            "-o",
-            "ConnectTimeout=5",
-            "-o",
-            "ServerAliveInterval=5",
-            "-o",
-            "ServerAliveCountMax=1",
-            "--",
-            remote,
-        ])
-        .arg(format!(
-            "python3 -c {} {}",
-            shell_words::quote(HELPER),
-            shell_words::quote(&encoded)
-        ));
-        c
-    } else {
+    ensure!(
+        config.host.is_none(),
+        "Open this workspace through STAR/PORT"
+    );
+    let mut command = {
         let mut c = crate::host_env::command("python3");
         c.args(["-c", HELPER, &encoded]);
         c
@@ -280,6 +260,15 @@ fn repository_origin(config: &Config) -> Result<String> {
     }) {
         return Ok(existing.workspace);
     }
+    let directory = std::path::Path::new(
+        primary["path"]
+            .as_str()
+            .context("Primary worktree has no path")?,
+    );
+    if let Some(folder) = crate::folders::containing(&project_state::catalog(config), directory) {
+        return Ok(folder.workspace.clone());
+    }
+    crate::folders::check_directory(directory)?;
     let mut root = config.clone();
     root.workspace = format!("tree-{}", &uuid::Uuid::new_v4().simple().to_string()[..16]);
     root.directory = Some(
@@ -310,12 +299,20 @@ fn repository_origin(config: &Config) -> Result<String> {
         state: State::Active,
         last_app_launch: 0,
     })?;
-    ProjectState::new_owned().save(&root)?;
+    crate::folders::register(&root)?;
     Ok(root.workspace)
 }
 pub fn open(config: &Config, target: &Value) -> Result<Config> {
     let _group = group(config, &target["repository"])?;
     let target = host(config, "validate", json!({"target":target}))?["worktree"].clone();
+    let directory = std::path::Path::new(target["path"].as_str().context("Worktree has no path")?);
+    if let Some(folder) =
+        crate::folders::containing(&crate::project_state::catalog(config), directory)
+    {
+        crate::folders::refresh(folder)?;
+        return Ok(folder.clone());
+    }
+    crate::folders::check_directory(directory)?;
     let existing = links()?.into_iter().find(|l| {
         same_host(l, config)
             && same_directory(&l.target, &target)
@@ -381,7 +378,7 @@ pub fn open(config: &Config, target: &Value) -> Result<Config> {
             last_app_launch: 0,
         };
         save(&association)?;
-        ProjectState::new_owned().save(&destination)?;
+        crate::folders::register(&destination)?;
         destination
     };
     drop(_group);

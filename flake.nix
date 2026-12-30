@@ -99,11 +99,6 @@
             ''
               # Cargo tests verify the same manifest and helpers as the launcher.
               cp ${pilotSource}/scripts/* scripts/
-            '' +
-            pkgs.lib.optionalString (!(builtins.pathExists ./scripts/portfolio-planner.py)) ''
-              cp ${pilotFile "portfolio-planner.py"} scripts/portfolio-planner.py
-            '' + pkgs.lib.optionalString (!(builtins.pathExists ./src/portfolio_activity.rs)) ''
-              cp ${checkoutFile "src" "portfolio_activity.rs"} src/portfolio_activity.rs
             ''
           );
           cargoLock.lockFile = ./Cargo.lock;
@@ -113,7 +108,7 @@
           buildInputs = native;
           GST_PLUGIN_SYSTEM_PATH_1_0 = pkgs.lib.concatMapStringsSep ":" (p: "${p}/lib/gstreamer-1.0") plugins;
           LIBCLANG_PATH = "${pkgs.llvmPackages.libclang.lib}/lib";
-          BINDGEN_EXTRA_CLANG_ARGS = "-I${pkgs.ffmpeg.dev}/include";
+          BINDGEN_EXTRA_CLANG_ARGS = "-I${pkgs.ffmpeg.dev}/include -idirafter ${pkgs.stdenv.cc.libc.dev}/include";
           cargoBuildFlags = [ "--workspace" ];
           cargoTestFlags = [ "--workspace" "--all-features" ];
           preCheck = ''
@@ -132,7 +127,7 @@
             install -Dm644 ${./packaging/starflux.svg} $out/share/icons/hicolor/scalable/apps/starflux.svg
             for program in starflux starflux-terminal-client; do
               wrapProgram $out/bin/$program \
-                --prefix PATH : ${pkgs.lib.makeBinPath [ pkgs.python3 pkgs.openssh pkgs.xwayland pkgs.pulseaudio pkgs.pipewire pkgs.kitty pkgs.libnotify pkgs.wl-clipboard ]} \
+                --prefix PATH : ${pkgs.lib.makeBinPath [ pkgs.python3 pkgs.xwayland pkgs.pulseaudio pkgs.pipewire pkgs.kitty pkgs.libnotify pkgs.wl-clipboard ]} \
                 --prefix LD_LIBRARY_PATH : ${pkgs.lib.makeLibraryPath native} \
                 --set ALSA_PLUGIN_DIR ${alsaPluginDir} \
                 --set GST_PLUGIN_SYSTEM_PATH_1_0 ${pkgs.lib.concatMapStringsSep ":" (p: "${p}/lib/gstreamer-1.0") plugins}
@@ -223,12 +218,12 @@
             STARFLUX_REMOTE_PATH = "${desktopStart}/bin:${remotePath}";
           };
         devShells.default = pkgs.mkShell {
-          packages = with pkgs; [ rustc cargo rustfmt clippy cargo-deny pkg-config python3 util-linux tmux openssh xwayland pulseaudio pipewire sway wl-clipboard ];
+          packages = with pkgs; [ rustc cargo rustfmt clippy git librsvg cargo-deny pkg-config python3 util-linux tmux openssh xwayland pulseaudio pipewire sway wl-clipboard ];
           buildInputs = native;
           ALSA_PLUGIN_DIR = alsaPluginDir;
           GST_PLUGIN_SYSTEM_PATH_1_0 = pkgs.lib.concatMapStringsSep ":" (p: "${p}/lib/gstreamer-1.0") plugins;
           LIBCLANG_PATH = "${pkgs.llvmPackages.libclang.lib}/lib";
-          BINDGEN_EXTRA_CLANG_ARGS = "-I${pkgs.ffmpeg.dev}/include";
+          BINDGEN_EXTRA_CLANG_ARGS = "-I${pkgs.ffmpeg.dev}/include -idirafter ${pkgs.stdenv.cc.libc.dev}/include";
           shellHook = ''
             export VK_DRIVER_FILES="$(python3 -c 'import glob; print(":".join(glob.glob("${pkgs.mesa}/share/vulkan/icd.d/*.json")))')"
           '';

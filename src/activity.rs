@@ -27,6 +27,16 @@ pub struct Activity {
     pub source_sequence: u64,
 }
 impl Activity {
+    /// Use identical agent-state rules for a session row and its folder totals.
+    pub fn observe_terminal(&mut self, health: &Value) {
+        self.available = true;
+        let state = health["state"].as_str();
+        if (health["alive"] == true && health["agent"].as_str().is_some())
+            || matches!(state, Some("failed" | "backend_unavailable"))
+        {
+            self.observe(state.unwrap_or("unknown"));
+        }
+    }
     pub fn observe(&mut self, state: &str) {
         self.available = true;
         self.unknown += usize::from(state == "unknown");
@@ -531,15 +541,7 @@ pub fn inspect(projects: &[Config]) -> BTreeMap<String, Activity> {
                     &value,
                 );
                 let activity = activity.get_mut(&project.workspace).unwrap();
-                activity.available = true;
-                if (value["alive"] == true && value["agent"].as_str().is_some())
-                    || matches!(
-                        value["state"].as_str(),
-                        Some("failed" | "backend_unavailable")
-                    )
-                {
-                    activity.observe(value["state"].as_str().unwrap_or("unknown"));
-                }
+                activity.observe_terminal(&value);
                 activity.signals.insert(
                     format!("native:{pane}"),
                     format!(
@@ -688,7 +690,7 @@ mod tests {
     #[test]
     fn claude_plan_approval_and_questions_need_input() {
         // Claude Code 2.1.332's plan approval, as captured from a live pane.
-        let plan = "   4. Trainers & chemistry\n\n  ────────\n   Claude has written up a plan and is ready to execute. Would you like to proceed?\n\n   ❯ 1. Yes, and switch to BYPASS PERMISSIONS (no further prompts) for this session\n     2. Yes, manually approve edits\n     3. Tell Claude what to change\n        shift+tab to approve with this feedback\n\n   ctrl+g to edit in Omarchy-launch-editor · ~/.claude/plans/plan.md";
+        let plan = "   4. Trainers & chemistry\n\n  ────────\n   Claude has written up a plan and is ready to execute. Would you like to proceed?\n\n   ❯ 1. Yes, and switch to BYPASS PERMISSIONS (no further prompts) for this session\n     2. Yes, manually approve edits\n     3. Tell Claude what to change\n        shift+tab to approve with this feedback\n\n   ctrl+g to edit in the editor · ~/.claude/plans/plan.md";
         assert_eq!(screen_state(plan), "needs_input");
         let question = "☐ Layout\n\nWhich layout should the panel use?\n\n❯ 1. Grouped by machine\n     Projects under each host\n  2. Flat list\n  3. Type something.\n\nEnter to select · ↑/↓ to navigate · Esc to cancel";
         assert_eq!(screen_state(question), "needs_input");

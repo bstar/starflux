@@ -62,7 +62,7 @@ impl Workspace {
     }
     pub(super) fn panel_hint(&self) -> Option<String> {
         let name = match self.panel_focus {
-            Some(Panel::Projects) => "Projects",
+            Some(Panel::Projects) => "Folders and chats",
             Some(Panel::Toolbar) => "Workspace controls",
             Some(Panel::Tabs) => "Terminal tabs",
             Some(Panel::Terminal(_)) => "Terminal pane",
@@ -182,11 +182,13 @@ impl Workspace {
                                 return Ok(());
                             }
                             let action = if let Some(id) = row.id.strip_prefix("category:") {
-                                format!("categories:orchestrate:{id}")
+                                format!("categories:open:{id}")
                             } else {
                                 crate::categories::row_action(&row.id)
                             };
                             self.action(&action)?;
+                        } else if self.category_catalog.groups.is_empty() {
+                            self.action("project:new")?;
                         }
                     }
                     Panel::Toolbar if code == "enter" => self.action("workspace:menu")?,

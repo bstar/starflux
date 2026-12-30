@@ -246,7 +246,27 @@ impl Workspace {
                 }
             }
             "workspace-menu" => self.action("workspace:menu")?,
-            "project-picker" => self.action("workspace:projects")?,
+            "project-plan" | "project-tasks" => {
+                let folder = self.category_catalog.category(&self.config.workspace);
+                if folder == crate::categories::UNASSIGNED {
+                    self.action("project:new")?;
+                } else {
+                    let mode = if action == "project-tasks" {
+                        "tasks"
+                    } else {
+                        "plan"
+                    };
+                    self.action(&format!("categories:folder-{mode}:{folder}"))?;
+                }
+            }
+            "project-picker" => {
+                let folder = self.category_catalog.category(&self.config.workspace);
+                if folder == crate::categories::UNASSIGNED {
+                    self.action("workspace:projects")?;
+                } else {
+                    self.action(&format!("categories:folder-list:{folder}"))?;
+                }
+            }
             "tab-picker" => self.action("workspace:tabs")?,
             "machines" => self.action("machines:list")?,
             "plugins" => self.action("plugins:list")?,
@@ -312,6 +332,14 @@ impl Workspace {
                 });
             }
             "new-tab" => self.action("terminal:new")?,
+            "new-chat" => {
+                let folder = self.category_catalog.category(&self.config.workspace);
+                if folder == crate::categories::UNASSIGNED {
+                    self.action("project:new")?;
+                } else {
+                    self.action(&format!("categories:folder-new:{folder}"))?;
+                }
+            }
             "split-right" | "split-down" | "resize-less" | "resize-more" | "focus-left"
             | "focus-right" | "focus-up" | "focus-down" | "move-left" | "move-right"
             | "move-up" | "move-down" => self.action(&format!("terminal:{action}"))?,
@@ -326,20 +354,7 @@ impl Workspace {
             "close-pane" => self.action("terminal:close-pane")?,
             "next-tab" => self.action("terminal:next")?,
             "previous-tab" => self.action("terminal:previous")?,
-            "next-project" | "previous-project" => {
-                if let Some(n) = self
-                    .projects
-                    .iter()
-                    .position(|p| p.workspace == self.config.workspace)
-                {
-                    let next = if action == "next-project" {
-                        (n + 1) % self.projects.len()
-                    } else {
-                        (n + self.projects.len() - 1) % self.projects.len()
-                    };
-                    self.switch_project(&self.projects[next].workspace.clone())?;
-                }
-            }
+            "next-project" | "previous-project" => self.cycle_folder(action == "next-project")?,
             "next-pane" => {
                 let ids = self
                     .state

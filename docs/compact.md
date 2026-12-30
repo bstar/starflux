@@ -2,21 +2,22 @@
 
 Cells mode supports windows down to **32 columns × 10 rows**. Graphical mode supports **320 × 240 pixels**. Smaller viewports show a resize message while retaining terminal processes and App Space workers; resizing back restores presentation.
 
-At graphical widths below 600 px, **Menu** and **Projects** replace the persistent sidebar. The terminal uses the available width. Cells mode keeps its toolbar and provides **More** for controls that do not fit; below 60 columns, **Projects** opens a picker instead of taking width away from the terminal. Wider windows keep their existing sidebars and project ordering.
+At graphical widths below 600 px, **Menu** and **Projects** replace the persistent sidebar. The terminal uses the available width. Cells mode keeps its toolbar and provides **More** for controls that do not fit; below 60 columns, **Projects** opens a picker instead of taking width away from the terminal. Wider windows show folders and named chats in the sidebar.
 
 The same controls are keyboard-accessible in both presentations:
 
 | Shortcut | Action |
 | --- | --- |
 | Ctrl+B, e | Workspace menu |
-| Ctrl+B, Shift+P | Project picker |
+| Ctrl+B, Shift+C | Start a named folder chat |
+| Ctrl+B, Shift+P | Browse projects in the current folder |
 | Ctrl+B, Shift+T | Terminal tab picker |
 | Ctrl+B, s | Session picker |
 | F1 | All available shortcuts |
 
 The workspace menu includes project and terminal menus, reconnect/recovery, tabs, splits, zoom, Git/worktrees, session and machine management, the attention inbox, file delivery, sorting, theme and refresh/detach. Graphical capabilities add App Space/window selection, launch and app controls. Unsupported App Space and terminal-font controls stay hidden in cells mode, which inherits the parent's font.
 
-Project creation stays at the bottom of the project picker. The terminal picker retains all tabs even when only one tab fits in the strip. Menus support arrows, Home/End, PageUp/PageDown and Enter; Escape closes them.
+The folder picker includes **Open folder**. Use **Ctrl+B**, then **m**, for the current folder’s menu. The terminal picker retains all tabs even when only one tab fits in the strip. Menus support arrows, Home/End, PageUp/PageDown and Enter; Escape closes them.
 
 ## Dialogs and history
 

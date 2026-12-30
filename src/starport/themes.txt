@@ -1,0 +1,13 @@
+origin|C3A6FF|68E0BF|FF94AC|85879D|16181A|DFE1E4|@a@p@b@o  @d@r@n@c@e@a❯||❯
+orchid|D3ACFF|81EFCE|FF95CF|9584B0|191326|F1E9FF|@a╭─@c󰉊  @d@P@a@l@b@G  @d@r  @a @t@n@a╰─@c@e@c❯@a❯||❯
+tide|61DEFF|6AFFD6|FFAD94|789CB9|081C2C|DBF6FF|@a  @f@l@a@g  @d @b@t @d╱ @c@e@b❯||❯
+ember|FF986A|FFD292|FF7289|B28B80|251515|FFEADC|@c@A @t@c  @b@p@a@g  @d@r@n@c@e@c❯@a❯@b❯||❯
+sprig|C4ED95|72D6AC|FECF9A|86A08B|11211C|EDF6D9|@d╭─@a  @f@l@b@g  @b@u @d· @c@t@n@d╰─@c@e@a➜||➜
+lunar|F3F2FF|C4BBFF|F8C5AF|8F96BF|111426|F3F2FF|@b  @d@P@a@l@b@g @d@t @c@e@a›||›
+relay|FF88A3|85DBFF|FFD18D|9E8EAE|201524|FFF0F2|@a  @f@u@d  /  @b@h@d  ───  @c@t  @d@r@n@b@p@a@g@n@c@e@b└@a❯||❯
+circuit|C2FA60|54E5CB|FFB374|839C8E|0D1916|E0FBE7|@a@B  @i@a @f@l@b@g @d@r @c@e@aλ||λ
+solstice|FFDC7E|FFA773|FF8891|B9A18B|251C18|FFF2DC|@a  @t @d╱ @b@p@a@g  @d@r@n@c@e@c━@b━@a➜||➜
+quartz|EBADFF|FF8CC3|88E9FF|A28BAE|20122B|FFF0FF|@c◇ @a@l@b@G @d│ @a@t @c@e@c›||›
+harbor|70E5DA|9FBFFF|FFB58A|7C9DB6|101D30|E3F4FF|@a┌─   @f@h @d╱ @b@p@c@G  @d@t@n@a└─@c@e@b❯||❯
+carbon|F3F4F6|B5C7CF|FF825D|909393|111213|EEEEEE|@c▎ @d@P@a@l@b@g @c@e@c%||%
+nova|FF80CE|6BEAFF|FFC574|AA92C2|150E26|F6E7FF|@a  @f@u @d› @b@l@c@G  @d@r  @b@t@n@c@e@a@b||

@@ -1,15 +1,99 @@
 use super::*;
-use crate::categories::{Catalog, UNASSIGNED};
+use crate::activity::Activity;
+use crate::categories::{ChatKind, UNASSIGNED};
+
+/// Only persistent, human-readable titles belong in the chat list. Terminals
+/// imported from older workspaces can have a slot number saved as their label.
+fn is_chat_name(name: &str) -> bool {
+    let name = name.trim();
+    let number = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    !name.is_empty()
+        && !number(name)
+        && !name.strip_prefix("Terminal ").is_some_and(number)
+        && !matches!(name, "starflux-default" | "Resumed conversation")
+        && !name
+            .strip_prefix("direct-")
+            .is_some_and(|id| id.len() == 8 && id.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+fn validate_chat_name(name: &str) -> Result<()> {
+    project_state::validate_label(name)?;
+    ensure!(is_chat_name(name), "Give this chat a descriptive name");
+    Ok(())
+}
+
+fn chat_name(state: &ProjectState, pane: usize) -> Option<&str> {
+    state
+        .terminal_labels
+        .get(&pane)
+        .or_else(|| state.agent_labels.get(&pane))
+        .map(|s| s.trim())
+        .filter(|s| is_chat_name(s))
+}
+
 #[derive(Clone)]
+pub(super) struct TabTitle {
+    pub(super) original: String,
+    pub(super) chat: bool,
+    workspace: String,
+    pane: usize,
+    epoch: Option<String>,
+}
+
+impl TabTitle {
+    pub(super) fn title(&self) -> &'static str {
+        if !self.chat {
+            "Rename terminal tab"
+        } else if self.original.is_empty() {
+            "Name this chat"
+        } else {
+            "Rename chat"
+        }
+    }
+}
+
+struct FolderTab<'a> {
+    config: &'a Config,
+    pane: usize,
+    name: Option<&'a str>,
+    active: bool,
+}
+
+impl FolderTab<'_> {
+    /// The optional backing workspace is only an address for a retained PTY.
+    fn target(&self, folder: &str) -> String {
+        let key = &self.config.workspace;
+        if key == folder {
+            format!("{folder}:{}", self.pane)
+        } else {
+            format!("{folder}:{key}:{}", self.pane)
+        }
+    }
+}
+
+#[derive(Clone, Default)]
 pub(super) struct CategoryRow {
     pub portfolio_index: usize,
     pub id: String,
     pub name: String,
     pub detail: String,
-    pub worker: Option<String>,
-    pub attention: usize,
-    pub working: usize,
-    pub project: Option<Config>,
+    pub active: bool,
+    activity: Activity,
+}
+fn session_detail(activity: &Activity) -> &'static str {
+    if activity.failed > 0 {
+        "Agent error"
+    } else if activity.questions > 0 {
+        "Waiting for input"
+    } else if activity.waiting > 0 {
+        "Approval requested"
+    } else if activity.working > 0 {
+        "Working"
+    } else if activity.background > 0 {
+        "Running in background"
+    } else {
+        ""
+    }
 }
 fn item(label: impl Into<String>, action: impl Into<String>) -> crate::shelf::MenuItem {
     crate::shelf::MenuItem {
@@ -19,384 +103,389 @@ fn item(label: impl Into<String>, action: impl Into<String>) -> crate::shelf::Me
     }
 }
 impl Workspace {
-    /// Put a project being added or reopened into the portfolio the user
-    /// named, creating it if needed. Empty leaves its portfolio as it is:
-    /// Unassigned for a new project.
-    pub(super) fn assign_portfolio(&mut self, project: &str, name: &str) -> Result<()> {
-        if name.trim().is_empty() {
-            return Ok(());
-        }
-        self.category_catalog = Catalog::edit(&self.config, self.category_catalog.revision, |c| {
-            c.assign_named(project, name)
-        })?;
-        self.reload_categories();
-        Ok(())
-    }
-    pub(super) fn category_drop(&mut self, source: &str, gap: usize) -> Result<()> {
-        let rows = self.category_rows();
-        let target = rows.get(gap);
-        if target.is_some_and(|r| r.id == source) {
-            return Ok(());
-        }
-        let target_category = target
-            .or_else(|| rows.last())
-            .map(|r| {
-                r.id.strip_prefix("category:")
-                    .or_else(|| r.id.strip_prefix("category-end:"))
-                    .or_else(|| {
-                        r.id.strip_prefix("orchestrator:")
-                            .and_then(|s| s.split(':').next())
-                    })
-                    .unwrap_or_else(|| self.category_catalog.category(&r.id))
-            })
-            .unwrap_or(UNASSIGNED)
-            .to_owned();
-        if let Some(id) = source.strip_prefix("category:") {
-            if id == target_category {
-                return Ok(());
-            }
-            self.category_catalog =
-                Catalog::edit(&self.config, self.category_catalog.revision, |c| {
-                    let from = c
-                        .groups
-                        .iter()
-                        .position(|g| g.id == id)
-                        .context("Portfolio disappeared")?;
-                    let group = c.groups.remove(from);
-                    let to = c
-                        .groups
-                        .iter()
-                        .position(|g| g.id == target_category)
-                        .unwrap_or(c.groups.len());
-                    c.groups.insert(to, group);
-                    Ok(())
-                })?;
-        } else {
-            self.category_catalog = Catalog::move_project(
-                &self.config,
-                self.category_catalog.revision,
-                source,
-                &target_category,
-                target
-                    .filter(|r| r.project.is_some())
-                    .map(|r| r.id.as_str()),
-            )?;
-        }
-        self.reload_categories();
-        self.navigation.load_session_order(&self.config)?;
-        self.navigation.sort(&mut self.projects);
-        Ok(())
-    }
     pub(super) fn reload_categories(&mut self) {
-        if let Ok(c) = Catalog::load(&self.config) {
-            self.category_catalog = c;
-        }
         self.category_projects = crate::project_state::catalog(&self.config);
-        // Observe retained planners even when another window opened them.
-        self.orchestrators = self
-            .category_catalog
-            .all()
-            .into_iter()
-            .filter_map(|group| {
-                let id = crate::portfolio_agent::space_id(&self.config, &group.id);
-                let space = crate::saved(&id).ok()?;
-                Some((group.id, space))
-            })
-            .collect();
+        self.category_catalog = crate::folders::catalog(&self.category_projects);
+        self.folder_counts.clear();
+        for config in &self.category_projects {
+            let id = &config.workspace;
+            let owner = self.category_catalog.category(id);
+            if owner == UNASSIGNED {
+                continue;
+            }
+            if owner == id
+                && let Ok(paths) = crate::folders::children(config)
+            {
+                self.folder_counts.insert(id.clone(), paths.len());
+            }
+            if *id != self.config.workspace
+                && (owner == id || crate::folders::has_saved_model(config))
+                && let Ok(state) = ProjectState::load_view(config, &self.controller_id)
+            {
+                self.states.insert(id.clone(), state);
+            }
+        }
     }
+
+    /// Keep original terminal slots available for reconnecting to a live PTY.
+    /// A project can never be a target for allocating another slot.
+    pub(super) fn select_session_folder(&mut self) -> Result<()> {
+        if let Some(folder) = crate::folders::owner(&self.config)
+            && folder.workspace != self.config.workspace
+        {
+            self.reopen_project(folder)?;
+        }
+        crate::folders::require_owner(&self.config)
+    }
+
+    pub(super) fn session_folder(&self) -> &Config {
+        let id = self.category_catalog.owner(&self.config.workspace);
+        self.category_projects
+            .iter()
+            .find(|p| p.workspace == id)
+            .unwrap_or(&self.config)
+    }
+
     pub(super) fn sidebar_group(&self, project: &str) -> String {
-        project
-            .strip_prefix("orchestrator:")
-            .and_then(|s| s.split(':').next())
-            .unwrap_or_else(|| self.category_catalog.category(project))
-            .to_owned()
+        if project.starts_with("folder-")
+            && let Some(id) = project.split(':').nth(1)
+        {
+            return id.into();
+        }
+        self.category_catalog.category(project).to_owned()
+    }
+    fn folder_tabs<'a>(&'a self, id: &'a str) -> impl Iterator<Item = FolderTab<'a>> {
+        self.category_projects
+            .iter()
+            .filter(move |p| p.workspace == id)
+            .chain(self.category_projects.iter().filter(move |p| {
+                p.workspace != id && self.category_catalog.category(&p.workspace) == id
+            }))
+            .filter_map(move |config| {
+                let current = config.workspace == self.config.workspace;
+                let state = if current {
+                    &self.state
+                } else {
+                    self.states.get(&config.workspace)?
+                };
+                Some((config, state, current))
+            })
+            .flat_map(|(config, state, current)| {
+                // Plugin manifests supply their own labels for the tab strip.
+                state
+                    .terminal_ids()
+                    .into_iter()
+                    .filter(move |pane| !state.terminal_plugins.contains_key(pane))
+                    .map(move |pane| FolderTab {
+                        config,
+                        pane,
+                        name: chat_name(state, pane),
+                        active: current && pane == state.selected(),
+                    })
+            })
     }
 
     pub(super) fn category_rows(&self) -> Vec<CategoryRow> {
         let mut rows = Vec::new();
-        for (portfolio_index, group) in self.category_catalog.all().into_iter().enumerate() {
-            let belongs = |id: &str| self.category_catalog.category(id) == group.id;
-            let projects = self
-                .category_projects
-                .iter()
-                .filter(|p| belongs(&p.workspace))
-                .collect::<Vec<_>>();
-            let hidden = projects
-                .iter()
-                .filter(|p| self.navigation.closed_projects.contains(&p.workspace))
-                .count();
+        for (portfolio_index, group) in self.category_catalog.groups.iter().enumerate() {
+            let id = &group.id;
+            if self.navigation.closed_projects.contains(id) {
+                continue;
+            }
+            let selected = self.category_catalog.category(&self.config.workspace) == id;
+            let collapsed = self.navigation.collapsed_categories.contains(id);
             let mut working = 0;
             let mut attention = 0;
-            let mut unknown = 0;
-            for p in &projects {
-                let a = self.project_activity(p);
-                working += usize::from(a.working > 0);
-                attention += usize::from(a.waiting > 0 || a.failed > 0);
-                unknown += usize::from(
-                    !a.available
-                        || a.unknown > 0
-                        || self.activity_at.elapsed() > Duration::from_secs(8),
+            let mut chats = Vec::new();
+            for tab in self.folder_tabs(id) {
+                let Some(name) = tab.name else { continue };
+                let key = (
+                    tab.config.workspace.clone(),
+                    tab.config.canonical_pane(tab.pane),
                 );
-            }
-            let view = self.portfolios.get(&group.id);
-            let workers = view.map_or(0, |v| v.jobs.iter().filter(|j| j.active()).count());
-            let detail = if workers > 0 {
-                format!("Workers · {workers} active · {working} terminals")
-            } else if projects.is_empty() {
-                "No projects".into()
-            } else if working == 0 && attention == 0 && unknown == 0 {
-                "Terminals idle".into()
-            } else {
-                format!("Terminals · {working} working · {attention} attention · {unknown} unknown")
-            };
-            let selected = if crate::portfolio_agent::is_space(&self.config.workspace) {
-                crate::portfolio_agent::space_id(&self.config, &group.id) == self.config.workspace
-            } else {
-                belongs(&self.config.workspace)
-            };
-            let collapsed = self.navigation.collapsed_categories.contains(&group.id);
-            rows.push(CategoryRow {
-                portfolio_index,
-                id: format!("category:{}", group.id),
-                name: format!(
-                    "{} {} ({}{}){}",
-                    if collapsed { "▸" } else { "▾" },
-                    group.name,
-                    projects.len(),
-                    if hidden > 0 {
-                        format!(" · {hidden} hidden")
-                    } else {
-                        String::new()
-                    },
-                    if selected { " ●" } else { "" }
-                ),
-                detail,
-                worker: None,
-                attention,
-                working: working + workers,
-                project: None,
-            });
-            // A planner is a status row, never a project or a drag source.
-            // Keep it visible across a collapse without changing member counts.
-            let planner = self
-                .orchestrators
-                .get(&group.id)
-                .map(|p| self.project_activity(p));
-
-            let member_name = |id: &str| {
-                projects
-                    .iter()
-                    .find(|p| p.workspace == id)
-                    .map(|p| p.label.as_deref().unwrap_or(id).to_owned())
-            };
-            let time = crate::portfolio_activity::now();
-            rows.extend(activity_rows(
-                portfolio_index,
-                &group.id,
-                view,
-                member_name,
-                |id| !collapsed && self.projects.iter().any(|p| p.workspace == id),
-                time,
-            ));
-            let jobs = view.map_or(&[][..], |v| v.jobs.as_slice());
-            if planner.is_some_and(|a| a.working > 0) {
-                rows.push(CategoryRow {
+                let mut activity = Activity::default();
+                if let Some(health) = self.health.get(&key) {
+                    activity.observe_terminal(health);
+                }
+                working += activity.working;
+                attention += activity.waiting + activity.failed;
+                chats.push(CategoryRow {
                     portfolio_index,
-                    id: format!("orchestrator:{}", group.id),
-                    name: "Orchestrator".into(),
-                    detail: "Terminal active".into(),
-                    worker: None,
-                    attention: 0,
-                    working: 1,
-                    project: None,
+                    id: format!("folder-tab:{}", tab.target(id)),
+                    name: name.into(),
+                    active: tab.active,
+                    detail: session_detail(&activity).into(),
+                    activity,
                 });
             }
+            rows.push(CategoryRow {
+                portfolio_index,
+                id: format!("category:{id}"),
+                name: format!(
+                    "{} {} ({}){}",
+                    if collapsed { "▸" } else { "▾" },
+                    group.name,
+                    chats.len(),
+                    if selected { " ●" } else { "" }
+                ),
+                detail: if working + attention > 0 {
+                    format!("{working} working · {attention} need attention")
+                } else {
+                    String::new()
+                },
+                activity: Activity {
+                    failed: attention,
+                    working,
+                    ..Default::default()
+                },
+                ..Default::default()
+            });
             if !collapsed {
-                for p in &self.projects {
-                    if belongs(&p.workspace) {
-                        let job = jobs.iter().find(|j| j.project == p.workspace);
-                        rows.push(CategoryRow {
-                            portfolio_index,
-                            id: p.workspace.clone(),
-                            name: p.label.clone().unwrap_or(p.workspace.clone()),
-                            detail: p.host.clone().unwrap_or("local".into()),
-                            worker: job.map(|j| j.detail(time)),
-                            attention: usize::from(job.is_some_and(|j| j.error())),
-                            working: usize::from(job.is_some_and(|j| j.active())),
-                            project: Some(p.clone()),
-                        });
-                    }
-                }
+                rows.push(CategoryRow {
+                    portfolio_index,
+                    id: format!("folder-new:{id}"),
+                    name: "+ New chat".into(),
+                    ..Default::default()
+                });
+                rows.append(&mut chats);
             }
             rows.push(CategoryRow {
                 portfolio_index,
-                id: format!("category-end:{}", group.id),
-                name: String::new(),
-                worker: None,
-                detail: String::new(),
-                attention: 0,
-                working: 0,
-                project: None,
+                id: format!("category-end:{id}"),
+                ..Default::default()
             });
         }
         rows
     }
+
+    /// Decide once at layout time. The frame timer should neither rebuild
+    /// the list nor animate a hidden terminal.
+    pub(super) fn set_sidebar_page(&mut self, rows: &[CategoryRow], page: usize) {
+        self.project_page_size = page;
+        self.animated_chat_visible = rows.iter().skip(self.project_offset).take(page).any(|row| {
+            row.id.starts_with("folder-tab:")
+                && (row.activity.working > 0 || row.activity.background > 0)
+        });
+    }
+
+    pub(super) fn chat_hint(&self) -> Option<&'static str> {
+        if self.category_catalog.category(&self.config.workspace) == UNASSIGNED
+            || self
+                .state
+                .terminal_plugins
+                .contains_key(&self.state.selected())
+        {
+            return None;
+        }
+        Some(if chat_name(&self.state, self.state.selected()).is_some() {
+            "Rename chat"
+        } else {
+            "Name current chat"
+        })
+    }
+
+    pub(super) fn project_grid(&self) -> Option<crate::categories::ProjectGrid> {
+        let modal = self.modal.as_ref()?;
+        let Prompt::Projects(browser) = &modal.kind else {
+            return None;
+        };
+        let query = &modal.fields[0].1;
+        let (width, height) = if self.cells {
+            (self.viewport.columns, self.viewport.rows)
+        } else {
+            (self.viewport.width as u16, self.viewport.height as u16)
+        };
+        Some(browser.grid(query.text(), query.cursor(), width, height, self.cells))
+    }
+
+    pub(super) fn navigate_projects(&mut self, key: &str) -> bool {
+        let Some(grid) = self.project_grid() else {
+            return false;
+        };
+        let Some(next) = grid.navigate(key) else {
+            return false;
+        };
+        if let Some(Prompt::Projects(browser)) = self.modal.as_mut().map(|m| &mut m.kind) {
+            browser.selected = next;
+        }
+        true
+    }
+
+    pub(super) fn new_chat(&mut self, id: &str, provider: ChatKind, name: &str) -> Result<()> {
+        validate_chat_name(name)?;
+        let config = self
+            .category_projects
+            .iter()
+            .find(|p| p.workspace == id)
+            .context("Folder no longer available")?
+            .clone();
+        crate::folders::require_owner(&config)?;
+        ensure!(
+            !crate::portfolio_agent::locked(id),
+            "Folder is still in use by an older worker"
+        );
+        let root = crate::folders::root(&config).context("Choose a folder")?;
+        crate::folders::refresh(&config)?;
+        let command = if provider == ChatKind::Terminal {
+            None
+        } else {
+            Some(crate::folders::agent_command(
+                provider.id(),
+                &root,
+                &crate::plugin_panes::launcher()?,
+            )?)
+        };
+        self.reopen_project(config)?;
+        ensure!(self.config.workspace == id, "Folder changed");
+        let _guard = crate::project_sync::transaction(&self.config)?;
+        self.sync_project()?;
+        let mut state = self.state.clone();
+        let pane = state.add_terminal()?;
+        state.terminal_labels.insert(pane, name.into());
+        if let Some(command) = command {
+            state.terminal_commands.insert(pane, command);
+            state.terminal_launch_pending.push(pane);
+        }
+        self.commit_chats(id, state)
+    }
+
+    pub(super) fn commit_chats(&mut self, id: &str, state: ProjectState) -> Result<()> {
+        // Commit the names with the slots, before any process can launch.
+        state.save(&self.config)?;
+        self.release();
+        self.state = state;
+        if self.navigation.collapsed_categories.remove(id)
+            && let Err(err) = self
+                .navigation
+                .save_portfolios(&self.config, &self.navigation_scope)
+        {
+            self.note(format!("Could not save folder expansion · {err}"));
+        }
+        self.ensure_sessions();
+        self.layout();
+        self.save();
+        Ok(())
+    }
+
+    pub(super) fn prompt_tab_title(&mut self, key: &str, pane: usize) -> Result<()> {
+        let state = if key == self.config.workspace {
+            &self.state
+        } else {
+            self.states
+                .get(key)
+                .context("Session no longer available")?
+        };
+        ensure!(state.terminal_ids().contains(&pane), "Session ended");
+        let chat = self.category_catalog.category(key) != UNASSIGNED
+            && !state.terminal_plugins.contains_key(&pane);
+        let original = if chat {
+            chat_name(state, pane).unwrap_or_default().to_owned()
+        } else {
+            self.terminal_label(pane)
+        };
+        self.open_prompt(Prompt::RenameTab(TabTitle {
+            original,
+            chat,
+            workspace: key.into(),
+            pane,
+            epoch: state.terminal_epochs.get(&pane).cloned(),
+        }));
+        Ok(())
+    }
+
+    /// A rename may target a background chat. Never switch the active view
+    /// or apply a delayed dialog to a newly reused terminal slot.
+    pub(super) fn rename_tab(&mut self, tab: &TabTitle, name: &str) -> Result<()> {
+        if tab.chat {
+            validate_chat_name(name)?;
+        } else {
+            project_state::validate_label(name)?;
+        }
+        let config = self
+            .category_projects
+            .iter()
+            .find(|p| p.workspace == tab.workspace)
+            .context("Session no longer available")?;
+        let _guard = crate::project_sync::transaction(config)?;
+        let mut state = ProjectState::load(config)?;
+        ensure!(
+            state.terminal_ids().contains(&tab.pane)
+                && state.terminal_epochs.get(&tab.pane) == tab.epoch.as_ref(),
+            "Session changed"
+        );
+        state.terminal_labels.insert(tab.pane, name.into());
+        state.save(config)?;
+        if tab.workspace == self.config.workspace {
+            self.sync_project()?;
+        } else if let Some(view) = self.states.get_mut(&tab.workspace) {
+            view.sync_shared(config)?;
+        }
+        self.note(
+            if tab.chat {
+                "Chat named"
+            } else {
+                "Tab renamed / session retained"
+            }
+            .into(),
+        );
+        Ok(())
+    }
+
     fn category_menu(&mut self, title: &str, items: Vec<crate::shelf::MenuItem>) {
         self.release();
-        self.category_menu_revision = self.category_catalog.revision;
+
         self.context_menu = Some(crate::shelf::ContextMenu {
             position: [12, 12],
             title: title.into(),
-            subtitle: "Session portfolios · manual order".into(),
+            subtitle: String::new(),
             items,
             selected: Some(0),
-        });
-    }
-    /// Launch the portfolio planner independently of the current project.
-    fn open_portfolio_agent(&mut self, cli: crate::portfolio_agent::Cli, id: &str) -> Result<()> {
-        self.reload_categories();
-        let name = self
-            .category_catalog
-            .all()
-            .into_iter()
-            .find(|g| g.id == id)
-            .map(|g| g.name)
-            .context("Portfolio is unavailable")?;
-        let members: Vec<_> = crate::project_state::catalog(&self.config)
-            .into_iter()
-            .filter(|p| self.category_catalog.category(&p.workspace) == id)
-            .collect();
-        ensure!(!members.is_empty(), "{name} has no projects yet");
-        let (space, upgraded) = crate::portfolio_agent::open(&self.config, cli, id, &name)?;
-        self.orchestrators.insert(id.to_owned(), space.clone());
-        self.switch_space(space)?;
-        self.sync_project()?;
-        if let Some(pane) = upgraded {
-            self.state.select_terminal(pane);
-            self.save();
-        }
-        self.ensure_sessions();
-        self.panel_focus = None;
-        self.cell_ui.terminal_focus = true;
-        self.context_menu = None;
-        if crate::portfolio_agent::upgrade_warning(&self.config) {
-            self.planner_tools(true);
-        } else {
-            self.note(format!("{name} · Portfolio orchestrator"));
-        }
-        Ok(())
-    }
-    fn planner_tools(&mut self, previous: bool) {
-        // Cell menus clip each row and omit subtitles that don't fit.
-        // Leave room for the frame even at the 32-column minimum.
-        let status = match (self.cells, previous) {
-            (true, true) => "Server predates update",
-            (true, false) => "Loaded tools unknown",
-            (false, true) => "Server predates update · tools may be stale",
-            (false, false) => "Loaded tools unknown · check in the client",
-        };
-        let lines: &[&str] = if self.cells {
-            &[
-                "Esc to close · Read only",
-                "Wait for jobs and turns",
-                "to finish. Save drafts.",
-                "Record the conversation ID.",
-                "Stay in this chat.",
-                "If the client offers it,",
-                "reconnect only portfolio.",
-                "Otherwise leave it running.",
-                "Resume only after exit,",
-                "with the same ID and",
-                "original restrictions.",
-                "Look for get_status and",
-                "request_preview.",
-                "Test only get_status.",
-                "Do not change approvals.",
-            ]
-        } else {
-            &[
-                "Wait for jobs and turns to finish. Save drafts.",
-                "Record the conversation ID. Stay in this chat.",
-                "If offered, reconnect only portfolio in the client.",
-                "Otherwise leave it running. Do not start a new chat.",
-                "Resume only after exit, with the same ID and",
-                "original restricted launch options. Never run twice.",
-                "Check for get_status and request_preview.",
-                "Verify get_status succeeds without changing access.",
-                "Tool access may be filtered. Do not change approvals.",
-                "Esc to close",
-            ]
-        };
-        self.release();
-        self.context_menu = Some(crate::shelf::ContextMenu {
-            position: [12, 12],
-            title: "Planner tools".into(),
-            subtitle: status.into(),
-            items: lines.iter().map(|&line| item(line, "menu:panel")).collect(),
-            selected: None,
         });
     }
     pub(super) fn category_action(&mut self, action: &str) -> Result<bool> {
         let Some(command) = action.strip_prefix("categories:") else {
             return Ok(false);
         };
-        let expected = if self.context_menu.as_ref().is_some_and(|m| {
-            matches!(
-                m.title.as_str(),
-                "Portfolios" | "Portfolio projects" | "Move project to portfolio"
-            )
-        }) {
-            self.category_menu_revision
-        } else {
-            self.category_catalog.revision
-        };
-        if command == "tools" && crate::portfolio_agent::is_space(&self.config.workspace) {
-            self.planner_tools(crate::portfolio_agent::upgrade_warning(&self.config));
-            return Ok(true);
-        }
-        if command == "global" {
-            self.category_menu(
-                "Sidebar options",
-                vec![
-                    item("Create portfolio…", "categories:new"),
-                    item("Add project…", "project:new"),
-                    item("Manage portfolios…", "categories:manage"),
-                    item("Expand all portfolios", "categories:expand-all"),
-                    item("Collapse all portfolios", "categories:collapse-all"),
-                ],
-            );
+        if matches!(command, "manage" | "global") {
+            let mut items = vec![
+                item("Open folder…", "project:new"),
+                item("EVE preview…", "preview:open"),
+                item("Expand all", "categories:expand-all"),
+                item("Collapse all", "categories:collapse-all"),
+            ];
+            for g in &self.category_catalog.groups {
+                items.push(item(&g.name, format!("categories:details:{}", g.id)))
+            }
+            for p in &self.category_projects {
+                if self.navigation.closed_projects.contains(&p.workspace)
+                    && self.category_catalog.owner(&p.workspace) == p.workspace
+                {
+                    items.push(item(
+                        format!("Reopen {}", p.label.as_ref().unwrap_or(&p.workspace)),
+                        format!("categories:open:{}", p.workspace),
+                    ))
+                }
+            }
+            if self
+                .projects
+                .iter()
+                .any(|p| self.category_catalog.category(&p.workspace) == UNASSIGNED)
+            {
+                items.push(item("Other sessions…", "workspace:projects"));
+            }
+            self.category_menu("Folders", items);
             return Ok(true);
         }
         if matches!(command, "expand-all" | "collapse-all") {
-            if command == "expand-all" {
-                self.navigation.collapsed_categories.clear();
-            } else {
+            self.navigation.collapsed_categories.clear();
+            if command == "collapse-all" {
                 self.navigation
                     .collapsed_categories
-                    .extend(self.category_catalog.all().into_iter().map(|g| g.id));
+                    .extend(self.category_catalog.groups.iter().map(|g| g.id.clone()));
             }
             self.navigation
                 .save_portfolios(&self.config, &self.navigation_scope)?;
-            self.context_menu = None;
             self.project_offset = 0;
-            return Ok(true);
-        }
-        if command == "background" {
-            return Ok(true);
-        }
-        if command.starts_with("append:") {
-            return Ok(true);
-        }
-        if command == "new" {
-            self.open_prompt(Prompt::Category(None, expected, None));
-            return Ok(true);
-        }
-        if command == "manage" {
-            let mut items = vec![item("Add portfolio…", "categories:new")];
-            for g in self.category_catalog.all() {
-                items.push(item(g.name, format!("categories:details:{}", g.id)));
-            }
-            self.category_menu("Portfolios", items);
             return Ok(true);
         }
         if let Some(id) = command.strip_prefix("toggle:") {
@@ -412,239 +501,175 @@ impl Workspace {
             );
             return Ok(true);
         }
-        if let Some(project) = command.strip_prefix("new-for:") {
-            self.open_prompt(Prompt::Category(None, expected, Some(project.into())));
+        if command == "background" {
             return Ok(true);
         }
-        if let Some(project) = command.strip_prefix("move:") {
-            let mut items = self
-                .category_catalog
-                .all()
-                .iter()
-                .map(|g| item(&g.name, format!("categories:assign:{project}:{}", g.id)))
-                .collect::<Vec<_>>();
-            items.push(item(
-                "Create portfolio and move project…",
-                format!("categories:new-for:{project}"),
-            ));
-            self.category_menu("Move project to portfolio", items);
+        let Some((mode, rest)) = command.split_once(':') else {
             return Ok(true);
-        }
-        if let Some((group, tail)) = command
-            .strip_prefix("orchestrator:")
-            .and_then(|s| s.split_once(':'))
-        {
-            if let Some(id) = tail.strip_prefix("preview:") {
-                ensure!(
-                    self.modal.is_none() && !self.preview.starts_with("Pending"),
-                    "Preview busy"
-                );
-                let request = self
-                    .portfolios
-                    .get(group)
-                    .and_then(|v| v.request.as_ref())
-                    .filter(|r| r.id() == id && r.fresh())
-                    .context("Preview unavailable")?
-                    .clone();
-                self.context_menu = None;
-                self.open_prompt(Prompt::Preview(Some(Box::new(request))));
-                return Ok(true);
-            }
-            if tail.starts_with("job:") {
-                return self.category_action(&format!("categories:details:{group}"));
-            }
-        }
-        if let Some(id) = command.strip_prefix("details:") {
-            let mut items = vec![
-                item(
-                    "Open portfolio orchestrator",
-                    format!("categories:orchestrate:{id}"),
-                ),
-                item("Expand / collapse", format!("categories:toggle:{id}")),
-            ];
-            if id != UNASSIGNED {
-                items.extend([
-                    item("Rename…", format!("categories:rename:{id}")),
-                    item("Move up", format!("categories:up:{id}")),
-                    item("Move down", format!("categories:down:{id}")),
-                    item(
-                        "Delete portfolio / move projects to Unassigned",
-                        format!("categories:delete:{id}"),
-                    ),
-                ]);
-            }
-            if let Some(view) = self.portfolios.get(id) {
-                if let Some(r) = view.request.as_ref().filter(|r| r.fresh()) {
-                    items.push(item(
-                        format!("Review preview · {}", r.project()),
-                        format!("categories:orchestrator:{id}:preview:{}", r.id()),
-                    ));
-                }
-                for j in &view.jobs {
-                    if let Some(p) = self.category_projects.iter().find(|p| {
-                        p.workspace == j.project
-                            && self.category_catalog.category(&p.workspace) == id
-                    }) {
-                        items.push(item(
-                            format!(
-                                "{} · Worker {}",
-                                p.label.as_deref().unwrap_or(&p.workspace),
-                                j.detail(crate::portfolio_activity::now())
-                            ),
-                            format!("categories:reveal:{}", p.workspace),
-                        ));
-                    }
-                }
-            }
-            for p in &self.category_projects {
-                if self.category_catalog.category(&p.workspace) == id {
-                    let a = self.project_activity(p);
-                    items.push(item(
-                        format!(
-                            "{} · Terminals · {} working · {} waiting · {} failed{}",
-                            p.label.as_deref().unwrap_or(&p.workspace),
-                            a.working,
-                            a.waiting,
-                            a.failed,
-                            if self.navigation.closed_projects.contains(&p.workspace) {
-                                " · hidden"
-                            } else {
-                                ""
-                            }
-                        ),
-                        format!("categories:reveal:{}", p.workspace),
-                    ));
-                }
-            }
-            self.category_menu("Portfolio projects", items);
-            return Ok(true);
-        }
-        if let Some(id) = command.strip_prefix("rename:") {
-            self.open_prompt(Prompt::Category(Some(id.into()), expected, None));
-            return Ok(true);
-        }
-        if let Some(project) = command.strip_prefix("reveal:") {
-            let config = crate::saved(project)?;
-            self.navigation.open_project(project);
-            self.navigation
-                .collapsed_categories
-                .remove(&self.sidebar_group(project));
-            self.context_menu = None;
+        };
+        let (id, arg) = rest.split_once(':').unwrap_or((rest, ""));
+        let config = self
+            .category_projects
+            .iter()
+            .find(|p| p.workspace == id)
+            .context("Folder no longer available")?
+            .clone();
+        if mode == "open" {
+            let config = crate::folders::owner(&config).unwrap_or(config);
             self.reopen_project(config)?;
+            self.set_space(Space::Agent);
             return Ok(true);
         }
-        if let Some(id) = command
-            .strip_prefix("orchestrate:")
-            .or_else(|| command.strip_prefix("orchestrator:"))
-        {
-            let cli = crate::settings::Settings::default_harness()?;
-            self.open_portfolio_agent(cli, id)?;
-            return Ok(true);
-        }
-        if let Some(tail) = command.strip_prefix("assign:") {
-            let (project, category) = tail.split_once(':').context("Missing portfolio")?;
-            self.category_catalog =
-                Catalog::move_project(&self.config, expected, project, category, None)?;
-            self.navigation.load_session_order(&self.config)?;
-            self.navigation.sort(&mut self.projects);
-            self.reload_categories();
-            self.context_menu = None;
-            return Ok(true);
-        }
-        let (kind, id) = command
-            .split_once(':')
-            .context("Unknown portfolio action")?;
-        self.category_catalog = Catalog::edit(&self.config, expected, |c| {
-            match kind {
-                "delete" => c.remove(id)?,
-                "assign" => {
-                    let (project, category) = id.split_once(':').context("Missing portfolio")?;
-                    c.assign(project, category)?;
-                }
-                "up" | "down" => {
-                    let i = c
-                        .groups
-                        .iter()
-                        .position(|g| g.id == id)
-                        .context("Portfolio disappeared")?;
-                    let next = if kind == "up" {
-                        i.saturating_sub(1)
-                    } else {
-                        (i + 1).min(c.groups.len() - 1)
-                    };
-                    c.groups.swap(i, next);
-                }
-                _ => anyhow::bail!("Unknown portfolio action"),
+        ensure!(self.category_catalog.category(id) == id, "Choose a folder");
+        let root = crate::folders::root(&config).context("Folder unavailable")?;
+        match mode {
+            "folder-plan" | "folder-tasks" => self.open_plan(&config, mode == "folder-tasks")?,
+            "folder-list" | "rescan" => {
+                crate::folders::refresh(&config)?;
+                let paths = crate::folders::children(&config)?;
+                self.folder_counts.insert(id.into(), paths.len());
+                let folder = self
+                    .category_catalog
+                    .groups
+                    .iter()
+                    .find(|g| g.id == id)
+                    .context("Folder unavailable")?
+                    .name
+                    .clone();
+                self.open_prompt(Prompt::Projects(crate::categories::Browser {
+                    folder,
+                    root,
+                    paths,
+                    selected: 0,
+                }));
             }
-            Ok(())
-        })?;
-        self.reload_categories();
-        self.context_menu = None;
+            "details" => {
+                let mut items = vec![
+                    item("New chat…", format!("categories:folder-new:{id}")),
+                    item("Plans…", format!("categories:folder-plan:{id}")),
+                    item("Tasks…", format!("categories:folder-tasks:{id}")),
+                ];
+                if let Some(tab) = self.folder_tabs(id).find(|t| t.active) {
+                    items.push(item(
+                        if tab.name.is_some() {
+                            "Rename current chat…"
+                        } else {
+                            "Name current chat…"
+                        },
+                        format!("categories:folder-rename:{}", tab.target(id)),
+                    ));
+                }
+                let unnamed = self.folder_tabs(id).filter(|t| t.name.is_none()).count();
+                if unnamed > 0 {
+                    items.push(item(
+                        format!("Other terminals ({unnamed})…"),
+                        format!("categories:folder-terminals:{id}"),
+                    ));
+                }
+                let count = self.folder_counts.get(id).copied().unwrap_or_default();
+                items.extend([
+                    item(
+                        format!("Browse projects ({count})…"),
+                        format!("categories:folder-list:{id}"),
+                    ),
+                    item("Resume folder", format!("categories:open:{id}")),
+                    item("Hide folder", format!("close-project:{id}")),
+                    item("Open folder…", "project:new"),
+                ]);
+                self.category_menu("Folder chats", items);
+                if let Some(menu) = &mut self.context_menu {
+                    menu.subtitle = root.display().to_string();
+                }
+            }
+            "folder-terminals" => {
+                let items = self
+                    .folder_tabs(id)
+                    .filter(|t| t.name.is_none())
+                    .map(|tab| {
+                        let location = tab
+                            .config
+                            .directory
+                            .as_deref()
+                            .and_then(|dir| std::path::Path::new(dir).strip_prefix(&root).ok())
+                            .and_then(|path| path.to_str())
+                            .filter(|s| !s.is_empty())
+                            .or(tab.config.label.as_deref())
+                            .unwrap_or("Folder");
+                        let prefix = if tab.active { "● " } else { "" };
+                        item(
+                            format!("{prefix}{location} · Terminal {}", tab.pane + 1),
+                            format!("categories:folder-tab:{}", tab.target(id)),
+                        )
+                    })
+                    .collect::<Vec<_>>();
+                ensure!(!items.is_empty(), "All terminals are named");
+                self.category_menu("Other terminals", items);
+                if let Some(menu) = &mut self.context_menu {
+                    menu.subtitle = "Open a terminal, then Ctrl+B, r to name it".into();
+                }
+            }
+            "folder-new" | "folder-codex" | "folder-claude" => {
+                self.open_prompt(Prompt::NewChat {
+                    folder: id.into(),
+                    provider: if mode == "folder-claude" {
+                        ChatKind::Claude
+                    } else {
+                        ChatKind::Codex
+                    },
+                });
+            }
+            "folder-menu" => {
+                self.category_menu(
+                    "Chat",
+                    vec![
+                        item("Open chat", format!("categories:folder-tab:{rest}")),
+                        item("Rename chat…", format!("categories:folder-rename:{rest}")),
+                        item("Browse projects…", format!("categories:folder-list:{id}")),
+                    ],
+                );
+            }
+            "folder-tab" | "folder-rename" => {
+                let (key, pane) = arg.split_once(':').unwrap_or((id, arg));
+                let pane: usize = pane.parse()?;
+                ensure!(self.category_catalog.category(key) == id, "Session moved");
+                let backing = self
+                    .category_projects
+                    .iter()
+                    .find(|p| p.workspace == key)
+                    .context("Session no longer available")?
+                    .clone();
+                ensure!(
+                    key == id || crate::folders::has_saved_model(&backing),
+                    "Session ended"
+                );
+                ensure!(
+                    ProjectState::load(&backing)?.terminal_ids().contains(&pane),
+                    "Session ended"
+                );
+                if mode == "folder-rename" {
+                    self.prompt_tab_title(key, pane)?;
+                } else {
+                    self.reopen_project(backing)?;
+                    self.action(&format!("terminal:{pane}"))?;
+                }
+            }
+            _ => {}
+        }
         Ok(true)
     }
 }
 
-fn activity_rows(
-    portfolio_index: usize,
-    group: &str,
-    view: Option<&crate::portfolio_activity::View>,
-    member_name: impl Fn(&str) -> Option<String>,
-    visible: impl Fn(&str) -> bool,
-    time: u64,
-) -> Vec<CategoryRow> {
-    let mut rows = Vec::new();
-    if let Some(request) = view.and_then(|v| v.request.as_ref()).filter(|r| r.fresh())
-        && let Some(name) = member_name(request.project())
-    {
-        rows.push(CategoryRow {
-            portfolio_index,
-            id: format!("orchestrator:{}:preview:{}", group, request.id()),
-            name: format!("Preview · {name}"),
-            detail: "Requested · Review".into(),
-            worker: None,
-            attention: 1,
-            working: 0,
-            project: None,
-        });
-    }
-    let jobs = view.map_or(&[][..], |v| v.jobs.as_slice());
-
-    for job in jobs {
-        if !visible(&job.project)
-            && let Some(name) = member_name(&job.project)
-        {
-            let detail = job.detail(time);
-            rows.push(CategoryRow {
-                portfolio_index,
-                id: format!("orchestrator:{}:job:{}", group, job.id),
-                name,
-                worker: Some(detail.clone()),
-                detail,
-                attention: usize::from(job.error()),
-                working: usize::from(job.active()),
-                project: None,
-            });
-        }
-    }
-
-    rows
-}
-
 impl CategoryRow {
-    pub(super) fn tab(&self, mut a: crate::activity::Activity) -> crate::shelf::ProjectTab<'_> {
-        if self.project.is_none() || self.worker.is_some() {
-            a = Default::default();
-            a.failed = self.attention;
-            a.working = self.working;
-        }
+    pub(super) fn tab(&self) -> crate::shelf::ProjectTab<'_> {
+        let a = &self.activity;
         crate::shelf::ProjectTab {
+            active: self.active,
             portfolio_index: self.portfolio_index,
             failed: a.failed,
             id: &self.id,
             name: &self.name,
             host: &self.detail,
-            worker: self.worker.as_deref(),
-            portfolio_locked: self.project.is_some() && crate::portfolio_agent::locked(&self.id),
+            portfolio_locked: false,
             working: a.working,
             waiting: a.waiting,
             running: a.running,
@@ -655,61 +680,68 @@ impl CategoryRow {
 }
 
 #[cfg(test)]
-#[test]
-fn portfolio_collapsed_render() {
-    use starcore::terminal_graphics::renderer::{Backend, SceneRenderer};
-    let view = crate::portfolio_activity::tests::sample_view();
-    let mut rows = vec![CategoryRow {
-        portfolio_index: 0,
-        id: "category:demo".into(),
-        name: "▸ Demo (1)".into(),
-        detail: "1 active worker".into(),
-        worker: None,
-        working: 1,
-        attention: 0,
-        project: None,
-    }];
-    rows.extend(activity_rows(
-        0,
-        "demo",
-        Some(&view),
-        |id| (id == "eve").then(|| "Example".into()),
-        |_| false,
-        crate::portfolio_activity::now(),
-    ));
-    let tabs = rows
-        .iter()
-        .map(|r| {
-            r.tab(crate::activity::Activity {
-                failed: 3,
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_persisted_descriptive_names_become_chats() {
+        let mut state = ProjectState::default();
+        assert_eq!(chat_name(&state, 0), None);
+        for placeholder in [
+            "",
+            "  ",
+            "1",
+            "Terminal 1",
+            "direct-3d0531c2",
+            "starflux-default",
+            "Resumed conversation",
+        ] {
+            state.terminal_labels.insert(0, placeholder.to_string());
+            assert_eq!(chat_name(&state, 0), None, "{placeholder:?}");
+            assert!(validate_chat_name(placeholder).is_err());
+        }
+        for name in [
+            "Native Thread First",
+            "Review #1",
+            "修复登录",
+            "Terminal UI",
+            "direct-rendering",
+        ] {
+            validate_chat_name(name).unwrap();
+            state.terminal_labels.insert(0, name.into());
+            assert_eq!(chat_name(&state, 0), Some(name));
+        }
+        state.terminal_labels.clear();
+        state.agent_labels.insert(0, "Legacy task".into());
+        assert_eq!(chat_name(&state, 0), Some("Legacy task"));
+        assert!(validate_chat_name(&"x".repeat(65)).is_err());
+        assert!(validate_chat_name("two\nlines").is_err());
+    }
+
+    #[test]
+    fn each_session_shows_its_own_activity_independent_of_selection() {
+        fn session(state: &str, active: bool) -> CategoryRow {
+            let mut activity = Activity::default();
+            activity.observe_terminal(&json!({"agent":"codex","alive":true,"state":state}));
+            CategoryRow {
+                id: "folder-tab:team:0".into(),
+                detail: session_detail(&activity).into(),
+                active,
+                activity,
                 ..Default::default()
-            })
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(tabs.len(), 3);
-    assert_eq!(tabs[1].name, "Preview · Example");
-    assert_eq!(
-        crate::categories::row_action(tabs[1].id),
-        format!("categories:orchestrator:demo:preview:{}", "2".repeat(32))
-    );
-    assert_eq!(tabs[2].name, "Example");
-    assert_eq!((tabs[2].working, tabs[2].failed), (1, 0));
-    assert!(tabs[2].worker.unwrap().starts_with("running · 1:"));
-    let viewport = Viewport {
-        columns: 120,
-        rows: 32,
-        width: 960,
-        height: 576,
-        generation: 1,
-    };
-    let scene =
-        crate::graphical::tests::sample_rows(viewport, 0, false, false, false, false, Some(tabs));
-    let image = SceneRenderer::new(Backend::Cpu)
-        .unwrap()
-        .render(&scene)
-        .unwrap();
-    if std::env::var_os("STARFLUX_CAPTURE_PORTFOLIO").is_some_and(|v| v == "1") {
-        std::fs::create_dir_all("target/portfolio-proof").unwrap();
-        image.save("target/portfolio-proof/activity.png").unwrap();
+            }
+        }
+        let first = session("working", false);
+        let second = session("waiting_for_approval", true);
+        assert_eq!(first.detail, "Working");
+        assert_eq!(second.detail, "Approval requested");
+        assert!(!first.tab().active && second.tab().active);
+        assert_eq!((first.tab().working, first.tab().waiting), (1, 0));
+        assert_eq!((second.tab().working, second.tab().waiting), (0, 1));
+        assert_eq!(session("needs_input", false).detail, "Waiting for input");
+        assert_eq!(session("backend_unavailable", true).detail, "Agent error");
+        let mut shell = Activity::default();
+        shell.observe_terminal(&json!({"alive":true,"state":"working"}));
+        assert_eq!(session_detail(&shell), "");
     }
 }

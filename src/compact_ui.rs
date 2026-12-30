@@ -27,8 +27,20 @@ impl Workspace {
                         )
                     })
                     .collect::<Vec<_>>();
-                items.push(item("Portfolios…", "categories:manage"));
-                items.push(item("+ Add / reopen project…", "project:new"));
+                // Keep standalone workspaces reachable in the explicit picker.
+                // Only folders and named chats appear in the sidebar.
+                for project in &self.projects {
+                    if self.category_catalog.category(&project.workspace)
+                        == crate::categories::UNASSIGNED
+                    {
+                        items.push(item(
+                            project.label.as_ref().unwrap_or(&project.workspace),
+                            &format!("project:{}", project.workspace),
+                        ));
+                    }
+                }
+                items.push(item("Project folders…", "categories:manage"));
+                items.push(item("+ Open folder…", "project:new"));
                 ("Projects", items)
             }
             "apps" => {
@@ -101,7 +113,8 @@ impl Workspace {
                 let mut items = vec![
                     item("Projects…", "workspace:projects"),
                     item("Sessions…", "sessions:open"),
-                    item("Machines…", "machines:list"),
+                    item("Attention inbox…", "attention:inbox"),
+                    item("STAR/PORT…", "machines:list"),
                     item("Plugins…", "plugins:list"),
                     item("Current project…", "workspace:project-menu"),
                     item("Terminal tabs…", "workspace:tabs"),
@@ -114,10 +127,14 @@ impl Workspace {
                     item("Git status…", "git:details"),
                     item("Git worktrees…", "worktrees:list"),
                     item("Deliver a file…", "file:deliver"),
-                    item("Portfolios…", "categories:manage"),
-                    item("Reverse project order", "projects:sort:direction"),
+                    item("Project folders…", "categories:manage"),
                     item("Next theme", "theme:next"),
                 ];
+                if self.category_catalog.category(&self.config.workspace)
+                    != crate::categories::UNASSIGNED
+                {
+                    items.insert(0, item("New chat…", "keyboard:new-chat"));
+                }
                 let available = if self.cells {
                     self.viewport.columns >= 60
                 } else {

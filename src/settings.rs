@@ -61,19 +61,6 @@ impl Settings {
         Ok(directory.join("starflux/config.json"))
     }
 
-    pub fn default_harness() -> Result<crate::portfolio_agent::Cli> {
-        let settings = Self::read(&Self::path()?)?;
-        match settings
-            .extra
-            .get("default_harness")
-            .and_then(|v| v.as_str())
-        {
-            None | Some("codex") => Ok(crate::portfolio_agent::Cli::Codex),
-            Some("claude") => Ok(crate::portfolio_agent::Cli::Claude),
-            Some(other) => anyhow::bail!("Unsupported portfolio harness: {other}"),
-        }
-    }
-
     fn read(path: &Path) -> Result<Self> {
         match fs::read(path) {
             Ok(bytes) => serde_json::from_slice(&bytes)

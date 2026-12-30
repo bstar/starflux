@@ -3,13 +3,24 @@
 The native Linux window displays the same workspace scene as graphical
 STAR/FLUX. The production controller supplies the project tree, open and
 closed folder marks, activity spinners, tabs, menus, footer and hit regions.
-STAR/CORE rasterizes the scene and the viewer composites terminal row updates
-beneath its overlays. Each window has a private controller connection and
+STAR/CORE draws the workspace. The native viewer renders changed terminal rows
+with STAR/PORT's Ghostty snapshot painter and egui font atlas. The FLUX
+broker still parses the original PTY stream and owns scrollback. The viewer
+reconstructs each changed row in a one-row Ghostty grid from the broker's
+text and style runs. STAR/PORT paints the glyphs and block cursor. The viewer
+batches changed rows through egui-wgpu and reads back their pixels for FLUX
+to composite with the workspace overlays. Each window has a private controller connection and
 uses the existing terminal owners. There is no presentation PTY.
 
 ## Build and launch
 
-Build the controller and viewer from the same checkout.
+Build the controller and viewer from the same checkout. For the Playtronics
+override, `packaging/starport-viewer.nix` takes the STAR/PORT package set,
+its `src/terminal/paint.rs`, the controller, the panel patch and the locked
+Playtronics package set. The build uses the painter directly from STAR/PORT.
+The Cargo build uses a snapshot in `src/production_paint/starport.rs`.
+Keep that file identical when updating the shared painter. Set
+`GHOSTTY_VT_LIB_DIR` from the pinned STAR/PORT shell before building with Cargo.
 
 ```sh
 ./scripts/prepare-runtime
@@ -27,9 +38,12 @@ usual behavior.
 Use `--session ID` and `--project ID` to choose a saved starting point. The
 default follows the active project in the default session when available.
 A running controller supplies the initial window dimensions. The initial
-terminal grid uses the measured Playtronics 9 pt JetBrains Mono metrics.
-The scene renderer prefers GPU acceleration and falls back to CPU.
-Set `STAR_GRAPHICS_RENDERER=cpu` to test the software path.
+terminal grid uses STAR/PORT's 14 logical pixels and measures the selected
+font's M width and row height at the display scale. The viewer reads the
+STAR/PORT font preference at startup. `STAR_GRAPHICS_FONT` overrides it.
+Set `STAR_GRAPHICS_FONT_DEBUG=1` to log the adapter and cell dimensions.
+If the viewer cannot open a wgpu device it uses software rendering.
+`STAR_GRAPHICS_RENDERER=cpu` selects CPU rendering for the workspace chrome.
 
 For a STAR/WM panel, use `starflux-native --dock`. This sets the Wayland
 app ID to `starwm.dock.starflux` so the compositor can place it on the first

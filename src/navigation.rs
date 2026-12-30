@@ -198,6 +198,14 @@ impl Navigation {
     pub fn filter_open(&self, projects: &mut Vec<Config>) {
         projects.retain(|project| !self.closed_projects.contains(&project.workspace));
     }
+    pub fn reveal_session(&mut self, config: &Config) {
+        self.open_project(&config.workspace);
+        if !self.closed_projects.is_empty()
+            && let Some(folder) = crate::folders::owner(config)
+        {
+            self.open_project(&folder.workspace);
+        }
+    }
     pub fn open_project(&mut self, id: &str) {
         let before = self.closed_projects.len();
         self.closed_projects.retain(|closed| closed != id);

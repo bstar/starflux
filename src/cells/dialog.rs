@@ -24,12 +24,7 @@ fn inner(r: Rect) -> Rect {
 }
 fn prompt_title(kind: &Prompt) -> &'static str {
     match kind {
-        Prompt::WorkerNetwork(_) => "Allow network + local sockets beyond Nix?",
-        Prompt::WorkerNix(r) if r.package.is_some() => "Approve local .#starflux package",
-        Prompt::WorkerNix(_) => "Nix workers · prepare .#default or review .#starflux",
-        Prompt::Preview(Some(_)) => "Requested · eve-convex · godvii",
-        Prompt::Preview(None) => "eve-convex · godvii",
-        Prompt::Category(_, _, _) => "Portfolio",
+        Prompt::Preview => "eve-convex · godvii",
         Prompt::PluginLink => "Open link with plugin",
         Prompt::LinkPlugin(_) => "Link plugin / initially disabled",
         Prompt::InstallPlugin(_) => "Install plugin / initially disabled",
@@ -37,21 +32,22 @@ fn prompt_title(kind: &Prompt) -> &'static str {
         Prompt::UninstallPlugin(_, _) => "Uninstall managed plugin",
         Prompt::AttentionSearch => "Search attention inbox",
         Prompt::NotificationRetention(_) => "Notification retention",
-        Prompt::Machine(_) => "Saved SSH machine",
-        Prompt::MachineProject(_) => "Add project on SSH machine",
         Prompt::CreateWorktree(_) => "Create & open Git worktree",
         Prompt::RemoveWorktree(_, _) => "Remove Git worktree / retain branch",
         Prompt::Sessions(_) => "Sessions",
+        Prompt::Projects(_) => "Projects",
+        Prompt::Plan(board) => board.mode.title(),
+        Prompt::NewChat { .. } => "New chat",
         Prompt::NewSession => "Create session",
         Prompt::RenameSession(_, _) => "Rename session",
         Prompt::DeleteSession(_) => {
             "Delete session (external tmux/agent-multiplexer sessions are preserved)"
         }
         Prompt::Deliver => "Deliver a file (path on workspace host)",
-        Prompt::Project => "Add / reopen project",
+        Prompt::Project => "Open project folder",
         Prompt::ProjectLocation(_) => "Edit project location",
         Prompt::RenameProject(_) => "Rename project",
-        Prompt::RenameTab(_) => "Rename terminal tab",
+        Prompt::RenameTab(tab) => tab.title(),
         Prompt::RecoverTerminal(_, _, _) => "Recover terminal to a shell",
         Prompt::TerminateTerminal(_, _, _, _) => "End terminal?",
         Prompt::RenameAgent(_) => "Rename agent",
@@ -93,11 +89,23 @@ impl Workspace {
     pub(super) fn draw_cell_overlay(&mut self, b: &mut Buffer, base: Style) {
         self.cell_ui.controls.clear();
         let sessions = self.session_model();
+        let projects = self.project_grid();
+        let plan = self.plan_view();
         if sessions.is_none() && self.modal.is_none() && self.context_menu.is_some() {
             self.draw_menu(b);
             return;
         }
-        let (rect, title) = if let Some(model) = &sessions {
+        let (rect, title) = if let Some(v) = &plan {
+            (
+                dialog_rect(self.viewport, v.layout.width + 2, v.layout.height + 2),
+                v.title,
+            )
+        } else if let Some(grid) = &projects {
+            (
+                dialog_rect(self.viewport, grid.width, grid.height),
+                "Projects",
+            )
+        } else if let Some(model) = &sessions {
             (
                 self.cell_sessions_rect(),
                 if model.external {
@@ -136,7 +144,11 @@ impl Workspace {
         let accent = panel
             .fg(color(&self.appearance.accent))
             .add_modifier(Modifier::BOLD);
-        if let Some(model) = &sessions {
+        if let Some(v) = &plan {
+            self.draw_cell_plan(&mut sub, panel, accent, v);
+        } else if let Some(grid) = &projects {
+            self.draw_cell_projects(&mut sub, panel, accent, grid);
+        } else if let Some(model) = &sessions {
             if area.width < 60 || area.height < 16 {
                 self.draw_compact_cell_sessions(&mut sub, panel, accent, model);
             } else {
@@ -168,6 +180,96 @@ impl Workspace {
             self.draw_menu(b);
         }
     }
+    fn draw_cell_projects(
+        &mut self,
+        b: &mut Buffer,
+        base: Style,
+        accent: Style,
+        grid: &crate::categories::ProjectGrid,
+    ) {
+        let w = b.area.width;
+        let h = b.area.height;
+        put(b, 1, 0, w.saturating_sub(10), &grid.folder, accent);
+        self.chip(b, w.saturating_sub(8), 0, "Close", "modal:cancel", false);
+        let query = crate::responsive::edit_window(
+            &grid.query,
+            grid.cursor,
+            usize::from(w.saturating_sub(10)),
+        );
+        put(
+            b,
+            1,
+            1,
+            w.saturating_sub(2),
+            &format!("Filter  {query}"),
+            base,
+        );
+        let col = w.saturating_sub(2) / grid.columns as u16;
+        for (index, name) in grid.items.iter().enumerate() {
+            let x = 1 + (index % grid.columns) as u16 * col;
+            let y = grid.top + (index / grid.columns) as u16 * grid.step;
+            let selected = grid.start + index == grid.selected;
+            let text = format!("{} {name}", if selected { "▸" } else { " " });
+            self.cell_button(
+                b,
+                Rect {
+                    x,
+                    y,
+                    width: col,
+                    height: 1,
+                },
+                &text,
+                format!("modal:project:item:{}", grid.start + index),
+                selected,
+            );
+        }
+        if grid.items.is_empty() {
+            put(b, 1, grid.top, w.saturating_sub(2), &grid.range(), base);
+        }
+        let y = h.saturating_sub(1);
+        put(
+            b,
+            1,
+            y.saturating_sub(1),
+            w.saturating_sub(2),
+            &grid.path_hint(usize::from(w.saturating_sub(2))),
+            base,
+        );
+        if !grid.items.is_empty() {
+            put(b, 1, y, w.saturating_sub(10), &grid.range(), accent);
+        }
+        if w >= 66 {
+            put(
+                b,
+                22,
+                y,
+                w.saturating_sub(32),
+                "Arrows to browse  ·  Esc to close",
+                base,
+            );
+        }
+        if grid.start > 0 {
+            self.chip(
+                b,
+                w.saturating_sub(8),
+                y,
+                "‹",
+                "modal:project:pageup",
+                false,
+            );
+        }
+        if grid.start + grid.items.len() < grid.matches {
+            self.chip(
+                b,
+                w.saturating_sub(4),
+                y,
+                "›",
+                "modal:project:pagedown",
+                false,
+            );
+        }
+    }
+
     fn draw_cell_sessions(
         &mut self,
         b: &mut Buffer,
@@ -277,6 +379,9 @@ impl Workspace {
         let area = b.area;
         let hint = modal.kind.preview_hint();
         let preview = hint.is_some();
+        let chat_provider = modal.kind.chat_provider();
+        // At 32×10 the framed dialog has just six interior lines.
+        let compact_chat = chat_provider.is_some() && area.height < 9;
         if matches!(modal.kind, Prompt::TerminateTerminal(..)) {
             let w = area.width.saturating_sub(2);
             for (row, text) in [
@@ -328,7 +433,7 @@ impl Workspace {
         }
         let field_style = base.bg(color(&self.appearance.bg));
         for (row, (i, label, text, cursor)) in fields.into_iter().enumerate() {
-            let y = 3 + row as u16 * 3;
+            let y = if compact_chat { 1 } else { 3 + row as u16 * 3 };
             put(b, 1, y - 1, area.width.saturating_sub(2), &label, base);
             let value = if i == selected {
                 crate::responsive::edit_window(
@@ -359,10 +464,26 @@ impl Workspace {
                 put(b, 0, y, 1, "▌", base.fg(color(&self.appearance.accent)));
             }
         }
+        if let Some(selected) = chat_provider {
+            let mut x = 1;
+            let gap = u16::from(area.width >= 29);
+            for provider in crate::categories::ChatKind::ALL {
+                x += self.chip(
+                    b,
+                    x,
+                    if compact_chat { 2 } else { 4 },
+                    provider.label(),
+                    format!("modal:provider:{}", provider.id()),
+                    selected == provider,
+                ) + gap;
+            }
+        }
         put(
             b,
             1,
-            if preview && area.height < 8 {
+            if compact_chat {
+                3
+            } else if preview && area.height < 8 {
                 0
             } else {
                 area.height.saturating_sub(4)
@@ -381,7 +502,13 @@ impl Workspace {
         );
         let y = area.height.saturating_sub(2);
         let mut x = area.width.saturating_sub(1);
-        let accept = if preview { "Launch preview" } else { "Accept" };
+        let accept = if preview {
+            "Launch preview"
+        } else if chat_provider.is_some() {
+            "Start chat"
+        } else {
+            "Accept"
+        };
         x = x.saturating_sub(width(accept) + 2);
         self.chip(
             b,
@@ -404,6 +531,14 @@ impl Workspace {
             x.saturating_sub(2),
             if preview {
                 "Tab next · Esc cancels"
+            } else if chat_provider.is_some() {
+                if x >= 32 {
+                    "Tab to switch · Enter to start"
+                } else if x >= 12 {
+                    "Tab cycles"
+                } else {
+                    ""
+                }
             } else {
                 "Tab next · Ctrl+Enter accept · Esc"
             },

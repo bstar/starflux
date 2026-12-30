@@ -76,25 +76,7 @@ pub fn reference(config: &crate::runtime::Config, pane: usize) -> Result<Option<
 }
 pub fn command(config: &crate::runtime::Config, pane: usize, role: &str) -> Command {
     if config.remote(pane) {
-        let mut c = Command::new("ssh");
-        if let Some(path) = &config.ssh_config {
-            c.arg("-F").arg(path);
-        }
-        c.args([
-            "-T",
-            "-o",
-            "BatchMode=yes",
-            "-o",
-            "ConnectTimeout=10",
-            "-o",
-            "ServerAliveInterval=15",
-            "-o",
-            "ServerAliveCountMax=3",
-            "--",
-            config.host.as_ref().unwrap(),
-        ]);
-        c.arg(shell_words::join([config.desktop_helper.as_str(), role]));
-        c
+        Command::new("false")
     } else {
         let mut c = Command::new("/proc/self/exe");
         c.arg(role);
@@ -804,6 +786,50 @@ pub fn run_rpc() -> Result<()> {
 }
 
 #[cfg(target_os = "linux")]
+#[path = "starport/themes.rs"]
+mod themes;
+
+// Use PORT's prompt editor inside the retained PTY. Keep explicit commands
+// and login shells on hosts without PORT preferences unchanged.
+#[cfg(target_os = "linux")]
+fn starport_shell(shell: String, saved: Option<&str>) -> Vec<String> {
+    let login = || vec![shell.clone(), "-l".into()];
+    let (Some(saved), Some(rc), Some(ble), Some(fzf)) = (
+        saved,
+        option_env!("STARFLUX_PORT_RC"),
+        option_env!("STARFLUX_PORT_BLE"),
+        option_env!("STARFLUX_PORT_FZF"),
+    ) else {
+        return login();
+    };
+    if !Path::new(&shell).ends_with("bash")
+        || !Path::new(rc).is_file()
+        || !Path::new(ble).join("ble.sh").is_file()
+    {
+        return login();
+    }
+    let mut lines = saved.lines();
+    let name = lines.next().unwrap_or_default().trim();
+    if name == "off" {
+        return login();
+    }
+    let name = themes::all()
+        .find(|t| t.name == name)
+        .map_or(themes::DEFAULT, |t| t.name);
+    let mode = themes::Mode::parse(lines.next().unwrap_or_default());
+    with_environment(
+        vec![shell, "--rcfile".into(), rc.into(), "-i".into()],
+        vec![
+            format!("STARPORT_BLESH={ble}"),
+            format!("STARPORT_FZF={fzf}"),
+            format!("STARPORT_THEME={name}"),
+            format!("STARPORT_COLOR={}", mode.label().to_lowercase()),
+            format!("STARPORT_PRESETS={}", themes::shell_presets(mode)),
+        ],
+    )
+}
+
+#[cfg(target_os = "linux")]
 fn launch_spec(
     config: &crate::runtime::Config,
     pane: usize,
@@ -820,6 +846,10 @@ fn launch_spec(
             crate::agent_hooks::with_local_session_hook(shell_words::split(command)?)
         }
         Some(command) => shell_words::split(command)?,
+        None if !config.remote(pane) => starport_shell(
+            std::env::var("SHELL").unwrap_or_else(|_| "/bin/bash".into()),
+            crate::font_frontend::starport_setting("theme").as_deref(),
+        ),
         None => vec![
             std::env::var("SHELL").unwrap_or_else(|_| "/bin/bash".into()),
             "-l".into(),
@@ -829,8 +859,7 @@ fn launch_spec(
         PathBuf::from(config.directory.as_deref().unwrap_or("~"))
     } else {
         config
-            .directory
-            .as_ref()
+            .session_directory()
             .map(PathBuf::from)
             .unwrap_or(std::env::current_dir()?)
     };
@@ -1111,14 +1140,16 @@ fn with_pane_identity(
     epoch: &str,
     argv: Vec<String>,
 ) -> Vec<String> {
-    with_environment(
-        argv,
-        vec![
-            format!("STARFLUX_WORKSPACE={}", config.workspace),
-            format!("STARFLUX_PANE={}", pane + 1),
-            format!("STARFLUX_PANE_EPOCH={epoch}"),
-        ],
-    )
+    let mut env = vec![
+        format!("STARFLUX_WORKSPACE={}", config.workspace),
+        format!("STARFLUX_PANE={}", pane + 1),
+        format!("STARFLUX_PANE_EPOCH={epoch}"),
+    ];
+    if let Some((root, file)) = crate::folders::context_for(config) {
+        env.push(format!("STARFLUX_FOLDER={}", root.display()));
+        env.push(format!("STARFLUX_FOLDER_CONTEXT={}", file.display()));
+    }
+    with_environment_changes(argv, &["STARFLUX_FOLDER", "STARFLUX_FOLDER_CONTEXT"], env)
 }
 /// Run `argv` with extra `NAME=value` assignments, through one `env` call.
 fn with_environment(argv: Vec<String>, assignments: Vec<String>) -> Vec<String> {
@@ -1262,6 +1293,44 @@ fn ensure_with(
     pane: usize,
     explicit: Option<(Vec<String>, PathBuf)>,
 ) -> Result<bool> {
+    ensure_epoch(config, pane, explicit, None)
+}
+
+/// Detached assignment delivery must not initialize a newer occupant of a
+/// recycled pane. The broker and desktop still share the one-shot claim.
+#[cfg(target_os = "linux")]
+pub(crate) fn ensure_planned(
+    config: &crate::runtime::Config,
+    pane: usize,
+    epoch: &str,
+) -> Result<()> {
+    ensure!(
+        ensure_epoch(config, pane, None, Some(epoch))?,
+        "The terminal is owned by another backend"
+    );
+    let state = crate::project_state::ProjectState::load(config)?;
+    ensure!(
+        state.terminal_epochs.get(&pane).is_some_and(|e| e == epoch)
+            && state
+                .native_sources
+                .get(&pane)
+                .is_some_and(|p| p.binding.terminal_epoch == epoch && p.binding.source.is_some()),
+        "Terminal launch is unconfirmed"
+    );
+    Ok(())
+}
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn ensure_planned(_: &crate::runtime::Config, _: usize, _: &str) -> Result<()> {
+    anyhow::bail!("Native terminals need Linux")
+}
+
+#[cfg(target_os = "linux")]
+fn ensure_epoch(
+    config: &crate::runtime::Config,
+    pane: usize,
+    explicit: Option<(Vec<String>, PathBuf)>,
+    planned: Option<&str>,
+) -> Result<bool> {
     use crate::{
         native_protocol::{Binding, Identity},
         project_state::ProjectState,
@@ -1271,6 +1340,10 @@ fn ensure_with(
     }
     let plugin = crate::plugin_panes::owner(config, pane)?.is_some();
     if let Some(target) = reference(config, pane)? {
+        ensure!(
+            planned.is_none_or(|expected| expected == target.binding.terminal_epoch),
+            "Assignment changed before reconnect"
+        );
         let ready: Pane =
             serde_json::from_value(rpc(config, pane, json!({"op":"reattach","target":target}))?)?;
         let _lock = crate::project_sync::transaction(config)?;
@@ -1298,6 +1371,10 @@ fn ensure_with(
     );
     let info: Value = serde_json::from_slice(&out.stdout)?;
     if info["state"] != "missing" {
+        ensure!(
+            planned.is_none(),
+            "An existing backend occupies this terminal slot"
+        );
         if explicit.is_some() {
             return Ok(false);
         }
@@ -1320,6 +1397,12 @@ fn ensure_with(
     } else {
         None
     };
+    ensure!(
+        planned.is_none_or(|epoch| expected_epoch.as_deref() == Some(epoch)
+            && requested.is_some()
+            && explicit.is_none()),
+        "Assignment changed before dispatch"
+    );
     let mut wanted = launch_spec(config, pane, requested.as_deref())?;
     if requested.is_some()
         && !config.remote(pane)
@@ -1369,6 +1452,10 @@ fn ensure_with(
                 .clone();
             let authorized = requested.is_some()
                 && crate::cold_start::consume_launch(config, pane, Some(&epoch))?;
+            ensure!(
+                planned.is_none() || authorized,
+                "Launch already claimed. Check the terminal owner"
+            );
             let mut launch = if authorized {
                 wanted
             } else {
@@ -1951,22 +2038,7 @@ pub fn metadata_command(
     let encoded =
         base64::engine::general_purpose::STANDARD.encode(serde_json::to_vec(&payload).ok()?);
     if config.remote(pane) {
-        let mut c = command(config, pane, "--native-pane-query");
-        // command's final SSH argument is a shell-quoted remote executable.
-        let mut args = c.get_args().map(|v| v.to_owned()).collect::<Vec<_>>();
-        let last = args.pop()?;
-        args.push(
-            format!(
-                "{} {}",
-                last.to_string_lossy(),
-                shell_words::quote(&encoded)
-            )
-            .into(),
-        );
-        let mut replacement = Command::new(c.get_program());
-        replacement.args(args);
-        c = replacement;
-        Some(c)
+        Some(Command::new("false"))
     } else {
         let mut c = command(config, pane, "--native-pane-query");
         c.arg(encoded);
@@ -2019,6 +2091,25 @@ fn working_sources() -> std::sync::MutexGuard<'static, std::collections::BTreeSe
 
 #[cfg(test)]
 mod tests {
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn starport_default_shell() {
+        let shell = |settings| super::starport_shell("bash".into(), settings);
+        assert_eq!(shell(None), ["bash", "-l"]);
+        assert_eq!(shell(Some("off")), ["bash", "-l"]);
+        assert_eq!(
+            super::starport_shell("fish".into(), Some("origin")),
+            ["fish", "-l"]
+        );
+        if option_env!("STARFLUX_PORT_RC").is_some() {
+            let argv = shell(Some("origin\nkaleidoscope"));
+            assert!(argv.contains(&"STARPORT_COLOR=kaleidoscope".into()));
+            assert!(argv.contains(&"STARPORT_THEME=origin".into()));
+            assert!(argv.iter().all(|arg| arg.len() <= 4096));
+            assert!(argv.ends_with(&["-i".into()]));
+        }
+    }
+
     #[test]
     fn every_documented_key_sends_fixed_bytes_in_the_terminal_cursor_mode() {
         for name in super::KEY_NAMES {

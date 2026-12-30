@@ -53,24 +53,6 @@ fn workspace(text: &str) -> Option<&str> {
     (name == "auto" || ACCENTS.iter().any(|(key, _)| *key == name)).then_some(name)
 }
 
-// Match Playtronics' integer lift for a dark accent on Graphite.
-fn automatic(text: &str) -> Option<Rgb> {
-    let value = setting(text, "accent")?
-        .trim_matches('"')
-        .trim_start_matches('#');
-    if value.len() != 6 || !value.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return None;
-    }
-    let c = rgb(u32::from_str_radix(value, 16).ok()?);
-    let brightness = (299 * u32::from(c.r) + 587 * u32::from(c.g) + 114 * u32::from(c.b)) / 1000;
-    if brightness >= 125 {
-        return Some(c);
-    }
-    let amount = (126 - brightness) * 255 / (255 - brightness);
-    let lift = |v: u8| ((u32::from(v) * (255 - amount) + 255 * amount) / 255) as u8;
-    Some(Rgb::new(lift(c.r), lift(c.g), lift(c.b)))
-}
-
 fn read(path: PathBuf) -> String {
     let mut text = String::new();
     if let Ok(file) = std::fs::File::open(path)
@@ -95,11 +77,15 @@ pub(super) fn current() -> Rgb {
     accent(
         &read(state.join("starwm/playtronics/workspace-themes")),
         || read(config),
-        || read(state.join("omarchy/current/theme/colors.toml")),
+        || starcore::theme::desktop::current()?.palette.select,
     )
 }
 
-fn accent(snapshot: &str, config: impl FnOnce() -> String, colors: impl FnOnce() -> String) -> Rgb {
+fn accent(
+    snapshot: &str,
+    config: impl FnOnce() -> String,
+    desktop_accent: impl FnOnce() -> Option<Rgb>,
+) -> Rgb {
     let fallback = rgb(0x84D6FF);
     let global;
     let name = match workspace(snapshot) {
@@ -110,19 +96,12 @@ fn accent(snapshot: &str, config: impl FnOnce() -> String, colors: impl FnOnce()
         }
     };
     if name.eq_ignore_ascii_case("auto") {
-        return automatic(&colors()).unwrap_or(fallback);
+        return desktop_accent().unwrap_or(fallback);
     }
     ACCENTS
         .iter()
         .find(|(key, _)| name.eq_ignore_ascii_case(key))
         .map_or(fallback, |(_, value)| rgb(*value))
-}
-
-pub(super) fn is_current(colors: &std::path::Path) -> bool {
-    colors
-        .parent()
-        .and_then(std::path::Path::parent)
-        .is_some_and(|dir| read(dir.join("theme.name")).trim() == "playtronics")
 }
 
 #[cfg(test)]
@@ -133,15 +112,15 @@ mod tests {
     fn workspace_overrides_global_and_auto_uses_system_accent() {
         let global = || "palette = midnight".to_owned();
         assert_eq!(
-            accent("0\nplaytronics mint floating", global, String::new),
+            accent("0\nplaytronics mint floating", global, || None),
             rgb(0x95FFD1)
         );
         assert_eq!(
-            accent("0\nplaytronics - floating", global, String::new),
+            accent("0\nplaytronics - floating", global, || None),
             rgb(0x84D6FF)
         );
         assert_eq!(
-            accent("", String::new, || "accent = \"#aabbcc\"".into()),
+            accent("", String::new, || Some(rgb(0xAABBCC))),
             rgb(0xAABBCC)
         );
     }

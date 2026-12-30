@@ -27,9 +27,8 @@ including `starflux --ssh HOST`. **Clear default** restores independent unnamed
 launches. An explicit `--workspace` overrides the default. The picker marks the
 default in its details, and deleting it clears the preference.
 
-Manual project order and the sorting mode are saved with the session, so new
-windows, refreshes, and session switches retain them. Closing a project remains
-local to its window; reopening it restores its position in the saved order.
+The [folder sidebar](categories.md) shows named chats. Hiding a folder affects
+the current window and keeps its programs running.
 
 ```sh
 starflux --workspace my-app --directory /path/to/project --app 'cargo run --release'
@@ -50,29 +49,18 @@ Project metadata is saved privately under `$XDG_DATA_HOME/starflux/projects` (no
 - **+ Launch app** inside app space adds another application. Its command, directory, host and remote helper are editable. A supporting app can run locally or on another SSH host.
 - App cards remain in the shelf while working with the agent or shells. Select a card to open that app's host desktop and focus its window.
 - The virtual app space offers **Tile**, **Maximize**, **Close** and **Reconnect**. Application title bars and Alt-drag support moving windows; Alt-right-drag resizes. Each host has its own private desktop, so selecting an app also selects the correct host and input route.
-- The persistent **Projects** sidebar lists project names and hosts in the saved manual or activity order, with the active container marked by an accent strip. Its full row, including padding and the activity mark, selects the project; more specific actions and menus sit above that selection target. Twenty projects fit at normal window heights; shorter windows use a scrollable list with a visible count and scrollbar. Switching keeps sessions alive. After releasing embedded input, `[` and `]` cycle saved projects. **+ New project** or `p` opens the new-project dialog.
+- **+ New chat** starts a named conversation at the folder root. Use the folder’s **⋯** menu to browse projects or open a terminal without a name.
 
 Click a terminal or app to capture its input. **Ctrl+Esc** releases it. With input released: `1` or `2` selects Terminals, `3` selects Apps, `n` adds a terminal, `a` launches another app, `r` runs the project app, `t` cycles themes, and `q` closes the workspace. Project and space changes release embedded keys and pointer buttons.
 
 Dialogs support mouse field selection, Tab/Shift+Tab, ordinary editing, pasted text, Escape to cancel and Ctrl+Enter to accept. Commands are parsed as argument vectors. Use an explicit shell such as `bash -lc '...'` when shell syntax is needed.
 
-## Working-project color wave
+## Chat activity
 
-**Manual** is the default sidebar mode. Drag a project row up or down; a thin accent line previews its new position. Dropping reorders without selecting the project. Escape or dropping outside the list cancels. Short lists can scroll while dragging near their edges. The saved arrangement survives restart; new projects append to it. Click **Manual ↕** to switch to **Activity**; click **Activity** to restore the manual arrangement.
-
-Activity mode groups working projects first, then pending requests, live idle agents and other projects. Recent activity sorts each group. **High ↓** uses that order; **Low ↑** reverses the entire list, including ties and unknown activity, putting the busiest projects at the bottom. The text control has a border only on hover. Sorting retains the active project, sessions and split selection, and persists across restarts.
-
-Recency updates from terminal output changes, state changes and typing/pasting. Native helpers return output fingerprints; imported agent-multiplexer panes use bounded current-footer fingerprints and backend state-change sequences to seed historical order. The first fingerprint sample for each pane establishes a baseline. Opening a project can resize or redraw its terminal; the initial presentation changes establish a new baseline without updating recency. Selecting a project, dragging rows and changing sort modes do not count as work. Terminal contents are not saved with navigation preferences.
-
-Working project names use bold accent text with a broad, brighter wave that sweeps back and forth across the letters. The working count also uses the accent color, so activity remains recognizable between wave peaks. Idle, completed and disconnected agents do not animate; a confirmed pending question shows a static amber **?**, and an approval request shows **!**. Idle or completed agents have no icon. Generic blocked lifecycle flags do not request attention. The grid remains visible behind every row.
-
-A small orbiting star appears beside each working project: a steady central spark with a bright point and fading trail moving around it. It uses the current theme and the same animation clock as the text. Reduced motion keeps the icon static; it disappears when the project is no longer working.
-
-Imported the agent multiplexer metadata is queried in read-only batches per session, including projects that have not been selected. Known Codex/Claude panes also use a bounded 32-line current detection footer to override stale lifecycle flags. Native agents use explicit terminal state when available; Codex/Claude activity can also be read from their status footer on the project host. Native helpers return state metadata and a fingerprint; imported footer text is discarded after classification and hashing. Footer recognition depends on the harness keeping its current status wording; unrecognized agents stay static rather than being marked busy just because their process is alive. Summaries refresh in the background, roughly every two seconds.
-
-The wave completes a back-and-forth cycle in about 5.3 seconds only while a project is working. Decorative updates pause for 150 ms after typing, and stop entirely when no projects are busy. `STARFLUX_REDUCED_MOTION=1` keeps the working count and a static text tint without animation. Unicode names retain their full text shaping and use a whole-name color pulse.
-
-`python3 scripts/test-activity-wave.py` verifies changing working-name pixels, static idle/waiting rows, activity transitions, idle timer suspension, and reduced motion using a disposable the agent multiplexer API fixture. It does not attach to original agent-multiplexer sessions. `python3 scripts/test-agent-activity.py` checks native working/idle/approval detection against a disposable terminal fixture and verifies that only metadata leaves the helper. Evidence is in `target/activity-wave-proof`.
+Working chats have a spinner and a color wave across their titles. The active
+chat has an accent bar. Questions and approval requests have distinct markers.
+Scrolling a working chat out of view stops its animation. Set
+`STARFLUX_REDUCED_MOTION=1` to keep indicators still.
 
 ## Terminal response time
 
@@ -96,9 +84,9 @@ Returning to the workspace from another desktop window automatically restores ke
 
 ## Project menus and repository state
 
-The wordmark is **S T A R / F L U X**. Right-click a project in the sidebar or its header to rename it, open its agent, terminals or app space, or create another project. Right-click a terminal tab to rename it, focus it, split/unsplit, or add a tab. Menus use the active theme, single borders and inset selection. Use arrows and Enter, or the mouse; Escape and outside clicks dismiss without passing input through to a session.
-
-Project and terminal names are durable display labels. Renaming retains workspace/session IDs and running processes; imported agent-multiplexer names remain unchanged. Names accept up to 64 characters, including Unicode.
+Right-click a chat to rename it or browse the folder’s projects. Naming a
+terminal preserves its ID, working directory and running programs. In the
+folder menu, **Other terminals** lists unnamed terminals for that folder.
 
 The active project header shows its Git branch, staged/unstaged/untracked file counts, tracked additions/deletions and ahead/behind counts. Click that status line to open the working-tree inspector: separate staged and unstaged line totals, file-by-file index/worktree status, rename paths, conflicts, merge/rebase state, stashes, upstream and the latest commit. Scroll the file list; **r** refreshes and **Escape** closes. Untracked contents are counted as files and excluded from line totals. Binary changes are included in changed-file counts.
 
@@ -202,13 +190,13 @@ The transport has been checked with loopback SSH; this does not establish latenc
 
 Imported panes use `<multiplexer> terminal attach` against the existing terminal ID through Kitty by default, or a direct PTY when explicitly selected. They are interactive links to the same running shells and agents, not restarted or copied conversations. The agent multiplexer must remain running. No `--takeover` flag is used. Legacy Agent shortcuts migrate to their matching terminal tab, sharing one attachment. Pasted text uses the attached Kitty, or the direct PTY paste socket in experimental direct mode, with bracketed paste and no automatic Enter. Stopping the STAR/FLUX project never stops its original agent-multiplexer terminals.
 
-The project sidebar follows the saved activity direction and keeps the collection visible. Wheel scrolling in a shorter list does not change the active project. The test import contains 20 workspaces, 24 original tabs/panes and 16 detected agents. The initial read-only mirrors were replaced after input testing; those mirrors are no longer the normal imported-terminal path.
+Use the terminal picker for imported tabs. Press **Ctrl+B**, then **r**, to name a terminal under its folder.
 
 `python3 scripts/test-handy-ssh.py` uses the local Zendocon checkout and a disposable authenticated loopback SSH server. It checks sideband launch with an attached viewer, cartridge rendering, keyboard start, changing game frames and stable compositor/window identity across reconnect. Handy replaces its initial SDL window during cartridge initialization; input targets the resulting game window. Evidence is saved in `target/handy-ssh-proof`.
 
 `python3 scripts/test-font-inheritance.py` records real Kitty font/DPI queries and compares them with the negotiated terminal sizes/cells for both the normal user configuration and a Liberation Mono override. Native Kitty and STAR/FLUX screenshots are saved in `target/font-inheritance-proof`.
 
-`python3 scripts/test-project-sidebar.py` uses 20 disposable projects with imported labels to verify that all project rows remain visible, the final row can be selected directly, and switching preserves order. Screenshots and results are in `target/sidebar-proof`. It does not attach to or type into original agent-multiplexer sessions.
+`python3 scripts/test-project-sidebar.py` exercises both presentations with a disposable folder. It checks naming, cancellation, provider switching and pointer selection while retaining the original process.
 
 Image drops accept local file lists and PNG/JPEG/WebP/GIF image data. When Kitty reports files from a different machine, STAR/CORE requests their bytes and stages private copies on the workspace host before delivery to the selected terminal or app. Original files are retained; the application sends no Enter. Browser image drags can fall back from their web URL to offered image bytes. Remote folders and symlinks are rejected explicitly. URI metadata is limited to 1 MiB, direct image data to 32 MiB, and remote staging to 64 files / 256 MiB total; destination uploads retain their existing 64 MiB per-file limit.
 

@@ -33,6 +33,9 @@ pub fn group(config: &Config) -> String {
         .clone()
         .unwrap_or_else(|| "default".into())
 }
+pub fn view_group(config: &Config) -> String {
+    crate::folders::collection(config).unwrap_or_else(|| "default".into())
+}
 fn root() -> Result<PathBuf> {
     let path = project_state::data_root()?
         .parent()
@@ -57,12 +60,12 @@ pub fn management_path(id: &str) -> Result<PathBuf> {
     Ok(root()?.join(format!("{id}.management.json")))
 }
 pub fn order_path(config: &Config) -> Result<PathBuf> {
-    let id = group(config);
+    let id = view_group(config);
     valid(&id)?;
     Ok(root()?.join(format!("{id}.order.json")))
 }
 pub fn portfolio_view_path(config: &Config) -> Result<PathBuf> {
-    let id = group(config);
+    let id = view_group(config);
     valid(&id)?;
     Ok(root()?.join(format!("{id}.portfolios.json")))
 }
@@ -198,10 +201,15 @@ pub fn remember(config: &Config) -> Result<()> {
 pub fn list() -> Result<Vec<Entry>> {
     let default = default_id()?;
     let projects = projects();
+    let folders = crate::folders::catalog(&projects);
     let mut entries = BTreeMap::<String, Entry>::new();
-    for config in &projects {
+    let primary: Vec<_> = projects
+        .iter()
+        .filter(|p| folders.owner(&p.workspace) == p.workspace)
+        .collect();
+    for config in &primary {
         let id = group(config);
-        let count = projects.iter().filter(|c| group(c) == id).count();
+        let count = primary.iter().filter(|c| group(c) == id).count();
         entries.entry(id.clone()).or_insert_with(|| Entry {
             id: id.clone(),
             name: if id == "default" {
@@ -209,7 +217,7 @@ pub fn list() -> Result<Vec<Entry>> {
             } else {
                 id.clone()
             },
-            detail: format!("{count} project{}", if count == 1 { "" } else { "s" }),
+            detail: format!("{count} folder{}", if count == 1 { "" } else { "s" }),
             source: "starflux".into(),
             is_default: default.as_deref() == Some(id.as_str()),
             project: Some(config.workspace.clone()),
@@ -222,11 +230,12 @@ pub fn list() -> Result<Vec<Entry>> {
             && let Some(entry) = entries.get_mut(&session.id)
         {
             entry.name = session.name;
-            if projects
+            let folder = folders.owner(&session.project);
+            if primary
                 .iter()
-                .any(|p| p.workspace == session.project && group(p) == session.id)
+                .any(|p| p.workspace == folder && group(p) == session.id)
             {
-                entry.project = Some(session.project);
+                entry.project = Some(folder.into());
             }
         }
     }
@@ -265,12 +274,7 @@ pub fn create(name: &str, directory: &str, theme: &str) -> Result<Config> {
         project_host: true,
         desktop_helper: runtime::default_desktop_helper(),
     };
-    config.validate()?;
-    ProjectState::new_owned().save(&config)?;
-    starcore::fs::write_private(
-        &runtime::config_path(&config.workspace)?,
-        &serde_json::to_vec_pretty(&config)?,
-    )?;
+    crate::folders::register(&config)?;
     save(&Session {
         id,
         name: name.into(),
@@ -435,7 +439,14 @@ pub fn delete_checked(
             crate::app_desktop::stop(&app)?;
         }
         for root in [runtime::root()?, project_state::data_root()?] {
-            for suffix in [".json", ".layout.json", ".model.json", ".agents.json"] {
+            for suffix in [
+                ".json",
+                ".layout.json",
+                ".model.json",
+                ".agents.json",
+                ".folder.json",
+                ".context.json",
+            ] {
                 let path = root.join(format!("{}{suffix}", config.workspace));
                 match fs::remove_file(path) {
                     Ok(()) => {}

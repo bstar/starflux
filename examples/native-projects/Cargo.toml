@@ -5,6 +5,11 @@ edition = "2024"
 publish = false
 [workspace]
 [dependencies]
+egui = { version = "=0.37.0", features = ["default_fonts"] }
+egui-wgpu = { version = "=0.37.0", default-features = false }
+pollster = "0.4"
+ghostty-vt = { version = "=0.9.0", default-features = false, features = ["kitty-graphics","png"] }
+fontdb = {version="0.16.2",default-features=false,features=["std","memmap"]}
 libc = "0.2"
 serde = { version = "1", features = ["derive"] }
 starcore = { git = "https://github.com/bstar/starcore", rev = "15c5cd439a284cd2fbd0fc8ca539077ac2cc6848", default-features = false, features = ["terminal-graphics", "gpu-renderer"] }

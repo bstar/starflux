@@ -601,12 +601,19 @@ impl App {
 }
 fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
+    let mut peer = None;
     let mut fixture = false;
     let mut dock = false;
     let mut session = None;
     let mut project = None;
     while let Some(arg) = args.next() {
         match arg.as_str() {
+            "--peer" => {
+                peer = Some(
+                    args.next()
+                        .ok_or_else(|| anyhow::anyhow!("Missing endpoint"))?,
+                )
+            }
             "--fixture" => fixture = true,
             "--dock" => dock = true,
             "--session" => {
@@ -624,7 +631,7 @@ fn main() -> Result<()> {
             "--reduced-motion" => {}
             "--help" | "-h" => {
                 println!(
-                    "Usage: starflux-native [--session ID] [--project ID] [--reduced-motion] [--dock | --fixture]"
+                    "Usage: starflux-native [--peer ENDPOINT --session WORKSPACE | --session ID] [--project ID] [--reduced-motion] [--dock | --fixture]"
                 );
                 return Ok(());
             }
@@ -632,6 +639,29 @@ fn main() -> Result<()> {
         }
     }
     anyhow::ensure!(!(fixture && dock), "--dock requires a live workspace");
+    if let Some(id) = peer {
+        anyhow::ensure!(
+            !fixture
+                && !dock
+                && project.is_none()
+                && id.len() == 64
+                && id
+                    .bytes()
+                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()),
+            "Choose one STAR/PORT endpoint"
+        );
+        let expected = session
+            .ok_or_else(|| anyhow::anyhow!("Specify the shared workspace with --session"))?;
+        anyhow::ensure!(
+            !expected.is_empty()
+                && expected.len() <= 32
+                && expected
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b)),
+            "Invalid shared workspace"
+        );
+        return presenter::run(&expected, &expected, None, false, Some(&id));
+    }
     let mut catalog = if fixture {
         Catalog::fixture()
     } else {
@@ -652,6 +682,7 @@ fn main() -> Result<()> {
         &catalog.projects[catalog.active].id,
         catalog.size,
         dock,
+        None,
     )
 }
 #[cfg(test)]

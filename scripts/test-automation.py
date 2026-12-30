@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Headless domain automation against private tmux processes, optionally over SSH."""
+"""Headless domain automation against private tmux processes."""
 from agent_mux import COLLECTION, DISPLAY, ENV, KEY, MUX, PROGRAM, SOURCE
 import argparse
-import getpass
 import json
+import sys
 import os
 from pathlib import Path
 import queue
@@ -16,15 +16,15 @@ import threading
 import time
 import uuid
 
-parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--ssh',action='store_true');parser.add_argument('--session-imports',action='store_true');parser.add_argument('--agent-mux',action='store_true');parser.add_argument('--session-events',action='store_true');parser.add_argument('--without-tmux',action='store_true',help='hide tmux from PATH; terminals must open natively');args=parser.parse_args()
+parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--session-imports',action='store_true');parser.add_argument('--agent-mux',action='store_true');parser.add_argument('--session-events',action='store_true');parser.add_argument('--without-tmux',action='store_true',help='hide tmux from PATH; terminals must open natively');args=parser.parse_args()
 if args.agent_mux and not args.session_imports:parser.error('--agent-mux requires --session-imports')
 app=Path(os.environ.get('STARFLUX_TEST_APP',str(Path(__file__).resolve().parents[1]/'scripts/run-local.sh'))).resolve()
 from proof_directory import ProofDirectory
-with ProofDirectory(prefix='sf-api-') as directory:
+with ProofDirectory(prefix='sf-api-',dir='/tmp') as directory:
     tmp=Path(directory);runtime=tmp/'runtime';runtime.mkdir(mode=0o700);(tmp/'tmux').mkdir(mode=0o700)
     env={k:v for k,v in os.environ.items() if not k.startswith((ENV+'_')) and k not in ('TMUX','SSH_CONNECTION','SSH_TTY')}
     shell=tmp/'agent'
-    shell.write_text("""#!/usr/bin/python3
+    shell.write_text("#!" + sys.executable + """
 import ctypes,os,sys,tty
 ctypes.CDLL(None).prctl(15,ctypes.c_char_p(b'codex'),0,0,0)
 tty.setraw(0);os.write(1,b'\\x1b[?2004hAPI_READY\\r\\n')
@@ -55,7 +55,7 @@ while True:
                 if name!='tmux' and not link.exists() and os.access(os.path.join(folder,name),os.X_OK):link.symlink_to(os.path.join(folder,name))
         env['PATH']=str(hidden);assert shutil.which('tmux',path=env['PATH']) is None
     env.update(XDG_RUNTIME_DIR=str(runtime),XDG_DATA_HOME=str(tmp/'data'),XDG_CONFIG_HOME=str(tmp/'config'),TMUX_TMPDIR=str(tmp/'tmux'),SHELL=str(shell))
-    clients=[];daemon=None;ssh_args=[];agent_mux=None;agent_mux_named=None
+    clients=[];agent_mux=None;agent_mux_named=None
     if args.agent_mux:
         config=tmp/('config/'+PROGRAM);config.mkdir(parents=True);(config/'config.toml').write_text('onboarding = false\n');env[(ENV+'_CONFIG_PATH')]=str(config/'config.toml')
     else:env['STARFLUX_AGENT_MUX']=str(tmp/(PROGRAM+'-not-installed'))
@@ -64,7 +64,6 @@ while True:
             self.messages=queue.Queue();self.counter=0
             client_env={**env,**(overrides or {})}
             command=[str(app),'--api-stdio']
-            if args.ssh:command=ssh_args+[shlex.join(['env',*[k+'='+client_env[k] for k in ('XDG_RUNTIME_DIR','XDG_DATA_HOME','XDG_CONFIG_HOME','TMUX_TMPDIR','SHELL','PATH',(ENV+'_CONFIG_PATH'),'STARFLUX_AGENT_MUX') if k in client_env],*command])]
             self.log=(tmp/('client-'+secrets.token_hex(3)+'.log')).open('w')
             self.process=subprocess.Popen(command,env=client_env,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=self.log);clients.append(self)
             def read():
@@ -91,24 +90,6 @@ while True:
             time.sleep(.05)
         raise AssertionError(label)
     try:
-        if args.ssh:
-            for key in ('host','client'):subprocess.run(['ssh-keygen','-q','-t','ed25519','-N','','-f',str(tmp/key)],check=True)
-            (tmp/'authorized_keys').write_text((tmp/'client.pub').read_text())
-            with socket.socket() as s:s.bind(('127.0.0.1',0));port=s.getsockname()[1]
-            (tmp/'known_hosts').write_text(f'[127.0.0.1]:{port} '+(tmp/'host.pub').read_text())
-            (tmp/'sshd_config').write_text(f'Port {port}\nListenAddress 127.0.0.1\nHostKey {tmp}/host\nPidFile {tmp}/sshd.pid\nAuthorizedKeysFile {tmp}/authorized_keys\nStrictModes no\nPasswordAuthentication no\nKbdInteractiveAuthentication no\nUsePAM no\nAllowUsers {getpass.getuser()}\nPerSourcePenalties no\nLogLevel ERROR\n')
-            daemon=subprocess.Popen([shutil.which('sshd') or '/usr/sbin/sshd','-D','-e','-f',str(tmp/'sshd_config')],stderr=(tmp/'sshd.log').open('w'))
-            def ready():
-                assert daemon.poll() is None
-                try:
-                    with socket.create_connection(('127.0.0.1',port),timeout=.1):return True
-                except OSError:return False
-            wait(ready,'private SSH listener missing')
-            ssh_args=['ssh','-F','/dev/null','-T','-p',str(port),'-i',str(tmp/'client'),'-o','IdentitiesOnly=yes','-o','BatchMode=yes','-o','StrictHostKeyChecking=yes','-o','UserKnownHostsFile='+str(tmp/'known_hosts'),'127.0.0.1']
-            wrapper=tmp/'remote-starflux';wrapper.write_text('#!/bin/sh\nexec '+shlex.join(['env',*[k+'='+env[k] for k in ('XDG_RUNTIME_DIR','XDG_DATA_HOME','XDG_CONFIG_HOME','TMUX_TMPDIR','SHELL','PATH')],str(app)])+' "$@"\n');wrapper.chmod(0o700)
-            config=tmp/'ssh-config';config.write_text(f'Host proof\n HostName 127.0.0.1\n Port {port}\n User {getpass.getuser()}\n IdentityFile {tmp}/client\n IdentitiesOnly yes\n BatchMode yes\n StrictHostKeyChecking yes\n UserKnownHostsFile {tmp}/known_hosts\n')
-            result=json.loads(subprocess.check_output([str(app),'--ssh','proof','--ssh-config',str(config),'--remote-executable',str(wrapper),'--api',json.dumps(dict(version=1,id='relay',method='capabilities'))],env=env))
-            assert result['ok'] and result['id']=='relay',result
         if args.agent_mux:
             agent_mux=subprocess.Popen([MUX,'server'],env=env,stdout=(tmp/(PROGRAM+'.log')).open('w'),stderr=subprocess.STDOUT)
             wait(lambda:(tmp/('config/'+PROGRAM+'/'+PROGRAM+'.sock')).exists(),('private '+DISPLAY+' server missing'))
@@ -182,7 +163,7 @@ while True:
             assert interrupted.take()['event']['data']['name']=='Recovered stream'
             assert interrupted.take()['ended']['events']==1
             assert c.call('panes.get',dict(project=fallback['project'],pane=1))['status']['alive']
-            print(json.dumps(dict(result='PASS',ssh=args.ssh,session_events=True,
+            print(json.dumps(dict(result='PASS',session_events=True,
                                   transitions_retained=True,durable_replay=True,error_cursor_replay=True,fallback_preserved=True)))
             raise SystemExit(0)
         if args.session_imports:
@@ -225,7 +206,7 @@ while True:
                 wait(lambda:any(s['source']==SOURCE and s['name']=='default' for s in c.call('sessions.external')['sources']),('restarted private '+DISPLAY+' server missing'))
                 assert c.call('sessions.import',dict(reference=latest),str(uuid.uuid4()),ok=False)['code']=='stale_source',('restarted '+DISPLAY+' server accepted an old reference')
             slow=tmp/'slow-discovery';record=tmp/'query-processes'
-            slow.write_text('#!/usr/bin/python3\nimport os,subprocess,time,json\nfrom pathlib import Path\nchild=subprocess.Popen(["sleep","6"])\nPath('+repr(str(record))+').write_text(json.dumps([os.getpid(),child.pid]))\nchild.wait()\nprint("{\\\"sessions\\\":[]}")\n');slow.chmod(0o700)
+            slow.write_text("#!" + sys.executable + '\nimport os,subprocess,time,json\nfrom pathlib import Path\nchild=subprocess.Popen(["sleep","6"])\nPath('+repr(str(record))+').write_text(json.dumps([os.getpid(),child.pid]))\nchild.wait()\nprint("{\\\"sessions\\\":[]}")\n');slow.chmod(0o700)
             delayed=Client(dict(STARFLUX_AGENT_MUX=str(slow)))
             failure=delayed.call('sessions.external',ok=False,deadline_ms=500)
             assert failure['code']=='deadline_exceeded' and record.exists(),failure
@@ -239,7 +220,7 @@ while True:
             delayed.call('sessions.external')
             assert time.monotonic()-began<5.8,'source watchdog did not bound a slow CLI'
             query_pids=json.loads(record.read_text());wait(lambda:all(not query_alive(pid) for pid in query_pids),'source timeout left read helpers running',timeout=.6)
-            print(json.dumps(dict(result='PASS',ssh=args.ssh,agent_mux=args.agent_mux,agent_mux_read_only_identity=args.agent_mux,headless_import=args.agent_mux,stable_discovery=args.agent_mux,stale_topology_rejected=args.agent_mux,replaced_server_rejected=args.agent_mux,idempotent_import=args.agent_mux,source_processes_preserved=args.agent_mux,json_stdout_clean=True,cancelled_query_cleanup=True,source_watchdog_cleanup=True)))
+            print(json.dumps(dict(result='PASS',agent_mux=args.agent_mux,agent_mux_read_only_identity=args.agent_mux,headless_import=args.agent_mux,stable_discovery=args.agent_mux,stale_topology_rejected=args.agent_mux,replaced_server_rejected=args.agent_mux,idempotent_import=args.agent_mux,source_processes_preserved=args.agent_mux,json_stdout_clean=True,cancelled_query_cleanup=True,source_watchdog_cleanup=True)))
             raise SystemExit(0)
         caps=c.call('capabilities');assert caps['version']==1 and caps['operation_replay']
         c.process.stdin.write(b'{invalid\n');c.process.stdin.flush();assert c.take()['error']['code']=='invalid_request'
@@ -311,7 +292,7 @@ while True:
         assert 'WRONG_' not in c.call('panes.capture',dict(project=project,pane=2))['text']
         assert c.call('panes.get',dict(project=project,pane=1))['target']['pid']==original['pid'],'unrelated agent was replaced'
         data=tmp/'data/starflux/projects';slow='slow-proof';slow_source=tmp/'slow-source'
-        slow_source.write_text('#!/bin/sh\nsleep 10\n');slow_source.chmod(0o700)
+        slow_source.write_text("#!" + shutil.which('bash') + '\nsleep 10\n');slow_source.chmod(0o700)
         config=json.loads((data/(project+'.json')).read_text());config.update(workspace=slow,**{KEY:dict(session='private',workspace_id='w1',order=0,executable=str(slow_source),panes={'0':dict(terminal_id='private',pane_id='p1',tab_id='t1',label='Slow',cwd=str(tmp),agent=None)})})
         (data/(slow+'.json')).write_text(json.dumps(config));model=json.loads((data/(project+'.model.json')).read_text());model.pop('native_sources',None);(data/(slow+'.model.json')).write_text(json.dumps(model))
         interrupted=str(uuid.uuid4());slow_report={**report,'run_id':str(uuid.uuid4()),'sequence':1}
@@ -322,7 +303,7 @@ while True:
         assert result['code']=='operation_indeterminate',result
         assert c.call('frontends.list',dict(project=project))['frontends']==[],'headless API started a presentation'
         c.write('sessions.default',dict(session=None))
-        print(json.dumps(dict(result='PASS',ssh=args.ssh,headless=True,versioned_jsonl=True,idempotent_writes=True,guarded_input=True,explicit_submit=True,lifecycle_wait=True,filtered_events=True,durable_event_replay=True,heartbeat_coalescing=True,attention=True,stale_target_rejected=True,deadline_recovery=True,unrelated_agent_preserved=True)))
+        print(json.dumps(dict(result='PASS',headless=True,versioned_jsonl=True,idempotent_writes=True,guarded_input=True,explicit_submit=True,lifecycle_wait=True,filtered_events=True,durable_event_replay=True,heartbeat_coalescing=True,attention=True,stale_target_rejected=True,deadline_recovery=True,unrelated_agent_preserved=True)))
     finally:
         for client in clients:
             if client.process.poll() is None:
@@ -346,4 +327,3 @@ while True:
                 deadline=time.monotonic()+10
                 while Path('/proc',str(record['pid'])).exists() and time.monotonic()<deadline:time.sleep(.05)
             except (OSError,ValueError,KeyError) as error:print('native owner cleanup failed:',error)
-        if daemon:daemon.terminate();daemon.wait(timeout=3)

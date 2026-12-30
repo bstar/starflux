@@ -175,6 +175,9 @@ static OUTPUT_READY: OnceLock<(Sender<()>, Receiver<()>)> = OnceLock::new();
 fn output_ready() -> &'static (Sender<()>, Receiver<()>) {
     OUTPUT_READY.get_or_init(|| bounded(1))
 }
+pub fn notify_output() {
+    let _ = output_ready().0.try_send(());
+}
 pub fn output_ready_receiver() -> Receiver<()> {
     output_ready().1.clone()
 }
@@ -636,7 +639,7 @@ fn converter() -> Sender<Conversion> {
                     }),
                     memory: job.memory,
                 });
-                let _ = output_ready().0.try_send(());
+                notify_output();
             }
         }
     });

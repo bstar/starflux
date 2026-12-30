@@ -198,6 +198,7 @@ pub fn open(
     placement: Option<Placement>,
 ) -> Result<Record> {
     let config = crate::saved(project)?;
+    crate::folders::require_owner(&config)?;
     let store = store()?;
     let _registry_lock = crate::project_sync::Transaction::acquire(plugins::registry_lock_path()?)?;
     let registry = plugins::registry()?;

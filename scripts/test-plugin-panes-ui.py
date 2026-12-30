@@ -1,11 +1,10 @@
 """Private native UI acceptance; test-session-manager.py --plugin-panes-ui."""
-import json,os,shlex,subprocess,uuid
+import json,os,subprocess,sys,uuid
 
 def api(method,params=None,write=False,ok=True,operation=None):
     request=dict(version=1,id='plugin-pane-ui',method=method,params=params or {})
     if write:request['operation_id']=operation or str(uuid.uuid4())
     command=[str(app),'--api',json.dumps(request)]
-    if args.ssh:command=ssh_args+[shlex.join(['env',*[k+'='+env[k] for k in ('XDG_RUNTIME_DIR','XDG_DATA_HOME','XDG_CONFIG_HOME','TMUX_TMPDIR','SHELL','PATH','STARFLUX_AGENT_MUX') if k in env],*command])]
     result=json.loads(subprocess.check_output(command,env=env,timeout=20));assert result['ok']==ok,result
     return result.get('result',result.get('error'))
 def plugin():return api('plugins.list')['plugins'][0]
@@ -18,7 +17,7 @@ def calls():return [json.loads(line) for line in counter.read_text().splitlines(
 
 package=tmp/'pane-ui-package';package.mkdir();counter=tmp/'pane-ui-starts'
 program=package/'pane'
-program.write_text('''#!/usr/bin/python3
+program.write_text('#!' + sys.executable + '''
 import json,os,sys
 from pathlib import Path
 assert os.isatty(0)
@@ -168,4 +167,42 @@ wait(lambda:len(calls())==baseline+1,'lost presentation target lost or duplicate
 retained=partial['record'];assert any(p['record']['id']==retained['id'] and p['alive'] for p in records()),'created terminal was hidden by a presentation error'
 api('plugins.panes.close',dict(id=retained['id'],expected_epoch=retained['epoch']),write=True)
 assert alive(original_pid) and b.snapshot()['controller_pid']==other_lease['pid'],'target loss stopped an unrelated process or view'
-print(json.dumps(dict(result='PASS',ssh=args.ssh,cells=args.cells,full_command_review=True,explicit_opt_in=True,overlay_restore=True,overlay_view_restart=True,split=True,zoomed=True,tab=True,pty_keyboard=True,owned_terminal_focus=True,no_command_replay=True,dismissed_callback_preserves_focus=True,independent_views=True,source_process_preserved=True,targeted_api_placement=True,targeted_api_focus=True,target_preflight_no_launch=True,targeted_operation_replay=True,creation_survives_target_loss=True,launcher_upgrade=args.plugin_pane_upgrade,popup_requires_frontend=True)))
+# Place an older session under a newly opened parent. A menu launch goes
+# to the folder, while API requests naming the old ID fail before allocation.
+parent = tmp / 'plugin-folder'
+repo = parent / 'repo'
+(repo / '.git').mkdir(parents=True)
+def open_folder(path):
+    return api('folders.open', dict(project=name, directory=str(path)), write=True)['id']
+child = open_folder(repo)
+folder = open_folder(parent)
+baseline = len(calls())
+blocked = api('plugins.panes.open',
+              dict(plugin='pane-ui', entrypoint='tab', expected_digest=plugin()['digest'],
+                   project=child), write=True, ok=False)
+assert blocked['code'] == 'folder_required' and folder in blocked['message'], blocked
+assert len(calls()) == baseline
+tab = f'folder-tab:{folder}:{child}:0'
+wait(lambda: any(row['id'] == 'category:' + folder for row in b.snapshot()['categories']['rows']),
+     'new parent folder missing')
+assert all(row['id'] != tab for row in b.snapshot()['categories']['rows'])
+b.action('categories:folder-terminals:' + folder)
+items = wait(lambda: (b.snapshot().get('context_menu') or {}).get('items'),
+             'unnamed terminals picker did not open')
+b.action('menu:item:' + str(next(i for i, item in enumerate(items) if item['action'] == 'categories:' + tab)))
+wait(lambda: b.snapshot()['active_project'] == child, 'could not resume retained tab')
+b.action('plugins:plugin:pane-ui')
+wait(lambda: any(item['action'] == 'plugins:open-pane:pane-ui:tab'
+                 for item in (b.snapshot().get('context_menu') or {}).get('items', [])),
+     'plugin menu did not open on a retained tab')
+b.action('plugins:open-pane:pane-ui:tab')
+wait(lambda: b.snapshot()['active_project'] == folder and len(calls()) == baseline + 1,
+     'plugin tab did not launch on the folder')
+opened = wait(lambda: next((p['record'] for p in records() if p['alive']), None),
+              'folder plugin did not start')
+assert opened['project']['id'] == folder
+assert not any(row['name'] == 'Pane tab' for row in b.snapshot()['categories']['rows']), 'plugin appeared as a chat'
+assert len(api('panes.list', dict(project=child))['panes']) == 1
+api('plugins.panes.close', dict(id=opened['id'], expected_epoch=opened['epoch']), write=True)
+assert alive(original_pid)
+print(json.dumps(dict(result='PASS',folder_sessions=True,cells=args.cells,full_command_review=True,explicit_opt_in=True,overlay_restore=True,overlay_view_restart=True,split=True,zoomed=True,tab=True,pty_keyboard=True,owned_terminal_focus=True,no_command_replay=True,dismissed_callback_preserves_focus=True,independent_views=True,source_process_preserved=True,targeted_api_placement=True,targeted_api_focus=True,target_preflight_no_launch=True,targeted_operation_replay=True,creation_survives_target_loss=True,launcher_upgrade=args.plugin_pane_upgrade,popup_requires_frontend=True)))

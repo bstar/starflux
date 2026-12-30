@@ -27,9 +27,9 @@ class HostTest(unittest.TestCase):
             (workspace / "flake.nix").write_text("{}")
             (workspace / "flake.lock").write_text('{"nodes":{"root":{}},"root":"root"}')
             pair.extend(["flux-" + slot, "secret-label", str(tree)])
-        self.file.write_text(json.dumps(dict(host="omarchy", pair=[pair[:3], pair[3:]])))
+        self.file.write_text(json.dumps(dict(host="playtronics", pair=[pair[:3], pair[3:]])))
         self.file.chmod(0o600)
-        self.args = SimpleNamespace(host="omarchy", pair=pair, state=state,
+        self.args = SimpleNamespace(host="playtronics", pair=pair, state=state,
                                     **{n: "/nix/store/mock/bin/" + n for n in host["HELP"]})
         self.enterContext(patch("pwd.getpwuid", return_value=SimpleNamespace(pw_dir=str(home))))
         self.enterContext(patch.dict(os.environ, {}, clear=True))

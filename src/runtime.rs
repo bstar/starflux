@@ -9,6 +9,26 @@ use std::{
     path::{Path, PathBuf},
     process::{Command, Stdio},
 };
+
+/// Read a bounded regular file without following the final symlink or blocking on a FIFO.
+pub(crate) fn read_regular_file(path: &Path, limit: usize) -> Result<Option<Vec<u8>>> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let file = match fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+    {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    ensure!(file.metadata()?.is_file(), "Choose a regular file");
+    let mut buf = Vec::new();
+    file.take(limit as u64 + 1).read_to_end(&mut buf)?;
+    ensure!(buf.len() <= limit, "File is too large");
+    Ok(Some(buf))
+}
+
 pub fn monotonic_ns() -> u64 {
     let mut time = libc::timespec {
         tv_sec: 0,
@@ -64,6 +84,13 @@ pub fn fresh_agent_command(command: &str) -> String {
     }
 }
 impl Config {
+    /// A retained terminal can still be bound to an older workspace ID.
+    /// Its default on recovery follows the folder, independent of its live cwd.
+    pub fn session_directory(&self) -> Option<String> {
+        crate::folders::owner(self)
+            .and_then(|folder| folder.directory)
+            .or_else(|| self.directory.clone())
+    }
     pub fn externally_owned(&self, pane: usize) -> bool {
         self.agent_mux
             .as_ref()
@@ -163,15 +190,10 @@ impl Config {
                     .all(|c| c.is_ascii_alphanumeric() || b"_-".contains(&c)),
             "Workspace must be 1–32 letters, digits, underscores or hyphens"
         );
-        if let Some(h) = &self.host {
-            ensure!(
-                !h.is_empty()
-                    && !h.starts_with('-')
-                    && !h.chars().any(char::is_whitespace)
-                    && !h.contains('\0'),
-                "Invalid SSH host"
-            );
-        }
+        ensure!(
+            self.host.is_none(),
+            "This saved SSH project is offline. Attach to the workspace through STAR/PORT"
+        );
         ensure!(
             self.directory.as_ref().is_none_or(|s| !s.contains('\0')),
             "Invalid project directory"
@@ -288,7 +310,7 @@ impl Config {
         }
         Ok((bytes, source))
     }
-    pub fn command(&self, pane: usize, request: &Value, tty: bool) -> Command {
+    pub fn command(&self, pane: usize, request: &Value, _tty: bool) -> Command {
         if let Some(command) = crate::native_backend::metadata_command(self, pane, request) {
             return command;
         }
@@ -306,27 +328,7 @@ impl Config {
 
         let encoded = STANDARD.encode(serde_json::to_vec(request).unwrap());
         if self.remote(pane) {
-            let mut c = Command::new("ssh");
-            if let Some(path) = &self.ssh_config {
-                c.arg("-F").arg(path);
-            }
-            c.args([
-                if tty { "-tt" } else { "-T" },
-                "-o",
-                "ServerAliveInterval=15",
-                "-o",
-                "ServerAliveCountMax=3",
-                "-o",
-                "ConnectTimeout=10",
-                "--",
-                self.host.as_ref().unwrap(),
-            ]);
-            c.arg(format!(
-                "python3 -c {} {}",
-                shell_words::quote(HELPER),
-                shell_words::quote(&encoded)
-            ));
-            c
+            Command::new("false")
         } else {
             let mut c = crate::host_env::command("python3");
             c.args(["-c", HELPER, &encoded]);
@@ -438,7 +440,7 @@ impl Config {
             .unwrap_or(false);
         let mut req = self.request(pane, "ensure");
         req["directory"] = if (pane != 0 || self.project_host) && self.directory.is_some() {
-            json!(self.directory)
+            json!(self.session_directory())
         } else {
             json!(std::env::current_dir()?.to_string_lossy())
         };
@@ -681,7 +683,7 @@ impl Config {
             request["ensure_shell"] = json!(true);
             request["replace_fixture"] = json!(self.agent.is_none());
             request["directory"] = if (pane != 0 || self.project_host) && self.directory.is_some() {
-                json!(self.directory)
+                json!(self.session_directory())
             } else {
                 json!(
                     std::env::current_dir()
@@ -692,27 +694,7 @@ impl Config {
         }
         let encoded = STANDARD.encode(serde_json::to_vec(&request).unwrap());
         if self.remote(pane) {
-            {
-                let mut v = vec!["ssh".into()];
-                if let Some(path) = &self.ssh_config {
-                    v.extend(["-F".into(), path.to_string_lossy().into_owned()]);
-                }
-                v.extend(vec![
-                    "-tt".into(),
-                    "-o".into(),
-                    "ServerAliveInterval=15".into(),
-                    "-o".into(),
-                    "ServerAliveCountMax=3".into(),
-                    "--".into(),
-                    self.host.clone().unwrap(),
-                    format!(
-                        "python3 -c {} {}",
-                        shell_words::quote(HELPER),
-                        shell_words::quote(&encoded)
-                    ),
-                ]);
-                v
-            }
+            vec!["false".into()]
         } else {
             vec!["python3".into(), "-c".into(), HELPER.into(), encoded]
         }

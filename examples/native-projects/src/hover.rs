@@ -1,5 +1,4 @@
 //! Physical coordinates, like winit's CursorMoved and the presented grid.
-//! The grid is not stretched into the right/bottom whole-cell remainder.
 use starcore::{
     native_surface::{Cursor, CursorRegion, PixelRect as R},
     terminal_graphics::protocol::{Component, Scene},
@@ -122,15 +121,22 @@ impl Hover {
         let y = usize::from(r.y);
         let end = (x + usize::from(r.width)).min(stride);
         let bottom = (y + usize::from(r.height)).min(buf.len() / stride);
+        // Chat targets span the left rail in both compact and soft themes.
+        // Keep the stronger edge on buttons, links and drag handles.
+        let chat = self.icon == CursorIcon::Pointer
+            && r.x == 0
+            && r.width >= 184
+            && matches!(r.height, 28 | 32);
         let [red, green, blue] = accent;
         for row in y..bottom {
             for col in x..end {
                 let dst = &mut buf[row * stride + col];
-                let weight = if row == y || row + 1 == bottom || col == x || col + 1 == end {
-                    96u16
-                } else {
-                    36
-                };
+                let weight =
+                    if !chat && (row == y || row + 1 == bottom || col == x || col + 1 == end) {
+                        96u16
+                    } else {
+                        36
+                    };
                 let mut bytes = dst.to_le_bytes();
                 for (channel, tint) in bytes.iter_mut().zip([blue, green, red]) {
                     *channel = ((u16::from(*channel) * (256 - weight) + u16::from(tint) * weight)
@@ -149,6 +155,22 @@ mod tests {
         native_surface::{Surface, style::Style},
         terminal_graphics::protocol::{Rect, Viewport},
     };
+
+    #[test]
+    fn chat_hover_tints_the_entire_row_evenly() {
+        for height in [28, 32] {
+            let mut frame = vec![0; 220 * 40];
+            let row = Hover {
+                icon: CursorIcon::Pointer,
+                rect: Some(R::new(0, 4, 212, height)),
+            };
+            row.paint(&mut frame, 220, [120, 200, 240]);
+            for (i, pixel) in frame.into_iter().enumerate() {
+                let inside = (4..4 + usize::from(height)).contains(&(i / 220)) && i % 220 < 212;
+                assert_eq!(pixel, if inside { 0x101c21 } else { 0 });
+            }
+        }
+    }
 
     #[test]
     fn nested_controls_block_parent_tint_and_disabled_regions_are_inert() {

@@ -325,19 +325,18 @@ pub(crate) mod tests {
         };
         let layout = shelf::Layout::new(viewport.width as u16, viewport.height as u16, space);
         let model = shelf::Model {
-            preview_review: false,
-            preview: "eve-convex",
             app_view: apps,
             project: "sample",
             project_label: "Renderer benchmark",
             project_offset: 0,
             project_total: rows.as_ref().map_or(24, Vec::len),
+            chat_hint: None,
             sort_hover: false,
             sort_mode_hover: false,
             project_hover: None,
             project_manual: true,
-            project_drag: None,
             project_sort_high: true,
+            logo_ms: 0,
             wave_phase: phase,
             reduced_motion: false,
             directory: "/work/render-performance",
@@ -348,9 +347,9 @@ pub(crate) mod tests {
             projects: rows.unwrap_or_else(|| {
                 (0..24)
                     .map(|i| shelf::ProjectTab {
+                        active: i == 0,
                         portfolio_index: 0,
                         portfolio_locked: false,
-                        worker: None,
                         failed: 0,
                         id: "sample",
                         name: "Rendering project",
@@ -372,7 +371,7 @@ pub(crate) mod tests {
             plugin_overlay: false,
             agent_name: "Codex",
             agent_state: "working",
-            status: "Project session connected / process retained",
+            status: "Session connected / process retained",
             apps: vec![],
             app_desktop: None,
             connected: apps,

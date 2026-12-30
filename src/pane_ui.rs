@@ -238,7 +238,7 @@ impl Workspace {
                             pane,
                             epoch,
                             token,
-                            result,
+                            result.map(Box::new),
                         ));
                         return;
                     }
@@ -470,7 +470,7 @@ impl Workspace {
                     self.release();
                     self.context_menu = Some(crate::shelf::ContextMenu {
                         position: [16, 16],
-                        title: "Move to project".into(),
+                        title: "Move to folder".into(),
                         subtitle: "The terminal keeps running".into(),
                         items: self
                             .move_destinations()

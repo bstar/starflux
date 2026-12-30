@@ -17,6 +17,8 @@ mod dialog;
 mod input;
 #[path = "cells/menu.rs"]
 mod menu;
+#[path = "cells/plan.rs"]
+mod plan;
 #[path = "cells/sidebar.rs"]
 mod sidebar;
 pub(super) use menu::{fill_hints, short_menu};
@@ -39,8 +41,6 @@ pub(super) struct Ui {
     focus: usize,
     controls: Vec<Control>,
     tab_offset: usize,
-    drag_origin: Option<[u16; 2]>,
-    drag_project: Option<String>,
     pointer_pane: Option<usize>,
     hover: Option<[u16; 2]>,
     /// The first sidebar row below the last project, where a drop appends.
@@ -57,8 +57,6 @@ impl Default for Ui {
             focus: 0,
             controls: vec![],
             tab_offset: 0,
-            drag_origin: None,
-            drag_project: None,
             pointer_pane: None,
             hover: None,
             list_end: 0,

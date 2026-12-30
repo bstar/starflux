@@ -32,19 +32,19 @@ project processes explicitly. SSH project terminals and `--ssh` workspace attach
 need Python, OpenSSH and a compatible STAR/FLUX executable on the host. tmux is optional (see [native terminals](native-sources.md)). The shipped binary still links
 its graphical dependencies; cells mode does not start those graphical services.
 
-## Projects
+## Folders and chats
 
-Use **Add project** at the bottom of the project sidebar to create a project or
-reopen one by its saved name. In narrow windows, open the sidebar with **Projects**. Existing names retain their saved host, directory, tabs and running processes.
-If a new local project's directory does not exist yet, adding the project
-creates it, with any missing parent folders. `~/` means your home folder.
-Use **Close project** or the project context menu to
-remove a project from this window. Closing never stops its terminals or agents.
-Closed rows stay hidden through refresh and catalog updates. Other windows keep
-independent project lists. Closing the last project closes that frontend.
+Use **+ Open folder** to open the parent directory of your projects.
+**+ New chat** starts a named chat in that folder. Press **Ctrl+B**, then
+**Shift+C**, to do this with the sidebar hidden. Each chat occupies one row.
+Use **Ctrl+B**, then **r**, to give an existing terminal a name.
 
-With workspace controls focused, **+** (or **p**) opens Add project and **x** closes
-the selected project. Press **F6** first if a terminal currently has keyboard focus.
+The folder’s **⋯** menu contains **Other terminals** and **Browse projects**.
+**Hide folder** removes a folder from this window and keeps its processes
+running. Hiding the last folder closes the frontend.
+
+With workspace controls focused, **+** or **p** opens the folder dialog and
+**x** hides the selected folder. Press **F6** first if a terminal has focus.
 
 ## Keyboard and mouse
 

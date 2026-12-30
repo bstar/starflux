@@ -3,7 +3,7 @@ use crate::runtime::Config;
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
-    process::{Command, Stdio},
+    process::Stdio,
     time::{Duration, Instant},
 };
 
@@ -84,31 +84,11 @@ impl Status {
 }
 pub fn read(config: &Config) -> Result<Status> {
     let directory = config.directory.clone().unwrap_or_else(|| ".".into());
-    let mut command = if let Some(host) = &config.host {
-        let mut cmd = Command::new("ssh");
-        if let Some(path) = &config.ssh_config {
-            cmd.arg("-F").arg(path);
-        }
-        cmd.args([
-            "-T",
-            "-o",
-            "BatchMode=yes",
-            "-o",
-            "ConnectTimeout=5",
-            "-o",
-            "ServerAliveInterval=5",
-            "-o",
-            "ServerAliveCountMax=1",
-            "--",
-            host,
-        ]);
-        cmd.arg(format!(
-            "python3 -c {} {}",
-            shell_words::quote(HELPER),
-            shell_words::quote(&directory)
-        ));
-        cmd
-    } else {
+    ensure!(
+        config.host.is_none(),
+        "Open this workspace through STAR/PORT"
+    );
+    let mut command = {
         let mut cmd = crate::host_env::command("python3");
         cmd.args(["-c", HELPER, &directory]);
         cmd

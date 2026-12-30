@@ -535,6 +535,9 @@ impl Workspace {
                 )?;
                 return Ok(true);
             }
+            // Persistent plugin panes follow the same owner as a new tab.
+            // A transient popup above stays with the requesting view.
+            self.select_session_folder()?;
             let plugin = plugin.to_owned();
             let entrypoint = entrypoint.to_owned();
             let project = self.config.workspace.clone();

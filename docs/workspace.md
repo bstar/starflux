@@ -3,27 +3,12 @@
 This guide covers the everyday basics: projects, terminals, input, themes and
 windows. Each section links to a deeper guide where one exists.
 
-## Projects and terminals
+## Folders and terminals
 
-A workspace keeps each project's agents and terminal tabs together, with a
-persistent project sidebar and shared chrome and terminal themes.
-
-- A new project opens a shell in its directory. Run Codex, Claude Code or another
-  supported agent in any terminal, and STAR/FLUX tracks it automatically.
-- **+ Tab** opens another terminal in the project directory, locally or on the
-  project's SSH host. Tabs keep their sessions and can be renamed and split.
-  See [pane layouts](panes.md).
-- **Refresh** reloads the UI and keeps every session running.
-- Right-click projects and terminal tabs for rename and navigation menus.
-- Right-click a project and choose **Edit project location…** to set the directory
-  for future terminals and agents. Choose an existing local folder or enter the
-  path on the SSH host. Running terminals keep their directories. No files move.
-- The header shows live Git status. Click it for staged and unstaged files,
-  branch and upstream details, and work totals on the project's local or SSH host.
-
-In cells mode, **Add project** and **Close project** sit in the toolbar. With
-controls focused, **+** adds or reopens a project and **x** closes it while its
-sessions keep running. See [cells and graphical presentations](cells.md).
+Start with [Open folder](categories.md). Use **+ Tab** for a shell at the
+folder root, even if the current terminal has changed directories. The header shows Git status for the active repository.
+Right-click a tab to rename or split it. **Refresh** reloads the interface while
+keeping sessions running. See [pane layouts](panes.md).
 
 ## Sessions survive closing
 
@@ -43,7 +28,7 @@ in [native terminals](native-sources.md).
 
 In the native window or the STAR/WM left panel, drag the sidebar’s right
 edge when the horizontal resize cursor appears. This changes only the
-project list width. New windows remember the last width you chose.
+sidebar width. New windows remember the last width you chose.
 Narrow windows reserve 400 pixels for the workspace and switch to compact
 mode below 600 pixels without overwriting your preference.
 
@@ -54,18 +39,16 @@ choose **Hide sidebar** or **Show sidebar**. The setting applies to this window.
 The graphical sidebar slides in and out over 180 ms. Set
 `STARFLUX_REDUCED_MOTION=1` for an instant toggle. Cells mode is always instant.
 
-The sidebar defaults to **Manual** ordering. Drag project rows to arrange them; an
-insertion line previews the drop, and the order survives restarts.
+Each [folder](categories.md) shows only its named chats. Choose **+ New chat**
+to name a task and start Codex, Claude or a terminal with the entire folder
+in scope. **Ctrl+B**, then **r** names or renames the current terminal.
+Use the folder’s **⋯** menu for **Other terminals** or **Browse projects**.
+The project grid also opens with **Ctrl+B**, then **Shift+P**.
 
-- Click **Manual** to switch to **Activity**, which puts active work first and
-  sorts each group by recency. **Low** reverses the **High** order. Switching back
-  restores your manual arrangement. Selecting a project does not count as activity.
-- Working agents animate. In graphical mode, working project names use bold
-  accent text with an activity wave and a working count. Idle and finished agents
-  show no icon.
+- An animated icon marks a working chat. The active chat has an accent bar.
 - A pending question shows an amber **?**, and an approval request shows **!**.
 
-Group projects into [portfolios](categories.md), and review everything that needs
+Open [project folders](categories.md), and review everything that needs
 you in the [attention inbox](attention.md).
 
 ## Input, selection and files
@@ -74,14 +57,14 @@ you in the [attention inbox](attention.md).
   selected agent or terminal pane, including splits. Open dialogs keep keyboard focus.
 - **Ctrl+Esc** releases terminal input to the workspace controls. **F6** toggles focus.
 - Drag with the left mouse button to select text in an agent or terminal. Releasing
-  copies it to your local clipboard, including over SSH. Double-click selects a word, and a
+  copies it to your local clipboard, including in remote sessions. Double-click selects a word, and a
   drag that follows extends the selection by whole words.
 - Dragged files are copied to the destination host before a usable reference is
   pasted into the agent.
 - Files work the same way when you paste them. Drop a file on the window, or copy it
   in Finder or a file manager and paste it, and STAR/FLUX sends the file itself to the
   workspace host and pastes its path there, so an agent can open it. This works from a
-  Mac and over SSH, for any kind of file, up to 64 files or 1 GiB at a time.
+  Mac and through STAR/PORT, for any kind of file, up to 64 files or 1 GiB at a time.
 - **Ctrl+V** with a screenshot or other picture on the clipboard pastes it into the
   agent. On a Mac, **Ctrl+V** also pastes a file copied in Finder.
 - Text you paste is never changed, and a path that already exists on the workspace
@@ -106,10 +89,10 @@ per-project theme fields are ignored and dropped the next time project metadata
 is saved.
 
 `starflux --themes` lists the palettes. **Playtronics** keeps a graphite
-background and uses lavender, teal, apricot and sky blue for portfolios,
-repeating in sidebar order. The workspace accent marks the selected project.
-Each working project has its own spinner speed and starting angle. Its
-spinner and name cycle through the portfolio colours together. Reduced motion
+background and uses lavender, teal, apricot and sky blue for folders,
+repeating in sidebar order. The workspace accent marks the selected chat.
+Each working chat has its own spinner speed and starting angle. Its
+spinner and name cycle through the folder colours together. Reduced motion
 keeps both still. Amber marks requests and pink marks errors. These colours
 also apply when **System** follows Playtronics.
 
@@ -135,7 +118,7 @@ settings file, and open views apply it straight away.
 
 ## Several windows on one workspace
 
-The same named workspace can be open in several windows, locally or over SSH.
+The same named workspace can be open in several windows, locally or through STAR/PORT.
 Each window has its own navigation, splits, menus and presentation, while terminal
 processes and tabs are shared. Refresh UI affects only its own window. See
 [multiple windows](app-shelf.md#multiple-windows-on-one-workspace).
@@ -143,7 +126,7 @@ processes and tabs are shared. Refresh UI affects only its own window. See
 ## App Space
 
 App Space runs graphical apps for a project on a persistent virtual desktop. It is
-available in supported graphical sessions, including Kitty over SSH. Use
+available in supported graphical sessions, including Kitty through STAR/PORT. Use
 **App Space** in the terminal header or **Open App Space** in a project's
 right-click menu. Cells mode and frontends without app-frame support hide these
 controls, and opening terminals alone never starts an app desktop. See the
@@ -151,10 +134,10 @@ controls, and opening terminals alone never starts an app desktop. See the
 
 ## How rendering works
 
-Terminals send a PTY cell stream over local or SSH connections, and the presenting
+Terminals send a PTY cell stream over local or STAR/PORT connections, and the presenting
 terminal draws it directly. No virtual desktop, screenshots or video encoding is
 involved. The graphical frontend uses Kitty on the presenting machine, including
-SSH clients; cells mode uses the parent terminal and its font. The virtual desktop
+remote clients; cells mode uses the parent terminal and its font. The virtual desktop
 is used only by App Space.
 
 `STAR_TERMINAL_RENDERER=kitty-pixels` selects the older screenshot-based terminal

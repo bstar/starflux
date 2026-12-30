@@ -4,13 +4,13 @@ from agent_mux import COLLECTION, DISPLAY, ENV, KEY, MUX, PROGRAM, SOURCE
 import argparse
 import base64
 import fcntl
-import getpass
 import hashlib
 import json
 import os
 from pathlib import Path
 import queue
 import re
+import runpy
 import pty
 import secrets
 import signal
@@ -27,7 +27,6 @@ import tty
 import uuid
 
 parser=argparse.ArgumentParser(description=__doc__)
-parser.add_argument('--ssh',action='store_true')
 parser.add_argument('--theme-settings',action='store_true')
 parser.add_argument('--project-location',action='store_true')
 parser.add_argument('--cells',action='store_true')
@@ -44,15 +43,12 @@ parser.add_argument('--pane-layouts',action='store_true')
 parser.add_argument('--terminal-history',action='store_true')
 parser.add_argument('--automation',action='store_true')
 parser.add_argument('--worktrees',action='store_true')
-parser.add_argument('--machines',action='store_true')
 parser.add_argument('--notifications',action='store_true')
 parser.add_argument('--narrow',action='store_true')
 parser.add_argument('--cold-start',action='store_true')
 parser.add_argument('--reboot-adopted',action='store_true')
 parser.add_argument('--startup-retry',action='store_true')
 parser.add_argument('--panel-focus',action='store_true')
-parser.add_argument('--categories',action='store_true')
-parser.add_argument('--portfolio-agent',action='store_true')
 parser.add_argument('--plugin-ui',action='store_true')
 parser.add_argument('--plugin-panes-ui',action='store_true')
 parser.add_argument('--plugin-pane-upgrade',action='store_true')
@@ -64,9 +60,7 @@ parser.add_argument('--snapshot-service',action='store_true')
 parser.add_argument('--query-upgrade',action='store_true')
 parser.add_argument('--frontend-commands',action='store_true')
 parser.add_argument('--notification-service',action='store_true')
-parser.add_argument('--ssh-notification-client',action='store_true')
 args=parser.parse_args()
-if args.ssh_notification_client:args.ssh=True;args.notifications=True
 if args.native_launch_race:args.native_sources=True;args.agent_lifecycle=True
 if args.move_project_ui:args.move_project=True
 if args.move_project or args.native_images:args.native_sources=True
@@ -94,12 +88,10 @@ with ProofDirectory(prefix='starflux-session-proof-',dir='/tmp' if os.path.isdir
     tmp=Path(directory);runtime=tmp/'runtime';runtime.mkdir(mode=0o700);state=runtime/'starflux';state.mkdir(mode=0o700)
     name='sessions-'+secrets.token_hex(4)
     shell=tmp/'fake-shell'
-    shell.write_text("#!/usr/bin/python3\nimport os,sys\nprint('SESSION_PROOF_PID='+str(os.getpid()),flush=True)\nfor line in sys.stdin:print('REPLY='+line.strip(),flush=True)\n")
-    if args.project_location:
-        shell.write_text(shell.read_text().replace('/usr/bin/python3',sys.executable))
+    shell.write_text("#!" + sys.executable + "\nimport os,sys\nprint('SESSION_PROOF_PID='+str(os.getpid()),flush=True)\nfor line in sys.stdin:print('REPLY='+line.strip(),flush=True)\n")
     if args.native_images:
         # A 20x20 checkerboard Kitty image on GRAPHICS; DELETE_GRAPHICS removes it.
-        shell.write_text("""#!/usr/bin/python3
+        shell.write_text("#!" + sys.executable + """
 import os,sys,base64
 print('SESSION_PROOF_PID='+str(os.getpid()),flush=True)
 for line in sys.stdin:
@@ -136,15 +128,15 @@ for line in sys.stdin:
     if args.plugin_panes_ui:
         # tmux launches explicit argv through its default shell with -c. The
         # fake shell must execute that mode instead of swallowing the command.
-        shell.write_text("#!/usr/bin/python3\nimport os,sys\nif len(sys.argv)>1 and sys.argv[1]=='-c':os.execv('/bin/sh',['sh',*sys.argv[1:]])\nprint('SESSION_PROOF_PID='+str(os.getpid()),flush=True)\nfor line in sys.stdin:print('REPLY='+line.strip(),flush=True)\n")
+        shell.write_text("#!" + sys.executable + "\nimport os,sys\nif len(sys.argv)>1 and sys.argv[1]=='-c':os.execvp('bash',['sh',*sys.argv[1:]])\nprint('SESSION_PROOF_PID='+str(os.getpid()),flush=True)\nfor line in sys.stdin:print('REPLY='+line.strip(),flush=True)\n")
     if args.cold_start:
-        shell.write_text("#!/usr/bin/python3\nimport ctypes,os,sys\nif len(sys.argv)>1 and sys.argv[1]=='-c':os.execv('/bin/sh',['sh',*sys.argv[1:]])\nctypes.CDLL(None).prctl(15,ctypes.c_char_p(b'codex'),0,0,0)\nprint('\\x1b[1;34mCOLD_SAVED café 界\\x1b[0m',flush=True)\nif 'cold-exact-thread' in sys.argv:print('RESUMED_COLD_EXACT_THREAD',flush=True)\nfor line in sys.stdin:print('REPLY='+line.strip(),flush=True)\n")
+        shell.write_text("#!" + sys.executable + "\nimport ctypes,os,sys\nif len(sys.argv)>1 and sys.argv[1]=='-c':os.execvp('bash',['sh',*sys.argv[1:]])\nctypes.CDLL(None).prctl(15,ctypes.c_char_p(b'codex'),0,0,0)\nprint('\\x1b[1;34mCOLD_SAVED café 界\\x1b[0m',flush=True)\nif 'cold-exact-thread' in sys.argv:print('RESUMED_COLD_EXACT_THREAD',flush=True)\nfor line in sys.stdin:print('REPLY='+line.strip(),flush=True)\n")
     if args.panel_focus:
-        shell.write_text('#!/usr/bin/python3\nimport os,tty\nfrom pathlib import Path\ntty.setraw(0)\nprint("PANEL_READY",flush=True)\nwhile True:\n data=os.read(0,4096)\n if not data:break\n with Path('+repr(str(tmp/'panel-input'))+').open("ab") as out:out.write(data)\n')
-    if args.agent_lifecycle or args.notifications or args.machines:
-        shell.write_text("""#!/usr/bin/python3
+        shell.write_text("#!" + sys.executable + '\nimport os,tty\nfrom pathlib import Path\ntty.setraw(0)\nprint("PANEL_READY",flush=True)\nwhile True:\n data=os.read(0,4096)\n if not data:break\n with Path('+repr(str(tmp/'panel-input'))+').open("ab") as out:out.write(data)\n')
+    if args.agent_lifecycle or args.notifications:
+        shell.write_text("#!" + sys.executable + """
 import ctypes,os,sys
-if len(sys.argv)>1 and sys.argv[1]=='-c':os.execv('/bin/sh',['sh',*sys.argv[1:]])
+if len(sys.argv)>1 and sys.argv[1]=='-c':os.execvp('bash',['sh',*sys.argv[1:]])
 ctypes.CDLL(None).prctl(15,ctypes.c_char_p(b'codex'),0,0,0)
 print('SESSION_PROOF_PID='+str(os.getpid()),flush=True)
 if 'exact-thread' in sys.argv:print('RESUMED_EXACT_THREAD',flush=True)
@@ -153,7 +145,7 @@ for line in sys.stdin:
  else:print('REPLY='+line.strip(),flush=True)
 """)
     if args.terminal_history:
-        shell.write_text("""#!/usr/bin/python3
+        shell.write_text("#!" + sys.executable + """
 import os,sys
 print('SESSION_PROOF_PID='+str(os.getpid()),flush=True)
 for line in sys.stdin:
@@ -195,7 +187,7 @@ for line in sys.stdin:
     env={k:v for k,v in os.environ.items() if not k.startswith((ENV+'_')) and k not in ('TMUX','SSH_CONNECTION','SSH_TTY')}
     env.update(XDG_RUNTIME_DIR=str(runtime),XDG_DATA_HOME=str(tmp/'data'),XDG_CONFIG_HOME=str(tmp/'config'),TMUX_TMPDIR=str(tmp/'tmux'),SHELL=str(shell),STAR_TERMINAL_RENDERER='native',STARFLUX_AGENT_MUX=MUX if args.agent_mux else str(tmp/(PROGRAM+'-not-installed')))
     # Pointer steps below use the classic sidebar's row geometry.
-    (tmp/'config'/'starflux').mkdir(parents=True,exist_ok=True);(tmp/'config'/'starflux'/'config.json').write_text(json.dumps(dict(theme='system',shape='classic')))
+    (tmp/'config'/'starflux').mkdir(mode=0o700,parents=True,exist_ok=True);(tmp/'config'/'starflux'/'config.json').write_text(json.dumps(dict(theme='system',shape='classic')))
     if args.native_launch_race:
         gate=tmp/'launch-gate';gate.mkdir()
         bindir=tmp/'gate-bin';bindir.mkdir()
@@ -227,55 +219,11 @@ os.execv(REAL_PYTHON,[REAL_PYTHON,*sys.argv[1:]])
     if args.notifications:
         bindir=tmp/'bin';bindir.mkdir()
         helper=bindir/'notify-send'
-        helper.write_text('#!/usr/bin/python3\nimport json,sys\nfrom pathlib import Path\nwith Path('+repr(str(tmp/'desktop-notifications'))+').open("a") as f:f.write(json.dumps(sys.argv[1:])+"\\n")\nraise SystemExit(1 if Path('+repr(str(tmp/'desktop-fail'))+').exists() else 0)\n');helper.chmod(0o700)
+        helper.write_text("#!" + sys.executable + '\nimport json,sys\nfrom pathlib import Path\nwith Path('+repr(str(tmp/'desktop-notifications'))+').open("a") as f:f.write(json.dumps(sys.argv[1:])+"\\n")\nraise SystemExit(1 if Path('+repr(str(tmp/'desktop-fail'))+').exists() else 0)\n');helper.chmod(0o700)
         if args.notification_service:
             real_notify=shutil.which('notify-send');assert real_notify,'notify-send is required for the native service check'
-            helper.write_text('#!/usr/bin/python3\nimport json,sys,os,subprocess\nfrom pathlib import Path\nwith Path('+repr(str(tmp/'desktop-notifications'))+').open("a") as f:f.write(json.dumps(sys.argv[1:])+"\\n")\nif Path('+repr(str(tmp/'desktop-fail'))+').exists():raise SystemExit(1)\nenv=dict(os.environ)\nraise SystemExit(subprocess.call(['+repr(real_notify)+',*sys.argv[1:]],env=env))\n')
+            helper.write_text("#!" + sys.executable + '\nimport json,sys,os,subprocess\nfrom pathlib import Path\nwith Path('+repr(str(tmp/'desktop-notifications'))+').open("a") as f:f.write(json.dumps(sys.argv[1:])+"\\n")\nif Path('+repr(str(tmp/'desktop-fail'))+').exists():raise SystemExit(1)\nenv=dict(os.environ)\nraise SystemExit(subprocess.call(['+repr(real_notify)+',*sys.argv[1:]],env=env))\n')
         env.update(PATH=str(bindir)+':'+env['PATH'],DBUS_SESSION_BUS_ADDRESS='unix:path='+str(tmp/('bus' if args.notification_service else 'fake-bus')),WAYLAND_DISPLAY='fixture-display')
-    if args.portfolio_agent:
-        # The portfolio agent must start the fixture's fake CLIs, never the
-        # user's real Claude Code or Codex.
-        agent_bin=tmp/'agent-bin';agent_bin.mkdir()
-        tool=agent_bin/'codex'
-        tool.write_text('''#!/usr/bin/python3
-import json,os,sys,time,subprocess
-from pathlib import Path
-root=Path(__file__).resolve().parent.parent
-if sys.argv[1:3]==['mcp','list']:
-    print(json.dumps([dict(name='unrelated',enabled=True)]))
-    sys.exit(0)
-worker='exec' in sys.argv
-prompt=sys.stdin.read() if worker else ''
-with (root/'agent-runs').open('a') as log:
-    print(json.dumps(dict(pid=os.getpid(),cwd=os.getcwd(),argv=sys.argv[1:],prompt=prompt)),file=log)
-if worker:
-    for _ in range(600):
-        if (root/'release').exists():break
-        time.sleep(.05)
-    print('Checked')
-else:
-    print('PORTFOLIO-READY',flush=True)
-    print('Working (1s · esc to interrupt)',flush=True)
-    for _ in range(600):
-        if (root/'dispatch').exists():break
-        time.sleep(.05)
-    args=json.loads(next(a.split('=',1)[1] for a in sys.argv if a.startswith('mcp_servers.portfolio.args=')))
-    server=subprocess.Popen(['python3',*args],stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True)
-    def rpc(method,**params):
-        print(json.dumps(dict(jsonrpc='2.0',id=1,method=method,params=params)),file=server.stdin,flush=True)
-        return json.loads(server.stdout.readline())['result']
-    rpc('initialize',protocolVersion='2025-06-18')
-    assert {'list_projects', 'delegate'} <= {t['name'] for t in rpc('tools/list')['tools']}
-    projects=json.loads(rpc('tools/call',name='list_projects')['content'][0]['text'])
-    assert len(projects)==1
-    report=rpc('tools/call',name='delegate',arguments=dict(project=next(iter(projects)),task='Check scope'))
-    print(report,flush=True)
-    print('Worked for 4s',flush=True)
-    print('› Ask Codex to do anything',flush=True)
-    time.sleep(600)
-''')
-        tool.chmod(0o700)
-        env['PATH']=str(agent_bin)+os.pathsep+env['PATH']
     project_directory=tmp
     if args.worktrees or args.narrow:
         project_directory=tmp/'repository';project_directory.mkdir()
@@ -290,13 +238,13 @@ else:
         retry_bin=tmp/'retry-bin';retry_bin.mkdir();real_tmux=shutil.which('tmux')
         retry_ready=tmp/'backend-ready'
         retry_wrapper=retry_bin/'tmux'
-        retry_wrapper.write_text('#!/usr/bin/python3\nimport os,sys,pathlib\nargs=sys.argv[1:]\nif "-L" in args and args[args.index("-L")+1]=='+repr('starflux-'+name)+' and "new-session" in args and not pathlib.Path('+repr(str(retry_ready))+').exists():\n print("fixture backend not ready",file=sys.stderr);sys.exit(75)\nos.execv('+repr(real_tmux)+',['+repr(real_tmux)+',*args])\n')
+        retry_wrapper.write_text("#!" + sys.executable + '\nimport os,sys,pathlib\nargs=sys.argv[1:]\nif "-L" in args and args[args.index("-L")+1]=='+repr('starflux-'+name)+' and "new-session" in args and not pathlib.Path('+repr(str(retry_ready))+').exists():\n print("fixture backend not ready",file=sys.stderr);sys.exit(75)\nos.execv('+repr(real_tmux)+',['+repr(real_tmux)+',*args])\n')
         retry_wrapper.chmod(0o700);env['PATH']=str(retry_bin)+os.pathsep+env['PATH']
     native_config=dict(native_terminals=True,desktop_helper=str(app)) if args.native_sources else {}
     (state/(name+'.json')).write_text(json.dumps(dict(workspace=name,label='Original',collection='base',host=None,directory=str(project_directory),agent=None,executable=str(app),project_host=True,**native_config)))
     for extra in ['extra-a','extra-b']:
         (state/(extra+'.json')).write_text(json.dumps(dict(workspace=extra,label=extra,collection='base',host=None,directory=str(tmp),agent=None,executable=str(app),project_host=True,**native_config)))
-    processes=[];clients=[];daemon=None;agent_mux=None;ssh_args=[]
+    processes=[];clients=[];agent_mux=None
     (tmp/'tmux').mkdir(mode=0o700)
     def alive(pid):
         try:return Path('/proc',str(pid),'stat').read_text().rsplit(')',1)[1].split()[0]!='Z'
@@ -327,7 +275,7 @@ else:
                 while same_owner() and time.monotonic()<deadline:time.sleep(.05)
                 assert not same_owner(),'private native owner did not retire before fixture cleanup'
     class Client:
-        def __init__(self,identity,remote=False,executable=None):
+        def __init__(self,identity,executable=None):
             self.executable=executable;self.identity=identity;self.scene=None;self.messages=queue.Queue();self.serial=0;self.frames={};self.images=[];self.clipboards=[];self.all_frames=[]
             command=[str(executable or app),'--graphical-relay',name+'@'+identity]
             client_env=env
@@ -345,7 +293,6 @@ else:
                                 self.images.append(request);connection.sendall(b'\x01')
                 threading.Thread(target=present,daemon=True).start()
                 client_env={**env,'STARFLUX_FONT_OUTPUT':str(output)}
-            if remote:command=ssh_args+[shlex.join(['env',*[k+'='+v for k,v in client_env.items() if k in ('XDG_RUNTIME_DIR','XDG_DATA_HOME','XDG_CONFIG_HOME','TMUX_TMPDIR','SHELL','STAR_TERMINAL_RENDERER','STARFLUX_AGENT_MUX',(ENV+'_CONFIG_PATH'),'STARFLUX_FONT_OUTPUT','PATH')],*command])]
             self.log=(tmp/(identity+'.log')).open('a')
             self.process=subprocess.Popen(command,env=client_env,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=self.log);processes.append(self.process);clients.append(self)
             def read():
@@ -430,10 +377,10 @@ else:
         subprocess.run([str(app),'--workspace',name,'--frontend',client.identity,'--close'],env=env,check=True,capture_output=True)
         client.process.wait(timeout=5)
         (state/(client.identity+'.state.json')).unlink(missing_ok=True)
-        resumed=Client(client.identity,remote=args.ssh,executable=client.executable)
+        resumed=Client(client.identity,executable=client.executable)
         wait(lambda:resumed.scene and resumed.snapshot().get('panes') and resumed.snapshot()['panes'][0].get('pid'),'view did not resume')
         return resumed
-    def check_startup(expected,expected_pid,explicit=False,machine=None,focus=None,controller_env=None,focus_epoch=None):
+    def check_startup(expected,expected_pid,explicit=False,focus=None,controller_env=None,focus_epoch=None):
         identity='v-startup-explicit' if explicit else 'v-startup-default'
         command=[str(app),'--cells','--frontend',identity]
         if explicit or focus:command+=['--workspace',expected]
@@ -441,13 +388,6 @@ else:
         if focus_epoch:command+=['--focus-pane-epoch',focus_epoch]
         controller_env=controller_env or env
         controller_state=Path(controller_env['XDG_RUNTIME_DIR'])/'starflux'
-        if args.ssh and not machine:
-            wrapper=tmp/'remote-starflux'
-            wrapper.write_text('#!/bin/sh\nexec '+shlex.join(['env',*[k+'='+v for k,v in env.items() if k in ('XDG_RUNTIME_DIR','XDG_DATA_HOME','XDG_CONFIG_HOME','TMUX_TMPDIR','SHELL','STAR_TERMINAL_RENDERER','STARFLUX_AGENT_MUX',(ENV+'_CONFIG_PATH'),'PATH')],str(app)])+' "$@"\n');wrapper.chmod(0o700)
-            config=tmp/'startup-ssh-config'
-            config.write_text(f'Host proof\n HostName 127.0.0.1\n Port {port}\n User {getpass.getuser()}\n IdentityFile {tmp}/client\n IdentitiesOnly yes\n BatchMode yes\n StrictHostKeyChecking yes\n UserKnownHostsFile {tmp}/known_hosts\n')
-            command+=['--ssh','proof','--ssh-config',str(config),'--remote-executable',str(wrapper)]
-        if machine:command += ["--machine",machine]
         (controller_state/(identity+'.state.json')).unlink(missing_ok=True)
         master,slave=pty.openpty()
         fcntl.ioctl(slave,termios.TIOCSWINSZ,struct.pack('HHHH',35,100,0,0))
@@ -514,28 +454,9 @@ bus.call_sync('org.freedesktop.DBus','/org/freedesktop/DBus','org.freedesktop.DB
 (root/'notification-service-ready').touch()
 GLib.MainLoop().run()
 """)
-            worker=subprocess.Popen(['/usr/bin/python3',str(service)],env=daemon_env,stderr=(tmp/'notification-service.log').open('w'));processes.append(worker)
+            worker=subprocess.Popen([sys.executable,str(service)],env=daemon_env,stderr=(tmp/'notification-service.log').open('w'));processes.append(worker)
             wait(lambda:(tmp/'notification-service-ready').exists() or worker.poll() is not None,'notification service did not register')
             assert worker.poll() is None,(tmp/'notification-service.log').read_text()
-        if args.ssh or args.machines:
-            for key in ('host','client'):subprocess.run(['ssh-keygen','-q','-t','ed25519','-N','','-f',str(tmp/key)],check=True)
-            (tmp/'authorized_keys').write_text((tmp/'client.pub').read_text())
-            with socket.socket() as sock:sock.bind(('127.0.0.1',0));port=sock.getsockname()[1]
-            (tmp/'known_hosts').write_text(f'[127.0.0.1]:{port} '+(tmp/'host.pub').read_text())
-            (tmp/'sshd_config').write_text(f'Port {port}\nListenAddress 127.0.0.1\nHostKey {tmp}/host\nPidFile {tmp}/sshd.pid\nAuthorizedKeysFile {tmp}/authorized_keys\nStrictModes no\nPasswordAuthentication no\nKbdInteractiveAuthentication no\nUsePAM no\nAcceptEnv XDG_RUNTIME_DIR XDG_DATA_HOME XDG_CONFIG_HOME TMUX_TMPDIR SHELL GIT_CONFIG_GLOBAL GIT_CONFIG_SYSTEM\nAllowUsers {getpass.getuser()}\nPerSourcePenalties no\nLogLevel ERROR\n')
-            daemon=subprocess.Popen([shutil.which('sshd') or '/usr/sbin/sshd','-D','-e','-f',str(tmp/'sshd_config')],stderr=(tmp/'sshd.log').open('w'))
-            deadline=time.monotonic()+5
-            while True:
-                try:
-                    with socket.create_connection(('127.0.0.1',port),timeout=.1):break
-                except OSError:
-                    assert daemon.poll() is None and time.monotonic()<deadline;time.sleep(.02)
-            ssh_args=['ssh','-F','/dev/null','-T','-p',str(port),'-i',str(tmp/'client'),'-o','IdentitiesOnly=yes','-o','BatchMode=yes','-o','StrictHostKeyChecking=yes','-o','UserKnownHostsFile='+str(tmp/'known_hosts'),'127.0.0.1']
-            if args.worktrees or args.machines:
-                host_config=tmp/'worktree-ssh-config'
-                host_config.write_text(f'Host proof\n HostName 127.0.0.1\n Port {port}\n User {getpass.getuser()}\n IdentityFile {tmp}/client\n IdentitiesOnly yes\n BatchMode yes\n StrictHostKeyChecking yes\n UserKnownHostsFile {tmp}/known_hosts\n SetEnv '+ ' '.join(k+'='+env[k] for k in ('XDG_RUNTIME_DIR','XDG_DATA_HOME','XDG_CONFIG_HOME','TMUX_TMPDIR','SHELL','GIT_CONFIG_GLOBAL','GIT_CONFIG_SYSTEM') if k in env)+'\n')
-                if args.worktrees:
-                    config=json.loads((state/(name+'.json')).read_text());config.update(host='proof',ssh_config=str(host_config),desktop_helper=str(app));(state/(name+'.json')).write_text(json.dumps(config))
         if args.agent_mux:
             config=tmp/('config/'+PROGRAM);config.mkdir(parents=True);(config/'config.toml').write_text('onboarding = false\n');env[(ENV+'_CONFIG_PATH')]=str(config/'config.toml')
             agent_mux=subprocess.Popen([MUX,'server'],env=env,stdout=(tmp/(PROGRAM+'.log')).open('w'),stderr=subprocess.STDOUT)
@@ -549,8 +470,8 @@ GLib.MainLoop().run()
         copied=None;entrypoint=None
         if args.query_upgrade or args.plugin_pane_upgrade:
             copied=tmp/'loaded-build';shutil.copy2(root/'target/release/starflux',copied)
-            entrypoint=tmp/'run-loaded';entrypoint.write_text('#!/bin/bash\nsource '+shlex.quote(str(root/'target/run-env.sh'))+'\nexec '+shlex.quote(str(copied))+' "$@"\n');entrypoint.chmod(0o700)
-        a=Client('v-session-a',remote=args.ssh,executable=entrypoint);b=Client('v-session-b')
+            entrypoint=tmp/'run-loaded';entrypoint.write_text("#!" + shutil.which('bash') + '\nsource '+shlex.quote(str(root/'target/run-env.sh'))+'\nexec '+shlex.quote(str(copied))+' "$@"\n');entrypoint.chmod(0o700)
+        a=Client('v-session-a',executable=entrypoint);b=Client('v-session-b')
         if args.startup_retry:
             wait(lambda:'reconnecting' in a.snapshot().get('status','') and 'reconnecting' in b.snapshot().get('status',''),'startup failure did not expose reconnecting state')
             retry_ready.touch()
@@ -559,7 +480,7 @@ GLib.MainLoop().run()
             wait(lambda:all(c.snapshot().get('project_state',{}).get('native_sources',{}).get('0',{}).get('binding',{}).get('source') for c in (a,b)),'native source backend was not selected in both views')
             references=[c.snapshot()['project_state']['native_sources']['0']['binding'] for c in (a,b)]
             assert references[0]==references[1],'independent views did not share the native source'
-            print(json.dumps(dict(native_source_backend_verified=True,ssh=args.ssh,cells=args.cells)),flush=True)
+            print(json.dumps(dict(native_source_backend_verified=True,cells=args.cells)),flush=True)
             if args.native_images:
                 image_pid=a.snapshot()['panes'][0]['pid']
                 if not args.cells:
@@ -690,7 +611,7 @@ GLib.MainLoop().run()
                 os.kill(shells[0],signal.SIGKILL)
                 exited=wait(lambda:[e for e in occurrences('pane.exited') if e['data']['project']==name],'pane exit was not journaled',timeout=30)[-1]['data']
                 assert exited['epoch'],exited
-                print(json.dumps(dict(result='PASS',hook_occurrences=True,moved_between_projects=True,through_tab_menu=args.move_project_ui,process_preserved=True,source_identity_preserved=True,stale_move_rejected=True,ssh=args.ssh,cells=args.cells)),flush=True)
+                print(json.dumps(dict(result='PASS',hook_occurrences=True,moved_between_projects=True,through_tab_menu=args.move_project_ui,process_preserved=True,source_identity_preserved=True,stale_move_rejected=True,cells=args.cells)),flush=True)
                 raise SystemExit(0)
         original_pid=a.snapshot()['panes'][0]['pid']
         if claude_resume:
@@ -793,7 +714,7 @@ GLib.MainLoop().run()
             assert bindings[0]==bindings[1] and len(launches.read_text().splitlines())==1,'handoff replayed resume or split ownership'
             receipt=tmp/'data/starflux/screens'/name/'p1.launch.json'
             assert receipt.exists() and receipt.stat().st_mode&0o777==0o600,'one-shot receipt missing or public'
-            print(json.dumps(dict(result='PASS',ssh=args.ssh,cells=args.cells,forced_pre_intent_handoff=True,resume_before_gate_release=True,exact_vector_once=True,shared_source=True,ordinary_input_preserved=True,original_process_preserved=True)))
+            print(json.dumps(dict(result='PASS',cells=args.cells,forced_pre_intent_handoff=True,resume_before_gate_release=True,exact_vector_once=True,shared_source=True,ordinary_input_preserved=True,original_process_preserved=True)))
             raise SystemExit(0)
         if args.project_location:
             config=tmp/'data/starflux/projects'/(name+'.json')
@@ -848,13 +769,13 @@ GLib.MainLoop().run()
             picker(a);choose(a,'base')
             wait(lambda:a.snapshot().get('active_project')==name,'return to original session failed')
             assert appearance_is('system') and alive(original_pid),'session switch changed theme or stopped source'
-            print(json.dumps(dict(result='PASS',ssh=args.ssh,cells=args.cells,global_theme=True,rename_preserves_theme=True,session_switch_preserves_theme=True,live_theme_changes=True,processes_preserved=True)))
+            print(json.dumps(dict(result='PASS',cells=args.cells,global_theme=True,rename_preserves_theme=True,session_switch_preserves_theme=True,live_theme_changes=True,processes_preserved=True)))
             raise SystemExit(0)
         if args.startup_retry:
             wait(lambda:a.snapshot().get('direct_terminals'),'retried terminal did not attach')
             a.paste('AFTER_STARTUP_RETRY');a.key('enter')
             wait(lambda:'REPLY=AFTER_STARTUP_RETRY' in a.snapshot()['direct_terminals'][0]['text'],'retried terminal input did not work')
-            print(json.dumps(dict(result='PASS',ssh=args.ssh,cells=args.cells,startup_failure_visible=True,automatic_retry=True,input_restored=True)))
+            print(json.dumps(dict(result='PASS',cells=args.cells,startup_failure_visible=True,automatic_retry=True,input_restored=True)))
             raise SystemExit(0)
         if args.plugin_popups_ui:
             exec(compile((root/'scripts/test-plugin-popups-ui.py').read_text(),str(root/'scripts/test-plugin-popups-ui.py'),'exec'),globals())
@@ -909,195 +830,18 @@ GLib.MainLoop().run()
                 a.action(action);wait(lambda:ready()>=n,f'pane {n} did not start',timeout=30)
             focus_largest()
             eight=measure()
-            print(json.dumps(dict(result='PASS',latency=True,ssh=args.ssh,cells=args.cells,native=args.native_sources,
+            print(json.dumps(dict(result='PASS',latency=True,cells=args.cells,native=args.native_sources,
                                   two_panes=two,eight_panes=eight)),flush=True)
             raise SystemExit(0)
         if args.plugin_ui:
             import runpy
-            runpy.run_path(str(root/'scripts/test-plugin-ui.py'),init_globals=dict(args=args,app=app,tmp=tmp,root=root,name=name,a=a,b=b,wait=wait,env=env,alive=alive,original_pid=original_pid,ssh_args=ssh_args))
-            raise SystemExit(0)
-        if args.categories or args.portfolio_agent:
-            def cat(client=None):return (client or a).snapshot().get('categories',{})
-            def groups(client=None):return cat(client).get('catalog',{}).get('groups',[])
-            # Right-click blank sidebar space; Create category is not a top link.
-            if args.cells:a.input(dict(kind='pointer',action='down',button=1,modifiers=0,x=5,y=a.snapshot()['viewport']['rows']-4))
-            else:a.input(dict(kind='pointer',action='down',button=1,modifiers=0,x=9,y=4,pixel=[90,96]))
-            wait(lambda:(a.snapshot().get('context_menu') or {}).get('title')=='Sidebar options','blank sidebar did not open global options')
-            actions=[i['action'] for i in a.snapshot()['context_menu']['items']]
-            assert all(k in actions for k in ['categories:new','project:new','categories:manage','categories:expand-all','categories:collapse-all'])
-            a.key('enter');wait(lambda:a.snapshot().get('modal_open'),'category prompt missing');a.paste('Work 界');a.accept()
-            group=wait(lambda:next((g for g in groups() if g['name']=='Work 界'),None),'category did not save');gid=group['id']
-            wait(lambda:any(g['id']==gid for g in groups(b)),'category did not sync to other window')
-            a.action('categories:assign:'+name+':'+gid);wait(lambda:cat().get('catalog',{}).get('assignments',{}).get(name)==gid,'project assignment failed')
-            if args.portfolio_agent:
-                runs=lambda:[json.loads(l) for l in (tmp/'agent-runs').read_text().splitlines()] if (tmp/'agent-runs').exists() else []
-                before=a.snapshot()['project_state']
-                def click_header(x):
-                    for action in ('down','up'):
-                        pointer=dict(kind='pointer',action=action,button=0,modifiers=0,x=x,y=4)
-                        if not args.cells:pointer.update(pixel=[x*10,138],y=6)
-                        a.input(pointer)
-                click_header(2)
-                wait(lambda:gid in cat()['collapsed'],'disclosure did not collapse')
-                click_header(2)
-                wait(lambda:gid not in cat()['collapsed'],'disclosure did not expand')
-                assert not runs(),'folder launched the planner'
-                click_header(2)
-                wait(lambda:gid in cat()['collapsed'],'second collapse failed')
-                click_header(10)
-                wait(lambda:a.snapshot()['active_project'].startswith('pf_'),'no portfolio space')
-                space=a.snapshot()['active_project']
-                assert space not in a.snapshot()['project_order']
-                assert gid in cat()['collapsed'],'title changed expansion'
-                assert b.snapshot()['active_project']==name
-                def planner_status(client):
-                    return next((r['summary'] for r in cat(client)['rows']
-                                 if r['id']=='orchestrator:'+gid),None)
-                def delegating(client):
-                    return any((r['id']==name or r['id'].startswith('orchestrator:'+gid+':job:'))
-                               and r['summary'].startswith('running · ') for r in cat(client)['rows'])
-                wait(lambda:all(planner_status(c)=='Terminal active' for c in (a,b)),'planning row missing across views')
-                assert b.snapshot()['project_activity'][name]['working']==0
-                phase=a.snapshot()['wave_phase']
-                wait(lambda:a.snapshot()['wave_phase']!=phase,'orchestrator activity did not animate')
-                (tmp/'dispatch').touch()
-                wait(lambda:len(runs())==2,'planner did not dispatch')
-                wait(lambda:delegating(a) and delegating(b),'delegation row missing')
-                wait(lambda:any('PORTFOLIO-READY' in t['text'] for t in a.snapshot()['direct_terminals']),'planner not on right-hand canvas')
-                wait(lambda:b.snapshot()['project_activity'][name]['working']>0,'missing cross-window activity')
-                b.action('agent:new')
-                wait(lambda:'locked' in b.snapshot()['status'].lower(),'agent launch was not blocked')
-                (tmp/'release').touch()
-                wait(lambda:b.snapshot()['project_activity'][name]['working']==0,'lock did not clear')
-                wait(lambda:planner_status(a) is None and planner_status(b) is None,'idle planner still animating')
-                planner,worker=runs()
-                assert 'NEVER' in str(planner['argv']) and 'read-only' in planner['argv'] and 'shell_tool' in planner['argv']
-                assert 'Check scope' in worker['prompt'] and 'NEVER' not in worker['prompt']
-                assert worker['cwd']==str(project_directory) and planner['cwd']!=worker['cwd']
-                assert 'high' in str(planner['argv']) and 'low' in str(worker['argv'])
-                assert '--add-dir' not in planner['argv']
-                assert 'approval_policy="never"' in planner['argv']
-                assert {arg for arg in planner['argv'] if 'approval_mode' in arg} == {
-                    'mcp_servers.portfolio.tools.list_projects.approval_mode="approve"',
-                    'mcp_servers.portfolio.tools.delegate.approval_mode="approve"',
-                    'mcp_servers.portfolio.tools.get_status.approval_mode="approve"',
-                    'mcp_servers.portfolio.tools.request_preview.approval_mode="approve"',
-                }
-                assert not any('mcp_servers.portfolio' in arg for arg in worker['argv'])
-                assert 'mcp_servers.unrelated.enabled=false' in planner['argv']
-                a.action('project:'+name)
-                wait(lambda:a.snapshot()['active_project']==name,'project did not reopen')
-                for key in ('terminal','terminal_labels','terminal_commands','native_sources'):
-                    assert a.snapshot()['project_state'].get(key)==before.get(key),key
-                a.action('categories:orchestrate:'+gid)
-                wait(lambda:a.snapshot()['active_project']==space and any('PORTFOLIO-READY' in t['text'] for t in a.snapshot()['direct_terminals']),'planner did not resume')
-                assert len(runs())==2 and alive(original_pid) and alive(planner['pid'])
-                print(json.dumps(dict(result='PASS',cells=args.cells,embedded=True,project_tabs_unchanged=True)))
-                raise SystemExit(0)
-            # Pointer drop onto a category header changes membership without touching the PTY.
-            a.action('categories:toggle:uncategorized');wait(lambda:'uncategorized' in cat().get('collapsed',[]),'target category did not collapse')
-            rows=cat()['rows'];source_index=next(i for i,r in enumerate(rows) if r['id']==name);target_index=next(i for i,r in enumerate(rows) if r['id']=='category:uncategorized')
-            def sidebar_pointer(action,index):
-                if args.cells:
-                    # Cells rows start at row 4; portfolios and projects take two rows, ends one.
-                    current=cat()['rows'];a.input(dict(kind='pointer',action=action,button=0,modifiers=0,x=5,y=4+sum(1 if r['id'].startswith('category-end:') else 2 for r in current[:index])))
-                else:
-                    current=cat()['rows'];height=lambda r:12 if r['id'].startswith('category-end:') else 44 if r['id'].startswith('category:') else 34
-                    y=122+sum(height(r) for r in current[:index])+height(current[index])-3;a.input(dict(kind='pointer',action=action,button=0,modifiers=0,x=10,y=y//20,pixel=[100,y]))
-            sidebar_pointer('down',source_index);sidebar_pointer('drag',target_index);sidebar_pointer('up',target_index)
-            wait(lambda:name not in cat().get('catalog',{}).get('assignments',{}),'header drop did not move project')
-            assert alive(original_pid),'drag stopped terminal'
-            a.action('categories:toggle:uncategorized');wait(lambda:any(r['id']==name for r in cat()['rows']),'dropped project did not appear on expansion')
-            rows=cat()['rows'];source_index=next(i for i,r in enumerate(rows) if r['id']==name);target_index=next(i for i,r in enumerate(rows) if r['id']=='category:'+gid)
-            sidebar_pointer('down',source_index);sidebar_pointer('drag',target_index);sidebar_pointer('up',target_index)
-            wait(lambda:cat()['catalog']['assignments'].get(name)==gid,'lower edge of category did not accept project')
-            a.key('escape',2);a.key('tab');wait(lambda:a.snapshot().get('panel_focus')=='projects','keyboard did not focus sidebar')
-            a.key('left');wait(lambda:gid in cat().get('collapsed',[]),'keyboard header toggle failed')
-            a.key('right');wait(lambda:gid not in cat().get('collapsed',[]),'keyboard expand failed');a.key('f:6')
-            # A hidden project remains assigned and counted; revealing it keeps its PTY.
-            project_dir=tmp/'data/starflux/projects';original=json.loads((project_dir/(name+'.json')).read_text());extra=dict(original,workspace='category-extra',label='Extra project')
-            (project_dir/'category-extra.json').write_text(json.dumps(extra));(project_dir/'catalog-version').write_bytes(os.urandom(16))
-            wait(lambda:'category-extra' in a.snapshot().get('project_order',[]),'extra fixture did not appear')
-            # Legacy teams must not override the saved portfolio.
-            def row_ids(client):return [r['id'] for r in cat(client)['rows']]
-            previous=row_ids(a)
-            session=original.get('collection') or 'default'
-            legacy=project_dir.parent/'sessions'/(session+'.management.json')
-            legacy.write_text(json.dumps(dict(revision=1,assignments={'category-extra':dict(manager=name,review=False)})))
-            (project_dir/'catalog-version').write_bytes(os.urandom(16))
-            time.sleep(.3)
-            assert row_ids(a)==previous and not any(r.startswith('category:team-') for r in row_ids(b))
-            assert alive(original_pid)
-            # The spacer belongs to the preceding category, not the next header.
-            for source in ['category-extra',name]:
-                rows=cat()['rows'];source_index=next(i for i,r in enumerate(rows) if r['id']==source);target_index=next(i for i,r in enumerate(rows) if r['id']=='category-end:'+gid)
-                time.sleep(.3) # The catalogue snapshot precedes the matching presented hit map.
-                sidebar_pointer('down',source_index);sidebar_pointer('drag',target_index)
-                if not args.cells:wait(lambda:a.snapshot().get('project_navigation',{}).get('dragging')==source,'category padding drag did not start')
-                sidebar_pointer('up',target_index)
-                try:wait(lambda:cat()['catalog']['assignments'].get(source)==gid and a.snapshot()['project_order'][-1]==source,'category padding did not append project to its own category')
-                except AssertionError:
-                    print(json.dumps(dict(source=source,categories=cat(),order=a.snapshot()['project_order'],navigation=a.snapshot().get('project_navigation'))),flush=True);raise
-            order=a.snapshot()['project_order'];assert order.index('category-extra')<order.index(name),'same-category append did not move project below last child'
-            assert alive(original_pid),'category padding drop restarted terminal'
-            a.action('categories:assign:category-extra:uncategorized');wait(lambda:'category-extra' not in cat()['catalog']['assignments'],'fixture category restore failed')
-            # Drop deep into the empty list area, immediately above Add project.
-            rows=cat()['rows'];source_index=next(i for i,r in enumerate(rows) if r['id']==name)
-            sidebar_pointer('down',source_index)
-            for action in ['drag','up']:
-                if args.cells:a.input(dict(kind='pointer',action=action,button=0,modifiers=0,x=5,y=a.snapshot()['viewport']['rows']-4))
-                else:
-                    y=a.snapshot()['viewport']['height']-68;a.input(dict(kind='pointer',action=action,button=0,modifiers=0,x=10,y=y//20,pixel=[100,y]))
-            wait(lambda:cat()['catalog']['assignments'].get(name) is None and a.snapshot()['project_order'][-1]==name,'blank space drop did not append below the last project')
-            assert alive(original_pid),'append restarted terminal'
-            a.action('categories:assign:'+name+':'+gid);wait(lambda:cat()['catalog']['assignments'].get(name)==gid,'restore category failed')
-            a.action('close-project:'+name);wait(lambda:a.snapshot().get('active_project') not in (None,name),'hidden project did not close locally')
-            wait(lambda:any(r['id']=='category:'+gid and '1 hidden' in r['name'] for r in cat().get('rows',[])),'hidden project missing from category count')
-            assert alive(original_pid),'hiding project killed source'
-            a.action('categories:reveal:'+name);wait(lambda:a.snapshot().get('active_project')==name,'reveal did not select hidden project')
-            assert any(p.get('pid')==original_pid for p in a.snapshot()['panes']),'reveal restarted source'
-            a.action('categories:toggle:'+gid);wait(lambda:gid in cat().get('collapsed',[]),'collapse failed')
-            assert gid not in cat(b).get('collapsed',[]),'collapse affected another window'
-            assert all(r['id']!=name for r in cat().get('rows',[])),'collapsed project still visible'
-            assert any(r['id']=='category:'+gid and '(1)' in r['name'] for r in cat().get('rows',[])),'collapsed count missing'
-            assert alive(original_pid),'collapse killed terminal'
-            a.action('categories:details:'+gid);wait(lambda:(a.snapshot().get('context_menu') or {}).get('title')=='Portfolio projects','category menu missing')
-            assert any(i['action']=='categories:reveal:'+name for i in a.snapshot()['context_menu']['items'])
-            a.key('escape');a.action('project:'+name);wait(lambda:gid not in cat().get('collapsed',[]),'project navigation did not expand category')
-            a.action('categories:rename:'+gid);wait(lambda:a.snapshot().get('modal_open'),'rename missing');a.key('end');[a.key('backspace') for _ in range(6)];a.paste('Renamed');a.accept()
-            wait(lambda:any(g['name']=='Renamed' for g in groups()),'rename failed')
-            # An outstanding rename cannot overwrite a category change from another window.
-            a.action('categories:rename:'+gid);wait(lambda:a.snapshot().get('modal_open'),'stale rename missing')
-            b.action('categories:new');wait(lambda:b.snapshot().get('modal_open'),'other category prompt missing');b.paste('Other');b.accept()
-            wait(lambda:any(g['name']=='Other' for g in groups(b)),'second category missing');a.accept()
-            wait(lambda:'Portfolios changed' in (a.snapshot().get('modal_error') or ''),'stale category edit was not rejected');a.key('escape')
-            a.action('categories:delete:'+gid);wait(lambda:all(g['id']!=gid for g in groups()),'delete failed');assert cat()['catalog']['assignments'].get(name) is None
-            # Empty categories and collapse survive replacement of only this private controller.
-            other=next(g['id'] for g in groups() if g['name']=='Other');a.action('categories:toggle:'+other)
-            wait(lambda:other in cat().get('collapsed',[]),'empty category collapse failed')
-            controller=a.snapshot()['controller_pid'];os.kill(controller,signal.SIGKILL);wait(lambda:a.process.poll() is not None,'private controller did not detach');a=Client('v-session-a',remote=args.ssh)
-            wait(lambda:a.scene and a.snapshot().get('controller_pid')!=controller and any(g['id']==other for g in groups(a)),'categories did not survive controller replacement')
-            wait(lambda:other in cat(a).get('collapsed',[]),'collapse did not persist')
-            a.action('categories:collapse-all');wait(lambda:all(g['id'] in cat().get('collapsed',[]) for g in groups()),'collapse all failed')
-            a.action('categories:expand-all');wait(lambda:not cat().get('collapsed',[]),'expand all failed')
-            a.action('categories:toggle:'+other)
-            wait(lambda:cat().get('collapsed')==[other],'mixed portfolio state missing')
-            fresh=Client('v-session-fresh',remote=args.ssh)
-            wait(lambda:fresh.scene and cat(fresh).get('collapsed')==[other],'new window lost portfolio state')
-            a.action('categories:expand-all')
-            wait(lambda:cat().get('collapsed')==[],'expand all failed')
-            expanded=Client('v-session-expanded',remote=args.ssh)
-            wait(lambda:expanded.scene and cat(expanded).get('collapsed')==[],'expanded state did not persist')
-            assert cat(fresh)['collapsed']==[other],'other window lost its own layout'
-            assert alive(original_pid),'category removal killed source'
-            print(json.dumps(dict(result='PASS',ssh=args.ssh,cells=args.cells,create=True,assign=True,drag_to_header=True,append_in_blank_space=True,append_within_category=True,category_spacing=True,sidebar_context_options=True,keyboard_expand=True,collapse=True,independent_windows=True,rename=True,hidden_projects_counted=True,reveal_preserves_pid=True,stale_edit_rejected=True,restart_persistence=True,delete_preserves_projects=True,processes_preserved=True)))
+            runpy.run_path(str(root/'scripts/test-plugin-ui.py'),init_globals=dict(args=args,app=app,tmp=tmp,root=root,name=name,a=a,b=b,wait=wait,env=env,alive=alive,original_pid=original_pid))
             raise SystemExit(0)
         if args.frontend_commands:
             def api(method,params=None,operation=None,ok=True):
                 request=dict(version=1,id='frontend-proof',method=method,params=params or {})
                 if operation:request['operation_id']=operation
                 command=[str(app),'--api',json.dumps(request)]
-                if args.ssh:command=ssh_args+[shlex.join(['env',*[k+'='+env[k] for k in ('XDG_RUNTIME_DIR','XDG_DATA_HOME','XDG_CONFIG_HOME','TMUX_TMPDIR','SHELL','PATH','STAR_TERMINAL_RENDERER','STARFLUX_AGENT_MUX') if k in env],*command])]
                 process=subprocess.Popen(command,env=env,stdout=subprocess.PIPE,stderr=subprocess.PIPE)
                 wait(lambda:process.poll() is not None,'frontend API request did not finish',timeout=20)
                 output,error=process.communicate();result=json.loads(output);assert result['ok']==ok,(result,error.decode())
@@ -1254,7 +998,7 @@ GLib.MainLoop().run()
             finally:
                 if alive(controller):os.kill(controller,signal.SIGCONT)
             wait(lambda:a.process.poll() is not None,'terminated private controller did not detach')
-            a=Client('v-session-a',remote=args.ssh);wait(lambda:a.scene and a.snapshot().get('controller_pid')!=controller,'private frontend did not restart')
+            a=Client('v-session-a');wait(lambda:a.scene and a.snapshot().get('controller_pid')!=controller,'private frontend did not restart')
             assert api('frontends.command_status',dict(command_id=pending))['status']=='rejected'
             assert api('frontends.command_status',dict(command_id=claimed))['status']=='indeterminate'
             assert api('frontends.command',dict(target=lease,command=payload),secrets.token_hex(16),ok=False)['code']=='stale_frontend'
@@ -1264,7 +1008,7 @@ GLib.MainLoop().run()
             rejected=command(dict(kind='select_project',project=name));assert rejected['status']=='rejected' and rejected['error']['code']=='wrong_session'
             assert b.snapshot()['active_project']==name and b.snapshot()['controller_pid']==other and alive(original_pid)
             assert (tmp/'data/starflux/automation/frontends'/(pending+'.json')).stat().st_mode&0o777==0o600
-            print(json.dumps(dict(result='PASS',ssh=args.ssh,cells=args.cells,targeted_acknowledgements=True,typed_pane_split_and_move=True,independent_views=True,epoch_guards=True,modal_protection=True,at_most_once=True,cancel_and_expiry=True,controller_restart_guards=True,lost_ack_not_repeated=True,cross_session_navigation=True,private_receipts=True,original_processes_preserved=True)))
+            print(json.dumps(dict(result='PASS',cells=args.cells,targeted_acknowledgements=True,typed_pane_split_and_move=True,independent_views=True,epoch_guards=True,modal_protection=True,at_most_once=True,cancel_and_expiry=True,controller_restart_guards=True,lost_ack_not_repeated=True,cross_session_navigation=True,private_receipts=True,original_processes_preserved=True)))
             raise SystemExit(0)
         if args.query_upgrade:
             controller=a.snapshot()['controller_pid'];assert Path('/proc',str(controller),'exe').stat().st_ino==copied.stat().st_ino,'fixture controller did not load the disposable build'
@@ -1272,7 +1016,7 @@ GLib.MainLoop().run()
             assert str(Path('/proc',str(controller),'exe').readlink()).endswith(' (deleted)')
             picker(a,external=True)
             assert a.snapshot()['controller_pid']==controller and alive(original_pid)
-            print(json.dumps(dict(result='PASS',ssh=args.ssh,loaded_executable_unlinked=True,controller_not_restarted=True,terminal_processes_preserved=True)))
+            print(json.dumps(dict(result='PASS',loaded_executable_unlinked=True,controller_not_restarted=True,terminal_processes_preserved=True)))
             raise SystemExit(0)
         if args.snapshot_service:
             namespace=hashlib.sha256(os.fsencode(str(tmp/'data/starflux/projects'))).hexdigest()[:16]
@@ -1301,7 +1045,7 @@ GLib.MainLoop().run()
             wait(lambda:'REPLY=AFTER_LAST_VIEW_CLOSED' in archive(),'collector did not take over after last view closed',timeout=60)
             assert service()['pid']==initial['pid'] and alive(original_pid)
             wait(lambda:service()['covered']==0 and service()['captures']>initial['captures'],'collector handoff diagnostics did not advance')
-            print(json.dumps(dict(result='PASS',ssh=args.ssh,cells=args.cells,live_controller_coverage=True,no_duplicate_captures=True,last_view_close_failover=True,retained_terminal=True)))
+            print(json.dumps(dict(result='PASS',cells=args.cells,live_controller_coverage=True,no_duplicate_captures=True,last_view_close_failover=True,retained_terminal=True)))
             raise SystemExit(0)
         if args.background_screens:
             def api(method,params,write=False):
@@ -1336,7 +1080,7 @@ GLib.MainLoop().run()
                 config.update({KEY:source},workspace=hidden,label=('Background '+DISPLAY))
                 (projects/(hidden+'.json')).write_text(json.dumps(config));(projects/(hidden+'.model.json')).write_text(json.dumps(model))
                 (projects/'catalog-version').write_bytes(os.urandom(16))
-                wait(lambda:hidden in a.snapshot().get('project_navigation',{}).get('visible',[]),('hidden '+DISPLAY+' project did not enter catalog'))
+                wait(lambda:hidden in a.snapshot().get('project_order',[]),('hidden '+DISPLAY+' project did not enter catalog'))
                 a.action('project:'+hidden);wait(lambda:a.snapshot().get('active_project')==hidden and any(t['pane']==1 for t in a.snapshot().get('direct_terminals',[])),(DISPLAY+' source project did not open owned pane'))
                 subprocess.run([MUX,'pane','send-text',hp['pane_id'],('UNOPENED_'+ENV+'_界')],env=env,check=True,capture_output=True)
                 subprocess.run([MUX,'pane','send-keys',hp['pane_id'],'enter'],env=env,check=True,capture_output=True)
@@ -1346,9 +1090,18 @@ GLib.MainLoop().run()
                     raise
                 assert all(t['pane']!=0 for t in a.snapshot().get('direct_terminals',[]))
                 assert all(alive(pid) for pid in agent_mux_pids)
-            print(json.dumps(dict(result='PASS',ssh=args.ssh,cells=args.cells,native_never_attached=True,imported_agent_mux_never_attached=args.agent_mux,unicode_preserved=True,source_identity=True,pause_clear_resume=True,no_renderer_spawned=True,source_processes_preserved=True)))
+            print(json.dumps(dict(result='PASS',cells=args.cells,native_never_attached=True,imported_agent_mux_never_attached=args.agent_mux,unicode_preserved=True,source_identity=True,pause_clear_resume=True,no_renderer_spawned=True,source_processes_preserved=True)))
             raise SystemExit(0)
         if args.panel_focus:
+            # Standalone workspaces belong in the picker. Exercise the folder
+            # sidebar with an actual registered folder and no named chats yet.
+            assert not a.snapshot()['categories']['rows']
+            target=tmp/'panel-folder'
+            target.mkdir()
+            request=dict(id='panel',version=1,operation_id=str(uuid.uuid4()),
+                         method='folders.open',params=dict(project=name,directory=str(target)))
+            folder=json.loads(subprocess.check_output([app,'--api',json.dumps(request)],env=env))['result']['id']
+            wait(lambda:any(r['id']=='category:'+folder for r in a.snapshot()['categories']['rows']),'folder missing')
             def typed():return (tmp/'panel-input').read_bytes() if (tmp/'panel-input').exists() else b''
             a.action('terminal:split-down');wait(lambda:len(a.snapshot().get('panes',[]))==2 and all(p.get('pid') for p in a.snapshot()['panes']),'focus split missing')
             a.action('terminal:0');wait(lambda:a.snapshot()['project_state']['terminal']==0,'first terminal did not focus')
@@ -1365,13 +1118,19 @@ GLib.MainLoop().run()
             a.key('backtab',1);wait(lambda:a.snapshot().get('panel_focus')=='projects','Shift+Tab did not reverse panel focus')
             assert typed()==before,'panel navigation leaked keys into a program'
             assert not b.snapshot().get('panel_focus'),'panel focus affected another frontend'
-            a.key('left');wait(lambda:'uncategorized' in a.snapshot().get('categories',{}).get('collapsed',[]),'focused category did not collapse');a.key('right');a.action('workspace:projects');wait(lambda:bool(a.snapshot().get('context_menu')),'project picker did not activate')
+            a.key('left');wait(lambda:folder in a.snapshot().get('categories',{}).get('collapsed',[]),'focused category did not collapse');a.key('right');a.action('workspace:projects');wait(lambda:bool(a.snapshot().get('context_menu')),'project picker did not activate')
             a.key('escape');wait(lambda:not a.snapshot().get('context_menu'),'project picker did not close')
             a.key('f:6');wait(lambda:not a.snapshot().get('panel_focus') and a.snapshot()['cell_terminal_focus'],'F6 did not return to terminal input')
             a.paste('AFTER_PANEL');wait(lambda:b'AFTER_PANEL' in typed(),'terminal input did not resume')
             a.key('escape',2);wait(lambda:bool(a.snapshot().get('panel_focus')),'Ctrl+Esc did not enter panel navigation')
-            a.resize(40,12,400,240);a.key('tab');wait(lambda:a.snapshot().get('panel_focus')=='projects','compact view lost panel navigation')
+            # A narrow window hides the project sidebar. Keyboard focus must
+            # skip that invisible panel and land on the workspace controls.
+            a.resize(40,12,400,240)
+            wait(lambda:a.snapshot()['viewport']['width']==400,'resize did not apply')
+            a.key('tab');wait(lambda:a.snapshot().get('panel_focus')=='toolbar','compact view did not skip the hidden sidebar')
             a.key('f:6');wait(lambda:not a.snapshot().get('panel_focus'),'compact view did not restore capture')
+            a.resize(100,40,1000,800)
+            wait(lambda:a.snapshot()['viewport']['width']==1000,'sidebar did not return')
             keys=tmp/'config/starflux/keys.json';keys.parent.mkdir(parents=True,exist_ok=True);keys.write_text(json.dumps(dict(tab_switches_panels=False)))
             a.shortcut('char:R',1);time.sleep(.2)
             before=typed();a.key('tab');wait(lambda:typed().count(b'\t')==before.count(b'\t')+1,'configured captured Tab did not reach terminal')
@@ -1389,7 +1148,7 @@ GLib.MainLoop().run()
             a.key('f:6');wait(lambda:not a.snapshot().get('panel_focus'),'custom prefix navigation did not resume terminal')
             keys.write_text('{}');a.key('char:a',2);a.key('char:R',1);time.sleep(.2)
             assert all(alive(p['pid']) for p in a.snapshot()['panes']) and alive(original_pid)
-            print(json.dumps(dict(result='PASS',ssh=args.ssh,cells=args.cells,tab_panel_cycle=True,shift_tab_reverse=True,split_pane_focus=True,modal_focus=True,captured_tab_preserved=True,configurable_capture_override=True,prefix_panel_cycle=True,compact_navigation=True,independent_frontends=True,processes_preserved=True)))
+            print(json.dumps(dict(result='PASS',cells=args.cells,tab_panel_cycle=True,shift_tab_reverse=True,split_pane_focus=True,modal_focus=True,captured_tab_preserved=True,configurable_capture_override=True,prefix_panel_cycle=True,compact_navigation=True,independent_frontends=True,processes_preserved=True)))
             raise SystemExit(0)
         if args.cold_start:
             screens=tmp/'data/starflux/screens'/name
@@ -1426,7 +1185,7 @@ GLib.MainLoop().run()
             wait(lambda:all(not alive(pid) for pid in owners),'private cold-start owners survived')
             markers=[tmp/('MUST_NOT_AUTORESTART_AGENT_'+str(pane)) for pane in range(2)]
             model=projects/(name+'.model.json');saved=json.loads(model.read_text())
-            saved['terminal_commands']={str(pane):shlex.join(['/bin/sh','-c','touch '+shlex.quote(str(marker))+'; exec '+shlex.quote(str(shell))]) for pane,marker in enumerate(markers)}
+            saved['terminal_commands']={str(pane):shlex.join([shutil.which('bash'),'-c','touch '+shlex.quote(str(marker))+'; exec '+shlex.quote(str(shell))]) for pane,marker in enumerate(markers)}
             # A stale view reintroduced one consumed intent; the other hint is
             # legacy metadata with no launch permission at all.
             saved['terminal_launch_pending']=[0];model.write_text(json.dumps(saved))
@@ -1434,7 +1193,7 @@ GLib.MainLoop().run()
             if args.reboot_adopted:
                 previous_boot='088f251c-a7de-43cd-a07c-3032d2c12f71'
                 protected=subprocess.Popen(['sleep','120'],env=env);processes.append(protected)
-                proxy=tmp/'starflux-pty-proxy';proxy.write_text('#!/bin/sh\ntouch '+shlex.quote(str(tmp/'MUST_NOT_RUN_OLD_PROXY'))+'\n');proxy.chmod(0o700)
+                proxy=tmp/'starflux-pty-proxy';proxy.write_text("#!" + shutil.which('bash') + '\ntouch '+shlex.quote(str(tmp/'MUST_NOT_RUN_OLD_PROXY'))+'\n');proxy.chmod(0o700)
                 cfg_path=projects/(name+'.json');cfg=json.loads(cfg_path.read_text());cfg['adopted']={}
                 for pane in range(2):
                     epoch=saved.setdefault('terminal_epochs',{}).setdefault(str(pane),secrets.token_hex(16))
@@ -1451,7 +1210,7 @@ GLib.MainLoop().run()
                 (sessions/'base.json').write_text(json.dumps(dict(id='base',name='Preferred session',project=name)))
             # A cold runtime, retaining only durable data and per-view layouts.
             shutil.rmtree(runtime);runtime.mkdir(mode=0o700);state.mkdir(mode=0o700)
-            a=Client('v-session-a',remote=args.ssh);b=Client('v-session-b')
+            a=Client('v-session-a');b=Client('v-session-b')
             # Same-boot owner loss retains guarded references. Restore each
             # shell through the real confirmation, without replaying the
             # saved program or dropping its layout/history/conversation.
@@ -1478,7 +1237,6 @@ GLib.MainLoop().run()
             wait(lambda:archive(0,True).get('captured_ms')==old['captured_ms'],'previous process screen was not retained',timeout=20)
             request=dict(version=1,id='saved-screen',method='panes.saved_screen',params=dict(project=name,pane=1,previous=True))
             command=[str(app),'--api-stdio']
-            if args.ssh:command=ssh_args+[shlex.join(['env',*[k+'='+env[k] for k in ('XDG_RUNTIME_DIR','XDG_DATA_HOME','XDG_CONFIG_HOME','TMUX_TMPDIR','SHELL','PATH')],*command])]
             result=json.loads(subprocess.check_output(command,input=(json.dumps(request)+'\n').encode(),env=env,timeout=15).splitlines()[0])
             assert result['ok'] and result['result']['read_only'] and 'BEFORE_COLD_RESTART' in result['result']['text'],'saved screen API did not return historical text'
             a.all_frames=[];a.action('pane-target:0:saved-previous')
@@ -1529,7 +1287,7 @@ GLib.MainLoop().run()
             resumed=a.snapshot()['project_state']['terminal'];new_receipt=screens/('p'+str(resumed)+'.launch.json')
             wait(lambda:new_receipt.exists(),'cold resume did not consume its launch intent')
             assert new_receipt.stat().st_mode&0o777==0o600
-            print(json.dumps(dict(result='PASS',ssh=args.ssh,cells=args.cells,native_source_recovery_confirmed=args.native_sources,cold_runtime_restored=True,split_layout_restored=True,styled_unicode_screen=True,previous_process_screen=True,archived_cursor_restored=True,clock_correction_safe=True,saved_commands_not_restarted=True,consumed_intents_not_replayed=True,cold_conversation_resume=True,invalid_archive_reported=True,corrupt_current_repaired=True,metadata_only_preview_changes=True,pause_clear_resume=True,review_is_read_only=True,independent_frontends=True,new_shell_input=True,unrelated_source_preserved=True)))
+            print(json.dumps(dict(result='PASS',cells=args.cells,native_source_recovery_confirmed=args.native_sources,cold_runtime_restored=True,split_layout_restored=True,styled_unicode_screen=True,previous_process_screen=True,archived_cursor_restored=True,clock_correction_safe=True,saved_commands_not_restarted=True,consumed_intents_not_replayed=True,cold_conversation_resume=True,invalid_archive_reported=True,corrupt_current_repaired=True,metadata_only_preview_changes=True,pause_clear_resume=True,review_is_read_only=True,independent_frontends=True,new_shell_input=True,unrelated_source_preserved=True)))
             raise SystemExit(0)
         if args.narrow:
             def menu(title):return wait(lambda:(m if (m:=a.snapshot().get('context_menu')) and m['title']==title else None),'missing '+title)
@@ -1541,7 +1299,9 @@ GLib.MainLoop().run()
             def visible_field(index):
                 if args.cells:
                     text='\n'.join(a.snapshot().get('cells_screen') or [])
-                    return 'Field '+str(index+1) in text or a.snapshot()['viewport']['rows']>=24
+                    return ('Field '+str(index+1) in text
+                            or (index==0 and 'Local folder path' in text)
+                            or a.snapshot()['viewport']['rows']>=24)
                 return any(h['action']=='modal:field:'+str(index) for h in actions())
             def fill(index,text):
                 a.action('modal:field:'+str(index));wait(lambda:a.snapshot().get('modal_field')==index and visible_field(index),'focused field was hidden')
@@ -1565,11 +1325,8 @@ GLib.MainLoop().run()
             a.shortcut('char:t',1);m=menu('Terminal tabs')
             a.action('menu:item:'+str(next(i for i,item in enumerate(m['items']) if item['action']=='terminal:0')))
             wait(lambda:a.snapshot()['active']==0 and not a.snapshot().get('context_menu'),'compact tab picker did not restore original terminal')
-            # The last field of the five-field machine form is reachable and visible.
-            a.shortcut('char:m',1);menu('Machines');a.key('enter');wait(lambda:a.snapshot().get('modal_open'),'machine form missing')
-            for index,value in enumerate(['Narrow 界','proof','', 'starflux','remote-workspace']):fill(index,value)
-            a.accept();menu('SSH machine');assert a.snapshot()['machine_profile']['workspace']=='remote-workspace'
-            a.action('machines:remove');menu('Machines');a.key('escape');wait(lambda:not a.snapshot().get('context_menu'),'machine menu did not close')
+            a.shortcut('char:m',1);menu('STAR/PORT')
+            a.key('escape');wait(lambda:not a.snapshot().get('context_menu'),'connection menu did not close')
             # Project selection and recovery are accessible without opening a sidebar.
             a.shortcut('char:p',1);m=menu('Projects');assert m['items'][-1]['action']=='project:new'
             a.action('menu:item:'+str(next(i for i,item in enumerate(m['items']) if item['action']=='project:extra-a')));wait(lambda:a.snapshot()['active_project']=='extra-a' and a.snapshot()['panes'][0].get('pid'),'compact project picker failed')
@@ -1587,13 +1344,12 @@ GLib.MainLoop().run()
                 return ''.join(n.get('text','') for c in a.scene['components'] if c['kind']=='surface' for n in c['surface'].get('nodes',[]))
             wait(lambda:'narrow-file-15.txt' in visible_text(),'compact Git list could not scroll to its last file')
             a.key('escape');wait(lambda:not a.snapshot().get('git_open'),'Git did not close')
-            # Normal forms keep the caret and buttons on-screen while traversing every field.
+            # Folder selection only needs one local path, including on a narrow display.
             a.shortcut('char:a');wait(lambda:a.snapshot().get('modal_open'),'project form missing')
-            for index,value in enumerate(['new-narrow-project','local',str(tmp)+'/long-世界-directory-name']):fill(index,value)
-            a.key('pageup');wait(lambda:a.snapshot()['modal_field']==1 and visible_field(1),'previous field paging failed')
-            a.key('pagedown');wait(lambda:a.snapshot()['modal_field']==2 and visible_field(2),'next field paging failed')
-            a.key('escape');wait(lambda:not a.snapshot().get('modal_open'),'project dialog did not cancel')
-            assert not (tmp/'data/starflux/projects/new-narrow-project.json').exists()
+            folder=tmp/'long-世界-directory-name'
+            fill(0,str(folder))
+            a.key('escape');wait(lambda:not a.snapshot().get('modal_open'),'folder dialog did not cancel')
+            assert not folder.exists()
             # Session picker can create, navigate, default and open in the compact viewport.
             a.shortcut('char:s');manager=wait(lambda:a.snapshot().get('session_manager'),'compact session picker missing')
             wait(lambda:not a.snapshot()['session_manager']['status'].startswith('Loading'),'session picker did not load')
@@ -1603,9 +1359,26 @@ GLib.MainLoop().run()
             wait(lambda:(m:=a.snapshot().get('session_manager')) and m['query']=='base' and m['cursor']==3,'session query caret did not follow editing')
             a.key('char:e',2);a.key('char:u',2)
             a.key('char:n',2);wait(lambda:a.snapshot().get('modal_open') and not a.snapshot().get('session_manager'),'new session form missing')
-            fill(0,'Narrow session');fill(1,str(tmp));a.accept()
+            # Use a sibling folder so the earlier repository stays independent.
+            compact_root=tmp/'compact'
+            for i in range(12):
+                (compact_root/f'module-{i:02}'/'.git').mkdir(parents=True)
+            fill(0,'Narrow session');fill(1,str(compact_root));a.accept()
             opened=wait(lambda:(s if (s:=a.snapshot()).get('session_id')!='base' and s.get('panes') and s['panes'][0].get('pid') else None),'small session creation failed')
             new_pid=opened['panes'][0]['pid']
+            # On a narrow screen the project grid stays bounded and searchable.
+            a.shortcut('char:P',1)
+            grid=wait(lambda:a.snapshot().get('project_browser'),'compact project grid missing')
+            assert grid['total']==12 and 0<len(grid['items'])==grid['capacity']<12,grid
+            assert not any(r['id'].startswith('folder-child:') for r in a.snapshot()['categories']['rows'])
+            a.key('pagedown')
+            wait(lambda:a.snapshot()['project_browser']['start']>0,'compact project paging failed')
+            a.paste('MODULE-11')
+            wait(lambda:a.snapshot()['project_browser']['items']==['module-11'],'compact project search failed')
+            a.key('escape')
+            wait(lambda:not a.snapshot().get('modal_open'),'compact project grid did not close')
+            assert a.snapshot()['panes'][0]['pid']==new_pid and len(a.snapshot()['sessions'])==1
+            runpy.run_path(str(root/'scripts/test-project-sidebar.py'))['check'](a,wait,args.cells)
             a.shortcut('char:s');wait(lambda:(m:=a.snapshot().get('session_manager')) and not m['status'].startswith('Loading'),'second session picker missing')
             a.key('end');a.key('home');a.key('down');a.key('up')
             a.key('char:d',2);wait(lambda:a.snapshot()['session_manager']['selected_default'],'default control failed in compact picker')
@@ -1624,7 +1397,7 @@ GLib.MainLoop().run()
             a.resize(120,40,1200,800)
             assert a.snapshot()['project_state']['pane_tree']==tree
             assert a.snapshot()['viewport']['width']==1200 and b.snapshot()['active_project']==name
-            print(json.dumps(dict(result='PASS',ssh=args.ssh,cells=args.cells,compact_terminal_input=True,all_controls_reachable=True,project_tab_pickers=True,focused_fields_visible=True,unicode_editing=True,compact_sessions=True,independent_viewports=True,processes_preserved=True)))
+            print(json.dumps(dict(result='PASS',cells=args.cells,compact_terminal_input=True,all_controls_reachable=True,project_tab_pickers=True,focused_fields_visible=True,unicode_editing=True,compact_sessions=True,compact_project_grid=True,independent_viewports=True,processes_preserved=True)))
             raise SystemExit(0)
         if args.notifications:
             import uuid
@@ -1651,106 +1424,6 @@ GLib.MainLoop().run()
                 return [json.loads(line) for line in p.read_text().splitlines()] if p.exists() else []
             wait(lambda:a.snapshot()['panes'][0].get('agent_pid'),'fixture agent identity missing')
             first=report_for(name,'conversation-café-界')
-            if args.ssh_notification_client:
-                publish(name,first,'completed')
-                remote_helper=tmp/'notification SSH helper'
-                checked=tmp/'remote-attention-polled'
-                remote_helper.write_text(
-                    '#!/usr/bin/python3\nimport json, os, subprocess, sys\nfrom pathlib import Path\n'
-                    f"args = {[str(app)]!r} + sys.argv[1:]\n"
-                    f"env = {{**os.environ, **{ {k:env[k] for k in ('XDG_RUNTIME_DIR','XDG_DATA_HOME','XDG_CONFIG_HOME','TMUX_TMPDIR','SHELL','PATH')}!r}}}\n"
-                    "result = subprocess.run(args,env=env,capture_output=True) if '--api' in args else None\n"
-                    "if result is None: os.execve(args[0],args,env)\n"
-                    f"if result.returncode==0 and any('ssh-attention' in arg for arg in args) and json.loads(result.stdout).get('ok'): Path({str(checked)!r}).touch()\n"
-                    "sys.stdout.buffer.write(result.stdout);sys.stderr.buffer.write(result.stderr)\n"
-                    "raise SystemExit(result.returncode)\n"
-                )
-                remote_helper.chmod(0o700)
-                client=tmp/'presentation';client.mkdir(mode=0o700)
-                local_config=client/'config/starflux';local_config.mkdir(mode=0o700,parents=True)
-                local_settings=api('notifications.settings')['settings']
-                local_settings.update(delivery='system',suppress_active=True)
-                (local_config/'notifications.json').write_text(json.dumps(local_settings))
-                presenter_env={**env,'XDG_CONFIG_HOME':str(client/'config'),
-                               'XDG_DATA_HOME':str(client/'data'),'TERM':'xterm-256color'}
-                identity='v-local-notifications'
-                ssh_profile=tmp/'notification-ssh-config'
-                ssh_profile.write_text(
-                    f'Host proof\n HostName 127.0.0.1\n Port {port}\n User {getpass.getuser()}\n'
-                    f' IdentityFile {tmp}/client\n IdentitiesOnly yes\n BatchMode yes\n'
-                    f' StrictHostKeyChecking yes\n UserKnownHostsFile {tmp}/known_hosts\n'
-                )
-                argv=[str(app),'--ssh','proof','--ssh-config',str(ssh_profile),
-                      '--remote-executable',str(remote_helper),'--workspace',name,
-                      '--frontend',identity,'--cells','--ssh-notifications']
-                master,slave=pty.openpty()
-                termios.tcsetwinsize(slave,(32,100))
-                presenter=subprocess.Popen(argv,stdin=slave,stdout=slave,stderr=(tmp/'notification-presenter.log').open('w'),
-                                           env=presenter_env,start_new_session=True)
-                processes.append(presenter)
-                reporting=threading.Event()
-                def drain_presenter():
-                    tail=b''
-                    try:
-                        while chunk:=os.read(master,65536):
-                            tail+=chunk
-                            if b'\x1b[?1004h' in tail:
-                                reporting.set()
-                            tail=tail[-8:]
-                    except OSError:pass
-                threading.Thread(target=drain_presenter,daemon=True).start()
-                try:
-                    def forwarded_focus(expected):
-                        focus=api('attention.forward',dict(workspace=name,frontend=identity))['focus']
-                        return focus if focus and focus['focused'] is expected else None
-                    wait(checked.exists,'SSH presenter did not establish an attention baseline',timeout=20)
-                    wait(lambda:forwarded_focus(False),'SSH frontend focus record missing')
-                    wait(reporting.is_set,'SSH presenter did not enable terminal focus reporting')
-                    def focus_event(expected):
-                        next_send=0
-                        def sample():
-                            nonlocal next_send
-                            focus=forwarded_focus(expected)
-                            if focus: return focus
-                            if time.monotonic() >= next_send:
-                                tty.setraw(slave,termios.TCSANOW)
-                                os.write(master,b'\x1b[I' if expected else b'\x1b[O')
-                                next_send=time.monotonic()+.25
-                            return None
-                        return wait(sample,'SSH presenter did not forward the terminal focus event')
-                    focused=focus_event(True)
-                    assert focused['project']==name and focused['pane']==0
-                    api('attention.forward',dict(workspace='extra-a',frontend=identity),ok=False)
-                    publish(name,first,'working');publish(name,first,'needs_input')
-                    def suppressed():
-                        for path in (client/'data/starflux/notifications').glob('ssh-*.json'):
-                            try:
-                                if any(record['outcome']=='suppressed_active' for record in json.loads(path.read_text()).values()):
-                                    return True
-                            except (OSError,ValueError): pass
-                        return False
-                    wait(suppressed,'focused SSH pane was not suppressed',timeout=20)
-                    assert calls()==[],'SSH presenter delivered a focused or older item'
-                    focus_event(False)
-                    publish(name,first,'working');publish(name,first,'waiting_for_approval')
-                    wait(lambda:len(calls())==1,'new remote approval did not reach the local helper',timeout=20)
-                    assert any('Approval requested' in arg for arg in calls()[0]),calls()
-                    time.sleep(4.5)
-                    assert len(calls())==1,'a subsequent poll duplicated desktop delivery'
-                    subprocess.run([str(app),'--workspace',name,'--frontend',identity,
-                                    '--action','project:extra-a'],env=env,check=True,capture_output=True)
-                    wait(lambda:(forwarded_focus(False) or {}).get('project')=='extra-a',
-                         'forwarding did not follow the selected project')
-                    assert alive(original_pid)
-                    print(json.dumps(dict(result='PASS',ssh_desktop_forwarding=True,focused_pane_suppression=True,
-                                          follows_selected_project=True,
-                                          old_items_skipped=True,duplicate_suppressed=True,original_process_preserved=True)))
-                finally:
-                    subprocess.run([str(app),'--workspace',name,'--frontend',identity,'--close'],env=env,capture_output=True)
-                    if presenter.poll() is None:
-                        presenter.terminate();presenter.wait(timeout=5)
-                    os.close(master);os.close(slave)
-                raise SystemExit(0)
             old_settings=api('notifications.settings')['settings']
             assert old_settings['delivery']=='in_app'
             configure(delivery='system',suppress_active=True)
@@ -1853,11 +1526,6 @@ GLib.MainLoop().run()
             a.action('attention:option:active');wait(lambda:'settings changed' in a.snapshot().get('status','').lower(),'stale notification settings UI overwrote a newer edit')
             assert api('notifications.settings')['settings']['revision']==newer['revision']
             a.action('attention:retention');wait(lambda:a.snapshot().get('modal_open'),'retention form missing');a.key('escape');wait(lambda:not a.snapshot().get('modal_open'),'retention dialog did not cancel')
-            if args.ssh:
-                request=json.dumps(dict(version=1,id='remote-capability',method='notifications.settings',params={}))
-                command=['env',*[k+'='+v for k,v in env.items() if k in ('XDG_RUNTIME_DIR','XDG_DATA_HOME','XDG_CONFIG_HOME','PATH')],str(app),'--api',request]
-                remote=json.loads(subprocess.check_output(ssh_args+[shlex.join(command)]))
-                assert not remote['result']['system']['available'] and 'SSH' in remote['result']['system']['reason'],'SSH controller advertised notification delivery to the remote desktop'
             # Corrupt configuration never prevents lifecycle reports, nor silently replaces user settings.
             settings_path=tmp/'config/starflux/notifications.json';prior=settings_path.read_bytes();settings_path.write_text('{broken')
             publish(name,first,'working');publish(name,first,'waiting_for_approval')
@@ -1882,484 +1550,7 @@ GLib.MainLoop().run()
                 native=[json.loads(line) for line in (tmp/'native-notifications').read_text().splitlines()]
                 assert len(native)==6 and all(n['app']=='STAR/FLUX' and n['title'].startswith('STAR/FLUX') for n in native),native
             assert alive(original_pid) and a.process.poll() is None and b.process.poll() is None
-            print(json.dumps(dict(result='PASS',ssh=args.ssh,cells=args.cells,native_dbus_service=args.notification_service,paginated_inbox=True,unicode_inbox_search=True,read_history=True,per_frontend_filters=True,state_source_session_filters=True,guarded_mark_read=True,desktop_deduplication=True,active_pane_suppression=True,helper_failure_visible=True,retention_bounds=True,conversation_identity_preserved=True,processes_preserved=True)))
-            raise SystemExit(0)
-        if args.machines:
-            import uuid
-            def api(method,params=None,write=False,ok=True,machine=None):
-                request=dict(version=1,id='machine-proof',method=method,params=params or {},deadline_ms=35000)
-                if write:request['operation_id']=str(uuid.uuid4())
-                command=[str(app),'--api',json.dumps(request)]
-                if machine:command+=['--machine',machine]
-                response=json.loads(subprocess.check_output(command,env=env,stderr=subprocess.PIPE))
-                assert response['ok']==ok,response
-                return response['result'] if ok else response['error']
-            def menu(title):return wait(lambda:(m if (m:=a.snapshot().get('context_menu')) and m['title']==title else None),'missing '+title)
-            def fill(index,text):
-                a.action('modal:field:'+str(index));wait(lambda:a.snapshot().get('modal_field')==index,'field did not focus');a.key('char:e',2);a.key('char:u',2);a.paste(text)
-            assert api('machines.list')['machines']==[]
-            # An installed helper with a path containing spaces, under private SSH environment.
-            wrapper=tmp/'workspace helper'
-            # SSH sessions start with the host's default PATH. Keep the test's own
-            # PATH so the helper drives the same tmux as the controller (a Nix
-            # shell's tmux cannot be reached by a different system tmux).
-            wrapper.write_text('#!/usr/bin/python3\nimport os,sys,json\nfrom pathlib import Path\nos.environ["PATH"]='+repr(os.environ.get('PATH',''))+'\nwith Path('+repr(str(tmp/'machine-invocations'))+').open("a") as f:f.write(json.dumps(sys.argv[1:])+"\\n")\nos.execv('+repr(str(app))+',['+repr(str(app))+',*sys.argv[1:]])\n');wrapper.chmod(0o700)
-            a.shortcut('char:m',1);menu('Machines')
-            a.key('enter');wait(lambda:a.snapshot().get('modal_open'),'machine onboarding missing')
-            for i,value in enumerate(['Build machine 界','proof',str(host_config),str(wrapper),name]):fill(i,value)
-            a.accept();menu('SSH machine')
-            saved=api('machines.list')['machines'][0]
-            assert saved['label']=='Build machine 界' and saved['workspace']==name
-            assert (tmp/'config/starflux/machines.json').stat().st_mode&0o777==0o600
-            a.action('machines:test')
-            checked=wait(lambda:a.snapshot().get('machine_checks',{}).get(saved['id']),'connection probe missing',timeout=35)
-            assert checked['connected'] and checked['project_terminals_ready'] and checked['workspace_api_ready'],checked
-            assert (tmp/'machine-invocations').exists(),'probe did not invoke the remote helper'
-            # Two profiles use independent controllers and private data roots.
-            isolated=tmp/'second-controller'
-            isolated.mkdir(mode=0o700)
-            for directory in ('runtime','tmux'):
-                (isolated/directory).mkdir(mode=0o700)
-            second_env={**env,'XDG_RUNTIME_DIR':str(isolated/'runtime'),
-                        'XDG_DATA_HOME':str(isolated/'data'),'XDG_CONFIG_HOME':str(isolated/'config'),
-                        'TMUX_TMPDIR':str(isolated/'tmux')}
-            second_wrapper=tmp/'second workspace helper'
-            reject_prepare=tmp/'reject-remote-prepare'
-            hold_switch=tmp/'hold-switch'
-            switch_started=tmp/'switch-started'
-            switch_checked=tmp/'switch-checked'
-            second_command=shlex.join(['env',*[key+'='+second_env[key] for key in
-                ('XDG_RUNTIME_DIR','XDG_DATA_HOME','XDG_CONFIG_HOME','TMUX_TMPDIR','SHELL','PATH') if key in second_env],str(app)])
-            second_wrapper.write_text('#!/bin/sh\n'
-                + 'if [ "$1" = --prepare-pane-launch ] && [ -f '+shlex.quote(str(reject_prepare))
-                + ' ]; then echo "private destination failed after preflight" >&2; exit 2; fi\n'
-                + 'case "$1:$2" in --api:*machine-switch*) if [ -f '+shlex.quote(str(hold_switch))
-                + ' ]; then touch '+shlex.quote(str(switch_started))
-                + '; while [ -f '+shlex.quote(str(hold_switch))+' ]; do sleep .05; done; '
-                + second_command+' "$@"; result=$?; touch '+shlex.quote(str(switch_checked))
-                + '; exit "$result"; fi;; esac\n'
-                + 'exec '+second_command+' "$@"\n')
-            second_wrapper.chmod(0o700)
-            second=api('machines.save',dict(label='Second controller',target='proof',ssh_config=str(host_config),
-                                           remote_executable=str(second_wrapper)),write=True)
-            broken_page=api('machines.save',dict(label='Unavailable controller',target='proof',ssh_config=str(host_config),
-                                                remote_executable=str(tmp/'missing-agent-helper')),write=True)
-            second_project=None
-            try:
-                second_session=api('sessions.create',dict(name='Independent controller',directory=str(tmp)),
-                                   write=True,machine=second['id'])
-                second_project=second_session['project']
-                def agent_overview():
-                    pages=api('machines.agents',dict(machines=[saved['id'],second['id'],broken_page['id']]))
-                    hosts={entry['machine']:entry for entry in pages['machines']}
-                    assert 'error' in hosts[broken_page['id']],hosts
-                    first=hosts[saved['id']]['page']['agents']
-                    other=hosts[second['id']]['page']['agents']
-                    return first and other and (first,other)
-                try:first,other=wait(agent_overview,'independent controller agents not found',timeout=45)
-                except AssertionError:
-                    print(json.dumps(dict(agent_pages=api('machines.agents',dict(machines=[saved['id'],second['id'],broken_page['id']])))),flush=True)
-                    for label,call in [('remote_first',lambda:api('panes.get',dict(project=name,pane=1),machine=saved['id'])),
-                                       ('local_first',lambda:api('panes.get',dict(project=name,pane=1))),
-                                       ('remote_live',lambda:api('agents.live',dict(),machine=saved['id']))]:
-                        try:print(json.dumps({label:call()})[:3000],flush=True)
-                        except Exception as error:print(label,'failed',error,flush=True)
-                    raise
-                assert any(row['project']==name and row['harness']=='codex' for row in first),first
-                assert [row['project'] for row in other]==[second_project],other
-                assert second_project not in [row['project'] for row in first]
-                removed_identity=str(uuid.uuid4())
-                surviving,missing=api('machines.agents',dict(machines=[second['id'],removed_identity]))['machines']
-                assert surviving['machine']==second['id'] and [row['project'] for row in surviving['page']['agents']]==[second_project]
-                assert missing==dict(machine=removed_identity,error='Saved machine not found'),missing
-                a.action('machines:list')
-                all_machines=menu('Machines')
-                assert any(item['action']=='machines:agents:0:0' for item in all_machines['items'])
-                a.action('machines:agents:0:0')
-                def rendered_agents():
-                    current=a.snapshot().get('context_menu') or {}
-                    labels=[item['label'] for item in current.get('items',[])]
-                    return current.get('title')=='Agents on saved machines' and any(
-                        'Independent controller · pane 1 · codex' in label for label in labels
-                    ) and any('SSH agent query failed' in label for label in labels)
-                wait(rendered_agents,'combined agent menu did not render both data and host errors',timeout=20)
-                items=a.snapshot()['context_menu']['items']
-                agent_row=next(item for item in items if item['label'].startswith('Independent controller · pane 1'))
-                copies=len(a.clipboards)
-                a.action(agent_row['action'])
-                wait(lambda:len(a.clipboards)>copies,'agent row did not copy its workspace command')
-                first_epoch=other[0]['epoch']
-                assert first_epoch
-                assert shlex.split(a.clipboards[-1])==[
-                    'starflux','--machine',second['id'],'--workspace',second_project,'--focus-pane','1',
-                    '--focus-pane-epoch',first_epoch,'--cells' if args.cells else '--graphical',
-                ]
-                a.action('machines:entry:'+second['id'])
-                details=menu('SSH machine')
-                scoped_action=next(item['action'] for item in details['items'] if item['label']=='Agents on this machine')
-                a.action(scoped_action)
-                def scoped_agents():
-                    current=a.snapshot().get('context_menu') or {}
-                    labels=[item['label'] for item in current.get('items',[])]
-                    return (current if any(item['action']==scoped_action for item in current.get('items',[]))
-                            and any('Independent controller · pane 1 · codex' in label for label in labels) else None)
-                scoped=wait(scoped_agents,'saved machine agent view did not render',timeout=20)
-                assert all(item['action'].startswith('machines:agent-workspace:'+second['id']+':')
-                           for item in scoped['items'] if item['action'].startswith('machines:agent-workspace:')),scoped
-                assert not any(item['label'].startswith(('SSH agent query failed','Next machines'))
-                               for item in scoped['items']),scoped
-                refresh=next(item['action'] for item in scoped['items'] if item['label']=='Refresh agent status')
-                assert refresh==scoped_action
-                a.action(refresh)
-                wait(scoped_agents,'saved machine agent view did not refresh',timeout=20)
-                for pane in range(2,10):
-                    api('panes.create',dict(project=second_project,label='Agent '+str(pane)),write=True,machine=second['id'])
-                a.action(refresh)
-                scoped_api=api('agents.live',dict(project=second_project,session=second_session['session'],
-                                                  offset=8,limit=1),machine=second['id'])
-                assert scoped_api['next_offset'] is None and [
-                    (row['project'],row['pane']) for row in scoped_api['agents']]==[(second_project,9)],scoped_api
-                filtered_hosts=api('machines.agents',dict(machines=[saved['id'],second['id'],broken_page['id']],
-                    session=second_session['session'],offset=8,limit=1))['machines']
-                by_id={host['machine']:host for host in filtered_hosts}
-                assert by_id[second['id']]['page']==scoped_api,by_id[second['id']]
-                assert by_id[saved['id']]['page']==dict(agents=[],warnings=[],next_offset=None)
-                assert 'error' in by_id[broken_page['id']]
-                scoped_host=api('machines.agents',dict(machines=[second['id']],project=second_project,
-                                                       offset=8,limit=1))['machines'][0]
-                assert scoped_host['page']==scoped_api,scoped_host
-                empty=api('agents.live',dict(project=second_project,session='another-session'),
-                          machine=second['id'])
-                assert empty==dict(agents=[],warnings=[],next_offset=None),empty
-                next_page=wait(lambda:next((item['action'] for item in
-                    (a.snapshot().get('context_menu') or {}).get('items',[]) if item['label']=='Next pane page'),None),
-                    'machine-specific next page missing',timeout=20)
-                assert next_page==scoped_action.rsplit(':',1)[0]+':8'
-                a.action('machines:agents:0:0')
-                direct_page=wait(lambda:next((item['action'] for item in
-                    (a.snapshot().get('context_menu') or {}).get('items',[])
-                    if item['label']=='More agents on Second controller'),None),
-                    'combined overview had no direct machine continuation',timeout=20)
-                assert direct_page==next_page+':0:0'
-                a.action(direct_page)
-                wait(lambda:any('Independent controller · pane 9 · codex' in item['label'] for item in
-                     (a.snapshot().get('context_menu') or {}).get('items',[])),
-                     'second page of the selected machine did not render',timeout=20)
-                ninth=next(item for item in a.snapshot()['context_menu']['items']
-                           if item['label'].startswith('Independent controller · pane 9 · codex'))
-                machine_page=a.snapshot()['context_menu']['items']
-                assert next(item['action'] for item in machine_page if item['label']=='Refresh agent status')==direct_page
-                back=next(item['action'] for item in machine_page if item['label']=='Back to combined agents')
-                assert back=='machines:agents:0:0'
-                a.action(back)
-                wait(rendered_agents,'back did not restore the combined view',timeout=20)
-                a.action(direct_page)
-                wait(lambda:any(item['action']==ninth['action'] for item in
-                     (a.snapshot().get('context_menu') or {}).get('items',[])),
-                     'return to the machine pane page failed',timeout=20)
-                copies=len(a.clipboards)
-                a.action(ninth['action'])
-                wait(lambda:len(a.clipboards)>copies,'pane 9 launch command was not copied')
-                launch_ninth=shlex.split(a.clipboards[-1])
-                ninth_target=api('panes.get',dict(project=second_project,pane=9),machine=second['id'])
-                ninth_pid=ninth_target['status']['pid']
-                ninth_epoch=ninth_target['epoch']
-                assert launch_ninth[-5:-1]==['--focus-pane','9','--focus-pane-epoch',ninth_epoch]
-                check_startup(second_project,ninth_pid,machine=second['id'],focus=9,
-                              controller_env=second_env,focus_epoch=ninth_epoch)
-                missing=subprocess.run([str(app),'--machine',second['id'],'--workspace',second_project,
-                                        '--frontend','v-missing-pane','--cells','--focus-pane','32'],
-                                       env=env,capture_output=True,timeout=15)
-                assert missing.returncode and b'Requested pane no longer exists' in missing.stderr,missing
-                assert not (Path(second_env['XDG_RUNTIME_DIR'])/'starflux/v-missing-pane.frontend.json').exists()
-                switch_identity='v-machine-switch-proof'
-                presenter_master,presenter_slave=pty.openpty()
-                termios.tcsetwinsize(presenter_slave,(35,100))
-                presenter=subprocess.Popen([str(app),'--cells','--workspace',name,'--frontend',switch_identity],
-                                           stdin=presenter_slave,stdout=presenter_slave,
-                                           stderr=(tmp/'machine-switch-presenter.log').open('w'),
-                                           env={**env,'TERM':'xterm-256color'},start_new_session=True)
-                os.close(presenter_slave);processes.append(presenter)
-                remote_rendered=threading.Event()
-                local_rendered_after_return=threading.Event()
-                def origin_text():
-                    found=re.findall(r'SESSION_PROOF_PID=[0-9]+',api('panes.capture',dict(project=name,pane=1))['text'])
-                    return found[-1] if found else None
-                origin_marker=wait(origin_text,'the local pane did not print its marker').encode()
-                # The pane's top process may be a shell wrapper whose child prints
-                # the marker (some /bin/sh implementations fork the last command),
-                # so read the marker pane 9 actually shows.
-                def ninth_marker():
-                    text=api('panes.capture',dict(project=second_project,pane=9),machine=second['id'])['text']
-                    found=re.findall(r'SESSION_PROOF_PID=[0-9]+',text)
-                    return found[-1] if found else None
-                marker=wait(ninth_marker,'pane 9 did not print its marker').encode()
-                switch_output=[0,b'']
-                def drain_switch():
-                    tail=b''
-                    try:
-                        while chunk:=os.read(presenter_master,65536):
-                            switch_output[0]+=len(chunk);switch_output[1]=(switch_output[1]+chunk)[-6000:]
-                            tail+=chunk
-                            if remote_rendered.is_set() and origin_marker in tail:
-                                local_rendered_after_return.set()
-                            if marker in tail:remote_rendered.set()
-                            tail=tail[-64:]
-                    except OSError:pass
-                threading.Thread(target=drain_switch,daemon=True).start()
-                switch_state=state/(switch_identity+'.state.json')
-                def local_snapshot():
-                    try:return json.loads(switch_state.read_text())
-                    except (OSError,ValueError):return {}
-                def act_switch(action):
-                    subprocess.run([str(app),'--workspace',name,'--frontend',switch_identity,'--action',action],
-                                   env=env,check=True,capture_output=True)
-                remote_state=Path(second_env['XDG_RUNTIME_DIR'])/'starflux'
-                prior=set(remote_state.glob('*.frontend.json'))
-                try:
-                    wait(lambda:local_snapshot().get('viewport'),'local presenter did not attach')
-                    local_controller=local_snapshot()['controller_pid']
-                    act_switch('machines:switch-agent:'+second['id']+':'+second['revision']+':'+second_project+':32')
-                    wait(lambda:'remote pane is unavailable' in local_snapshot().get('status',''),
-                         'a missing destination did not preserve the local view')
-                    act_switch(scoped_action)
-                    opt=wait(lambda:next((item['action'] for item in (local_snapshot().get('context_menu') or {}).get('items',[])
-                                         if item['action'].startswith('machines:switch-agent:')),None),
-                             'local presenter did not offer machine switching')
-                    stale_switch=ninth['action'].replace('machines:agent-workspace:', 'machines:switch-agent:',1).rsplit(':',1)[0]+':obsolete'
-                    act_switch(stale_switch)
-                    wait(lambda:'Requested pane generation changed' in local_snapshot().get('status',''),
-                         'stale same-window pane action did not preserve the local view')
-                    assert presenter.poll() is None and local_snapshot()['controller_pid']==local_controller
-                    hold_switch.touch()
-                    act_switch(ninth['action'].replace('machines:agent-workspace:', 'machines:switch-agent:',1))
-                    wait(switch_started.exists,'private destination check did not start')
-                    wait(lambda:any(item['action']=='machines:cancel-switch' for item in
-                                     (local_snapshot().get('context_menu') or {}).get('items',[])),
-                         'pending destination check did not offer cancellation')
-                    act_switch('machines:cancel-switch')
-                    wait(lambda:local_snapshot().get('status')=='Machine switch canceled','cancel did not close the check')
-                    hold_switch.unlink()
-                    wait(switch_checked.exists,'canceled probe did not finish')
-                    time.sleep(.35)
-                    assert presenter.poll() is None and local_snapshot()['controller_pid']==local_controller
-                    assert set(remote_state.glob('*.frontend.json'))==prior,'canceled action opened a remote view'
-                    act_switch(ninth['action'].replace('machines:agent-workspace:', 'machines:switch-agent:',1))
-                    def switched():
-                        for path in set(remote_state.glob('*.frontend.json'))-prior:
-                            view=json.loads(path.read_text());identity=view['id']
-                            try:status=json.loads((remote_state/(identity+'.state.json')).read_text())
-                            except (OSError,ValueError):continue
-                            if status.get('active_project')==second_project and status.get('active')==8:
-                                return identity
-                    try:
-                        target_identity=wait(switched,'presenter did not switch controllers',timeout=25)
-                    except AssertionError:
-                        snap=local_snapshot()
-                        print(json.dumps(dict(local_status=snap.get('status'),history=snap.get('history'),
-                                              marker=(state/(switch_identity+'.machine-switch.json')).exists(),
-                                              presenter=presenter.poll())),flush=True)
-                        raise
-                    try:wait(remote_rendered.is_set,'the same terminal did not render the remote process',timeout=45)
-                    except AssertionError:
-                        snap=local_snapshot()
-                        try:remote_view=json.loads((remote_state/(target_identity+'.state.json')).read_text())
-                        except (OSError,ValueError):remote_view={}
-                        print(json.dumps(dict(switch_history=snap.get('history'),target=target_identity,
-                                              presenter=presenter.poll(),output_bytes=switch_output[0],
-                                              output_tail=switch_output[1].decode('utf-8','replace')[-3000:],
-                                              remote_status=remote_view.get('status'),remote_active=remote_view.get('active'),
-                                              remote_terminals=[(t.get('pane'),t.get('text','')[-300:]) for t in remote_view.get('direct_terminals',[])],
-                                              expected_marker=marker.decode(),
-                                              presenter_log=(tmp/'machine-switch-presenter.log').read_text()[-2000:])),flush=True)
-                        raise
-                    assert presenter.poll() is None and alive(original_pid) and alive(ninth_pid)
-                    assert a.snapshot()['active_project']==name
-                    def remote_action(action):
-                        subprocess.run([str(app),'--workspace',second_project,'--frontend',target_identity,'--action',action],
-                                       env=second_env,check=True,capture_output=True)
-                    remote_action('machines:list')
-                    def return_option():
-                        try:current=json.loads((remote_state/(target_identity+'.state.json')).read_text())
-                        except (OSError,ValueError):return None
-                        return next((item for item in (current.get('context_menu') or {}).get('items',[])
-                                     if item['action']=='machines:return-local'),None)
-                    option=wait(return_option,'machine menu did not offer return to local view')
-                    assert option['label']=='Return to local view'
-                    # The remote view offers this computer's saved machines and switches
-                    # straight to one; the original local view stays the return target.
-                    def local_machine_option():
-                        try:current=json.loads((remote_state/(target_identity+'.state.json')).read_text())
-                        except (OSError,ValueError):return None
-                        return next((item for item in (current.get('context_menu') or {}).get('items',[])
-                                     if item['action'].startswith('machines:switch-local:'+saved['id']+':')),None)
-                    direct=wait(local_machine_option,'remote view did not offer the machines saved on this computer')
-                    assert direct['label'].startswith('Switch to Build machine 界'),direct
-                    first_prior=set(state.glob('*.frontend.json'))
-                    local_rendered_after_return.clear()
-                    remote_action(direct['action'])
-                    def direct_switched():
-                        for path in set(state.glob('*.frontend.json'))-first_prior:
-                            view=json.loads(path.read_text())
-                            if view.get('workspace')==name and view['id']!=switch_identity:return view['id']
-                    direct_identity=wait(direct_switched,'remote view did not switch directly to the other machine',timeout=40)
-                    wait(local_rendered_after_return.is_set,'the direct switch did not render the other machine',timeout=45)
-                    assert presenter.poll() is None and alive(original_pid) and alive(ninth_pid)
-                    def direct_action(action):
-                        subprocess.run([str(app),'--workspace',name,'--frontend',direct_identity,'--action',action],
-                                       env=env,check=True,capture_output=True)
-                    direct_action('machines:list')
-                    def direct_return_option():
-                        try:current=json.loads((state/(direct_identity+'.state.json')).read_text())
-                        except (OSError,ValueError):return None
-                        return next((item for item in (current.get('context_menu') or {}).get('items',[])
-                                     if item['action']=='machines:return-local'),None)
-                    option=wait(direct_return_option,'the directly switched view lost its return to the local view')
-                    direct_action(option['action'])
-                    def returned():
-                        snap=local_snapshot()
-                        return snap.get('controller_pid') not in (None,local_controller) and snap.get('active_project')==name and snap.get('panes',[{}])[0].get('pid')==original_pid
-                    wait(returned,'detaching from the machine did not restore the local view',timeout=45)
-                    wait(local_rendered_after_return.is_set,'the same terminal did not render the restored local pane',timeout=45)
-                    assert presenter.poll() is None and alive(ninth_pid)
-                    local_controller=local_snapshot()['controller_pid']
-                    local_rendered_after_return.clear()
-                    reject_prepare.touch()
-                    act_switch(ninth['action'].replace('machines:agent-workspace:', 'machines:switch-agent:',1))
-                    wait(returned,'a failed remote launch did not restore the local view')
-                    wait(local_rendered_after_return.is_set,'failed launch did not render the local pane again')
-                    reject_prepare.unlink()
-                    assert presenter.poll() is None and alive(ninth_pid)
-                    api('sessions.default',dict(session=second_session['session']),write=True,machine=second['id'])
-                    act_switch('machines:entry:'+second['id'])
-                    wait(lambda:any(item['action']=='machines:switch-workspace' for item in
-                                     (local_snapshot().get('context_menu') or {}).get('items',[])),
-                         'machine details did not offer same-window workspace launch')
-                    prior=set(remote_state.glob('*.frontend.json'))
-                    local_controller=local_snapshot()['controller_pid']
-                    act_switch('machines:switch-workspace')
-                    def default_switched():
-                        for path in set(remote_state.glob('*.frontend.json'))-prior:
-                            view=json.loads(path.read_text())
-                            if view['workspace']==second_project:
-                                try:status=json.loads((remote_state/(view['id']+'.state.json')).read_text())
-                                except (OSError,ValueError):continue
-                                if status.get('viewport') and status.get('active_project')==second_project:
-                                    return view['id']
-                    target_identity=wait(default_switched,'saved default workspace did not open here',timeout=25)
-                    remote_action('machines:list')
-                    wait(return_option,'default workspace presenter did not attach')
-                    local_rendered_after_return.clear()
-                    remote_action('machines:return-local')
-                    wait(returned,'default workspace did not return to the local frontend')
-                    wait(local_rendered_after_return.is_set,'restored local presenter did not render')
-                    subprocess.run([str(app),'--workspace',name,'--frontend',switch_identity,'--close'],
-                                   env=env,check=True,capture_output=True)
-                    presenter.wait(timeout=10)
-                finally:
-                    if presenter.poll() is None:presenter.terminate();presenter.wait(timeout=5)
-                    os.close(presenter_master)
-                updated={k:v for k,v in second.items() if k!='revision'}
-                updated.update(expected_revision=second['revision'],label='Updated second controller')
-                second=api('machines.save',updated,write=True)
-                a.action(scoped_action)
-                wait(lambda:'Machine changed; reopen its menu' in a.snapshot().get('status',''),
-                     'stale scoped agent page reused a changed profile')
-                copies=len(a.clipboards)
-                a.action(agent_row['action'])
-                wait(lambda:'Machine changed' in a.snapshot().get('status',''),'stale row reused a changed machine profile')
-                assert len(a.clipboards)==copies
-                assert a.snapshot()['panes'][0]['pid']==original_pid and alive(original_pid)
-                api('panes.terminate',dict(target=ninth_target['target'],confirm='TERMINATE'),
-                    write=True,machine=second['id'])
-                replacement=api('panes.create',dict(project=second_project,label='Replacement pane'),
-                                write=True,machine=second['id'])
-                assert replacement['pane']==9 and replacement['epoch']!=ninth_epoch,replacement
-                obsolete=subprocess.run([str(app),*launch_ninth[1:-1],'--cells','--frontend','v-stale-pane'],
-                                        env=env,capture_output=True,timeout=15)
-                assert obsolete.returncode and b'Requested pane generation changed' in obsolete.stderr,obsolete
-                assert not (remote_state/'v-stale-pane.frontend.json').exists()
-                a.action('machines:entry:'+saved['id']);menu('SSH machine')
-            finally:
-                if second_project:
-                    subprocess.run(['tmux','-L','starflux-'+second_project,'kill-server'],
-                                   env=second_env,capture_output=True)
-                for profile in (second,broken_page):
-                    api('machines.remove',dict(machine=profile['id'],expected_revision=profile['revision']),write=True)
-
-            remote=api('sessions.list',machine=saved['id'])
-            assert any(e['id']=='base' for e in remote['sessions']),remote
-            check_startup(name,original_pid,machine=saved['id'])
-            api('sessions.default',dict(session='base'),write=True)
-            defaults=api('machines.save',dict(label='Remote default',target='proof',ssh_config=str(host_config),remote_executable=str(wrapper)),write=True)
-            check_startup(name,original_pid,machine=defaults['label'])
-            api('machines.remove',dict(machine=defaults['id'],expected_revision=defaults['revision']),write=True)
-            # Profiles are catalog metadata; opening a controller and probing must keep existing processes.
-            assert alive(original_pid) and b.snapshot()['active_project']==name
-            a.action('machines:command');wait(lambda:a.clipboards and saved['id'] in a.clipboards[-1],'launch command not copied')
-            a.action('machines:setup');wait(lambda:a.clipboards and str(host_config) in a.clipboards[-1] and 'ssh' in a.clipboards[-1],'SSH setup command not copied')
-            a.action('machines:project');wait(lambda:a.snapshot().get('modal_open'),'remote project form missing')
-            child='machine-child';fill(0,child);fill(1,str(tmp));a.accept()
-            child_view=wait(lambda:(s if (s:=a.snapshot()).get('active_project')==child and s.get('panes') and s['panes'][0].get('pid') else None),'machine project failed',timeout=25)
-            child_pid=child_view['panes'][0]['pid'];assert child_pid!=original_pid and alive(original_pid)
-            config=json.loads((tmp/'data/starflux/projects'/f'{child}.json').read_text())
-            assert config['host']=='proof' and config['ssh_config']==str(host_config) and config['desktop_helper']==str(wrapper)
-            assert b.snapshot()['active_project']==name and b.snapshot()['panes'][0]['pid']==original_pid
-            a.shortcut('char:m',1);menu('Machines');a.action('machines:entry:'+saved['id']);menu('SSH machine')
-            a.action('machines:toggle');wait(lambda:(m:=a.snapshot().get('machine_profile')) and not m['enabled'],'machine did not disable')
-            disabled=api('machines.list')['machines'][0];assert not disabled['enabled']
-            fail=subprocess.run([str(app),'--machine',saved['id'],'--api',json.dumps(dict(version=1,method='capabilities',params={}))],env=env,capture_output=True)
-            assert fail.returncode and b'disabled' in fail.stderr and not fail.stdout,'disabled machine silently fell back locally'
-            assert alive(child_pid) and alive(original_pid),'disabling killed running sessions'
-            update={k:v for k,v in disabled.items() if k not in ('id','revision')};update.update(id=disabled['id'],expected_revision=disabled['revision'],label='Renamed build machine',enabled=True)
-            renamed=api('machines.save',update,write=True)
-            api('machines.save',update,write=True,ok=False)
-            api('machines.remove',dict(machine=saved['id'],expected_revision=saved['revision']),write=True,ok=False)
-            # Every editor has a revision: a stale view must not overwrite a newer edit.
-            a.action('machines:remove');wait(lambda:'changed' in a.snapshot().get('status','').lower(),'stale menu action was accepted')
-            assert len(api('machines.list')['machines'])==1
-            a.action('machines:entry:'+renamed['id']);menu('SSH machine')
-            a.action('machines:edit');wait(lambda:a.snapshot().get('modal_open'),'profile editing missing')
-            fill(0,'Edited build machine');a.accept();menu('SSH machine')
-            edited=api('machines.list')['machines'][0];assert edited['label']=='Edited build machine'
-            a.action('machines:remove');menu('Machines')
-            assert api('machines.list')['machines']==[] and alive(child_pid) and alive(original_pid),'profile removal stopped sessions'
-            a.action('machines:local');menu('Machine projects')
-            assert any(i['action']=='machines:open:'+name for i in a.snapshot()['context_menu']['items'])
-            a.action('machines:open:'+name);wait(lambda:a.snapshot().get('active_project')==name,'machine project navigation failed')
-            # A missing helper is reported separately from working SSH, and it
-            # also rules out project terminals: their native owner is the helper.
-            absent=api('machines.save',dict(label='Missing helper',target='proof',ssh_config=str(host_config),remote_executable=str(tmp/'missing-helper')),write=True)
-            absent_check=api('machines.test',dict(machine=absent['id']))
-            assert absent_check['connected'] and not absent_check['project_terminals_ready'] and not absent_check['workspace_api_ready'] and absent_check['workspace_error'],absent_check
-            api('machines.remove',dict(machine=absent['id'],expected_revision=absent['revision']),write=True)
-            # Input diagnostics, duplicate labels, serialization and output limits.
-            valid=dict(label='Validation',target='proof',ssh_config=str(host_config),remote_executable=str(wrapper))
-            first=api('machines.save',valid,write=True)
-            api('machines.save',valid,write=True,ok=False)
-            api('machines.project',dict(machine=first['id'],project='invalid-group',directory=str(tmp),session='bad/name'),write=True,ok=False)
-            assert not (tmp/'data/starflux/projects/invalid-group.json').exists()
-            for key,value in [('target','-oProxyCommand=false'),('target','bad\nvalue'),('workspace','bad/name'),('remote_executable',''),('ssh_config',str(tmp/'missing'))]:
-                api('machines.save',{**valid,'label':'Invalid '+key,key:value},write=True,ok=False)
-            from concurrent.futures import ThreadPoolExecutor
-            with ThreadPoolExecutor(max_workers=6) as pool:
-                profiles=list(pool.map(lambda n:api('machines.save',{**valid,'label':'Concurrent '+str(n)},write=True),range(6)))
-            assert len(api('machines.list')['machines'])==7,'concurrent edits lost profiles'
-            noisy=tmp/'noisy helper';noisy.write_text('#!/usr/bin/python3\nprint("x"*1100000)\n');noisy.chmod(0o700)
-            broken=api('machines.save',{**valid,'label':'Noisy helper','remote_executable':str(noisy)},write=True)
-            failed_helper=api('machines.test',dict(machine=broken['id']))
-            assert failed_helper['connected'] and not failed_helper['workspace_api_ready'] and 'limit' in failed_helper['workspace_error'],failed_helper
-            unknown=tmp/'unknown-host-config'
-            unknown.write_text(host_config.read_text().replace(str(tmp/'known_hosts'),str(tmp/'unknown-known-hosts')))
-            untrusted=api('machines.save',{**valid,'label':'Unknown host','ssh_config':str(unknown)},write=True)
-            error=api('machines.test',dict(machine=untrusted['id']),ok=False)
-            assert 'host key' in error['message'].lower() and not (tmp/'unknown-known-hosts').exists(),error
-            assert api('machines.test',dict(machine=first['id']))['workspace_api_ready'],'a failed endpoint disturbed a working endpoint'
-            catalog=tmp/'config/starflux/machines.json';prior=catalog.read_bytes();catalog.write_text('{broken')
-            api('machines.save',{**valid,'label':'Must not overwrite'},write=True,ok=False)
-            assert catalog.read_text()=='{broken';catalog.write_bytes(prior)
-            assert alive(original_pid) and alive(child_pid) and a.process.poll() is None and b.process.poll() is None
-            print(json.dumps(dict(result='PASS',ssh=args.ssh,cells=args.cells,direct_remote_switch=True,keyboard_onboarding=True,connection_probe=True,saved_workspace_launch=True,remote_api_forwarding=True,combined_agent_pages=True,combined_agent_menu=True,scoped_agent_pagination=True,scoped_agent_api=True,machine_agent_api_filters=True,agent_workspace_command=True,exact_pane_launch=True,stale_pane_generation_rejected=True,same_terminal_machine_switch=True,default_workspace_switch=True,cancelled_machine_check=True,returns_to_local_view=True,machine_return_menu=True,failed_switch_launch_returns=True,stale_agent_workspace_rejected=True,remote_project=True,profile_editing=True,concurrent_profiles=True,stale_edits_rejected=True,strict_host_key_check=True,failed_endpoint_isolation=True,removal_preserves_processes=True)))
+            print(json.dumps(dict(result='PASS',cells=args.cells,native_dbus_service=args.notification_service,paginated_inbox=True,unicode_inbox_search=True,read_history=True,per_frontend_filters=True,state_source_session_filters=True,guarded_mark_read=True,desktop_deduplication=True,active_pane_suppression=True,helper_failure_visible=True,retention_bounds=True,conversation_identity_preserved=True,processes_preserved=True)))
             raise SystemExit(0)
         if args.worktrees:
             import uuid
@@ -2379,7 +1570,7 @@ GLib.MainLoop().run()
             assert child_pid!=original_pid and Path('/proc',str(child_pid),'cwd').resolve()==path
             assert b.snapshot()['active_project']==name and alive(original_pid),'worktree creation replaced another view or process'
             configs=tmp/'data/starflux/projects';child_config=json.loads((configs/(child+'.json')).read_text());association=json.loads((configs/(child+'.worktree.json')).read_text())
-            assert child_config['collection']=='base' and association['origin']==name and child_config['host']==('proof' if args.ssh else None)
+            assert child_config['collection']=='base' and association['origin']==name and child_config['host']==None
             listing=api('worktrees.list',dict(project=name));target=next(t for t in listing['worktrees'] if t['path']==str(path))
             assert api('worktrees.open',dict(project=name,target=target),True)['project']==child
             assert api('panes.get',dict(project=child,pane=1))['target']['pid']==child_pid,'reopening worktree replaced its shell'
@@ -2464,20 +1655,20 @@ GLib.MainLoop().run()
             assert api('worktrees.open',dict(project=existing,target=current_target),True)['project']==existing
             assert api('panes.get',dict(project=existing,pane=1))['target']['pid']==existing_reference['pid']
             auxiliary=None
-            if not args.ssh:
-                auxiliary=api('sessions.create',dict(name='Only linked worktree',directory=str(external_path/'subdir')),True)
-                own=next(t for t in api('worktrees.list',dict(project=auxiliary['project']))['worktrees'] if t['current'])
-                associated=api('worktrees.open',dict(project=auxiliary['project'],target=own),True)
-                assert associated['project']==auxiliary['project'] and associated['origin'] not in (auxiliary['project'],name)
-                auxiliary['origin']=associated['origin']
-                assert not api('panes.get',dict(project=associated['origin'],pane=1))['status']['alive'],'group discovery started an unrequested parent shell'
-                own_reference=api('panes.get',dict(project=auxiliary['project'],pane=1))['target']
-                api('panes.terminate',dict(target=own_reference,confirm='TERMINATE'),True)
+            auxiliary=api('sessions.create',dict(name='Only linked worktree',directory=str(external_path/'subdir')),True)
+            own=next(t for t in api('worktrees.list',dict(project=auxiliary['project']))['worktrees'] if t['current'])
+            associated=api('worktrees.open',dict(project=auxiliary['project'],target=own),True)
+            assert associated['project']==auxiliary['project'] and associated['origin'] not in (auxiliary['project'],name)
+            auxiliary['origin']=associated['origin']
+            assert json.loads((configs/(auxiliary['origin']+'.folder.json')).read_text())==str(project_directory)
+            assert not api('panes.get',dict(project=associated['origin'],pane=1))['status']['alive'],'group discovery started an unrequested parent shell'
+            own_reference=api('panes.get',dict(project=auxiliary['project'],pane=1))['target']
+            api('panes.terminate',dict(target=own_reference,confirm='TERMINATE'),True)
             api('panes.terminate',dict(target=existing_reference,confirm='TERMINATE'),True)
             api('worktrees.remove',dict(project=name,target=external,confirm='REMOVE'),True)
             assert not external_path.exists() and alive(original_pid)
             if auxiliary:assert next(s for s in api('sessions.list',{})['sessions'] if s['id']==auxiliary['session'])['project']==auxiliary['origin']
-            print(json.dumps(dict(result='PASS',ssh=args.ssh,cells=args.cells,create_open_remove=True,keyboard_picker=True,host_affinity=True,repository_grouping=True,existing_process_reattach=True,live_terminal_guard=True,dirty_guard=True,cancel_preserves_tree=True,other_views_return_to_origin=True,branch_retained=True,original_process_preserved=True)))
+            print(json.dumps(dict(result='PASS',cells=args.cells,create_open_remove=True,keyboard_picker=True,host_affinity=True,repository_grouping=True,existing_process_reattach=True,live_terminal_guard=True,dirty_guard=True,cancel_preserves_tree=True,other_views_return_to_origin=True,branch_retained=True,original_process_preserved=True)))
             raise SystemExit(0)
         if args.automation:
             import uuid
@@ -2485,7 +1676,6 @@ GLib.MainLoop().run()
                 request=dict(version=1,id='ui-proof',method=method,params=params)
                 if write:request['operation_id']=operation or str(uuid.uuid4())
                 command=[str(app),'--api',json.dumps(request)]
-                if args.ssh:command=ssh_args+[shlex.join(['env',*[k+'='+v for k,v in env.items() if k in ('XDG_RUNTIME_DIR','XDG_DATA_HOME','XDG_CONFIG_HOME','TMUX_TMPDIR','SHELL','PATH')],*command])]
                 response=json.loads(subprocess.check_output(command,env=env));assert response['ok']==ok,response
                 return response['result'] if ok else response['error']
             entry=next(s for s in api('sessions.list',{})['sessions'] if s['id']=='base')
@@ -2538,7 +1728,7 @@ GLib.MainLoop().run()
             wait(lambda:not alive(doomed_pid),'session deletion did not stop its owned terminal')
             assert not any(item['id']==doomed['session'] for item in api('sessions.list',{})['sessions'])
             assert alive(original_pid),'session deletion stopped the fallback terminal'
-            print(json.dumps(dict(result='PASS',ssh=args.ssh,cells=args.cells,api_changes_shared=True,session_rename_guarded=True,session_rename_replay=True,session_picker_rename=True,session_delete_guarded=True,session_delete_replay=True,independent_focus_preserved=True,guarded_pane_input=True,guarded_termination=True,original_process_preserved=True)))
+            print(json.dumps(dict(result='PASS',cells=args.cells,api_changes_shared=True,session_rename_guarded=True,session_rename_replay=True,session_picker_rename=True,session_delete_guarded=True,session_delete_replay=True,independent_focus_preserved=True,guarded_pane_input=True,guarded_termination=True,original_process_preserved=True)))
             raise SystemExit(0)
         if args.terminal_history:
             def review():return a.snapshot().get('terminal_review') or {}
@@ -2551,9 +1741,6 @@ GLib.MainLoop().run()
                     request['params'].update(query='needle 界É',ignore_case=True)
                 if cursor:request['params']['cursor']=cursor
                 command=[str(app),'--api',json.dumps(request)]
-                if args.ssh:
-                    command=ssh_args+[shlex.join(['env',*[k+'='+env[k] for k in
-                        ('XDG_RUNTIME_DIR','XDG_DATA_HOME','XDG_CONFIG_HOME','TMUX_TMPDIR','SHELL','PATH',(ENV+'_CONFIG_PATH')) if k in env],*command])]
                 response=json.loads(subprocess.check_output(command,env=env))
                 if stale:
                     assert not response['ok'] and response['error']['code']=='stale_history',response
@@ -2638,7 +1825,7 @@ GLib.MainLoop().run()
                 agent_mux.wait(timeout=5)
                 search_api(agent_mux_project,unavailable=True)
                 assert not (tmp/('config/'+PROGRAM+'/'+PROGRAM+'.sock')).exists(),'history capture started the stopped source'
-            print(json.dumps(dict(result='PASS',ssh=args.ssh,cells=args.cells,search_retained_history=True,headless_styled_history_search=True,ignore_case_search=True,unicode_search_and_copy=True,match_navigation=True,cross_page_selection=True,frozen_during_output=True,independent_frontends=True,terminal_input_preserved=True,pre_attachment_history=True,imported_agent_mux_history=args.agent_mux,guarded_agent_mux_history_api=args.agent_mux)))
+            print(json.dumps(dict(result='PASS',cells=args.cells,search_retained_history=True,headless_styled_history_search=True,ignore_case_search=True,unicode_search_and_copy=True,match_navigation=True,cross_page_selection=True,frozen_during_output=True,independent_frontends=True,terminal_input_preserved=True,pre_attachment_history=True,imported_agent_mux_history=args.agent_mux,guarded_agent_mux_history_api=args.agent_mux)))
             raise SystemExit(0)
         if args.pane_layouts:
             def leaves(client=None):return (client or a).snapshot().get('pane_layout',{}).get('panes',[])
@@ -2822,12 +2009,11 @@ GLib.MainLoop().run()
             click_tab('modal:end-terminal',0) if not args.cells else a.action('modal:end-terminal')
             wait(lambda:1 not in a.snapshot()['project_state']['terminals'] and not alive(new_pid),'confirmed termination did not stop only its terminal')
             assert all(alive(pid) for pane,pid in pids.items() if pane!=1) and len(a.snapshot()['pane_layout']['panes'])==3,'termination damaged unrelated panes'
-            print(json.dumps(dict(result='PASS',edge_placement=True,ssh=args.ssh,cells=args.cells,nested_right_down=True,native_frames_do_not_overlap=True,pointer_focus_and_input=True,zoom_fills_canvas=True,layout_reattach=True,directional_focus_and_move=True,close_keeps_process=True,independent_frontends=True,hidden_exit_preserves_tree=True)))
+            print(json.dumps(dict(result='PASS',edge_placement=True,cells=args.cells,nested_right_down=True,native_frames_do_not_overlap=True,pointer_focus_and_input=True,zoom_fills_canvas=True,layout_reattach=True,directional_focus_and_move=True,close_keeps_process=True,independent_frontends=True,hidden_exit_preserves_tree=True)))
             raise SystemExit(0)
         if args.agent_lifecycle:
             def cli(*arguments,success=True,workspace=None):
                 command=[str(app),'--workspace',workspace or name,*arguments]
-                if args.ssh:command=ssh_args+[shlex.join(['env',*[k+'='+env[k] for k in ('XDG_RUNTIME_DIR','XDG_DATA_HOME','XDG_CONFIG_HOME','TMUX_TMPDIR','SHELL','STAR_TERMINAL_RENDERER','STARFLUX_AGENT_MUX','PATH')],*command])]
                 result=subprocess.run(command,env=env,capture_output=True,text=True)
                 assert (result.returncode==0)==success,result.stderr
                 return json.loads(result.stdout) if success else None
@@ -3016,7 +2202,7 @@ GLib.MainLoop().run()
             a.paste('RECOVER');a.accept()
             wait(lambda:str(resumed_pane) not in a.snapshot()['project_state']['terminal_commands'],'recover to shell retained an automatic agent resume command')
             assert alive(original_pid),'recovery of resumed pane killed its source'
-            print(json.dumps(dict(result='PASS',ssh=args.ssh,cells=args.cells,structured_lifecycle=True,layered_health=True,backend_failure_detected=True,stale_reports_rejected=True,exact_conversation_resume=True,typed_resume_command=True,provider_thread_id_confirmed=bool(provider_resume),provider_hook_binding_verified=bool(provider_resume),provider_direct_callback_verified=bool(provider_resume),original_process_preserved=True,durable_identity=True)))
+            print(json.dumps(dict(result='PASS',cells=args.cells,structured_lifecycle=True,layered_health=True,backend_failure_detected=True,stale_reports_rejected=True,exact_conversation_resume=True,typed_resume_command=True,provider_thread_id_confirmed=bool(provider_resume),provider_hook_binding_verified=bool(provider_resume),provider_direct_callback_verified=bool(provider_resume),original_process_preserved=True,durable_identity=True)))
             raise SystemExit(0)
         # Use both real input paths, including canvas keys with overlays open.
         a.key('f:1')
@@ -3059,49 +2245,24 @@ GLib.MainLoop().run()
         a.key('escape');wait(lambda:not a.snapshot().get('context_menu'),'restored help did not close')
         assert a.snapshot()['panes'][0]['pid']==original_pid and alive(original_pid),'shortcuts replaced the original process'
         if args.keyboard_only:
-            print(json.dumps(dict(result='PASS',ssh=args.ssh,cells=args.cells,keyboard_navigation=True,custom_keymap=True,modal_focus=True,pane_recovery_menu=True,terminal_input_preserved=True)))
+            print(json.dumps(dict(result='PASS',cells=args.cells,keyboard_navigation=True,custom_keymap=True,modal_focus=True,pane_recovery_menu=True,terminal_input_preserved=True)))
             raise SystemExit(0)
-        before=a.snapshot()['project_order'];moved=before[-1];expected=[moved,*before[:-1]]
-        def pointer(action,project):
-            # Categories occupy real rows. Locate the project in the presented
-            # sidebar, rather than treating its project-order index as a row.
-            rows=a.snapshot()['categories']['rows']
-            index=next(i for i,row in enumerate(rows) if row['id']==project)
-            offset=a.snapshot().get('project_page',0)
-            # Cells rows start at row 4; portfolios and projects take two rows, ends one.
-            value=dict(kind='pointer',action=action,button=0,modifiers=0,x=5,y=4+sum(1 if r['id'].startswith('category-end:') else 2 for r in rows[offset:index]))
-            if not args.cells:
-                height=lambda r:12 if r['id'].startswith('category-end:') else 44 if r['id'].startswith('category:') else 34
-                y=122+sum(height(r) for r in rows[offset:index])+(height(rows[index])//2 if action=='down' else 1)
-                value['pixel']=[40,y]
-            a.input(value)
-        pointer('down',moved);pointer('move',before[0]);pointer('up',before[0])
-        wait(lambda:a.snapshot()['project_order']==expected,'drag order did not apply')
-        wait(lambda:b.snapshot()['project_order']==expected,'session order was not shared')
-        c=Client('v-session-order-proof',remote=args.ssh)
-        wait(lambda:c.scene and c.snapshot().get('project_order')==expected,'fresh view lost drag order')
-        subprocess.run([str(app),'--workspace',name,'--frontend',c.identity,'--close'],env=env,check=True,capture_output=True);c.process.wait(timeout=5)
+        expected=a.snapshot()['project_order']
         a.action('close-project:extra-a');wait(lambda:'extra-a' not in a.snapshot()['project_order'],'project did not close')
         assert b.snapshot()['project_order']==expected,'project close leaked to another window'
-        a.action('project:new');wait(lambda:a.snapshot().get('modal_open'),'reopen dialog missing');a.paste('extra-a');a.accept()
-        wait(lambda:a.snapshot()['project_order']==expected,'reopening a project lost its position')
+        a.action('categories:open:extra-a')
+        wait(lambda:'extra-a' in a.snapshot()['project_order'],'reopening a project failed')
         if args.cells:a.action('project:new')
         else:
-            # Click the sidebar's add button itself; with manual ordering a press there once started a project drag.
-            assert a.snapshot()['project_navigation']['sort']=='manual'
             v=a.scene['viewport'];px=[40,v['height']-51]
             for action in ('down','up'):a.input(dict(kind='pointer',action=action,button=0,modifiers=0,x=px[0]*v['columns']//v['width'],y=px[1]*v['rows']//v['height'],pixel=px))
-        wait(lambda:a.snapshot().get('modal_open'),'new project dialog missing');a.paste('fresh-proof');a.accept()
-        try:wait(lambda:(s if (s:=a.snapshot()).get('active_project')=='fresh-proof' and not s.get('modal_open') and s.get('panes') and s['panes'][0].get('alive') else None),'adding a new project failed',30)
-        except AssertionError:
-            s=a.snapshot();print({k:s.get(k) for k in ('active_project','modal_open','modal_error','status','panes','history')},flush=True);raise
-        # A missing local directory is created when the project is added.
-        if not args.ssh:
-            made=tmp/'made dirs'/'new project'/'nested'
-            a.action('project:new');wait(lambda:a.snapshot().get('modal_open'),'project dialog missing for directory creation')
-            a.paste('made-dir-proof');a.key('tab');a.key('tab');a.key('char:e',2);a.key('char:u',2);a.paste(str(made));a.key('enter')
-            wait(lambda:a.snapshot().get('active_project')=='made-dir-proof' and not a.snapshot().get('modal_open'),'missing directory did not create the project',30)
-            assert made.is_dir(),'missing directory was not created'
+        wait(lambda:a.snapshot().get('modal_open'),'new folder dialog missing')
+        fresh_dir=tmp/'fresh folder'
+        a.paste(str(fresh_dir));a.accept()
+        wait(lambda:a.snapshot().get('modal_error'),'nonexistent folder should need correction')
+        assert not fresh_dir.exists()
+        fresh_dir.mkdir();a.accept()
+        fresh_id=wait(lambda:(s['active_project'] if (s:=a.snapshot()).get('active_project','').startswith('dir_') and not s.get('modal_open') and s.get('panes') and s['panes'][0].get('alive') else None),'opening an existing folder failed')
         # Switching between two live native projects keeps each one's terminal drawing and answering input.
         def live_reply(label):
             if args.cells and not a.snapshot().get('cell_terminal_focus'):
@@ -3112,7 +2273,7 @@ GLib.MainLoop().run()
         for round in range(3):
             a.action('project:'+name);wait(lambda:a.snapshot().get('active_project')==name,'switch to original failed')
             live_reply(f'ORIGINAL_AFTER_SWITCH_{round}')
-            a.action('project:fresh-proof');wait(lambda:a.snapshot().get('active_project')=='fresh-proof','switch to new project failed')
+            a.action('project:'+fresh_id);wait(lambda:a.snapshot().get('active_project')==fresh_id,'switch to new project failed')
             live_reply(f'FRESH_AFTER_SWITCH_{round}')
         # A terminal follows the window someone types in. Another window's
         # resize must not leave this one showing only the top of a taller grid.
@@ -3127,11 +2288,11 @@ GLib.MainLoop().run()
         def view_size(client):
             return next((c['rect']['width'],c['rect']['height']) for c in client.scene['components'] if c['kind']=='terminal')
         other=Client('v-size-proof');wait(lambda:other.scene,'second window did not start')
-        other.action('project:fresh-proof');wait(lambda:other.snapshot().get('active_project')=='fresh-proof','second window did not open the shared project')
+        other.action('project:'+fresh_id);wait(lambda:other.snapshot().get('active_project')==fresh_id,'second window did not open the shared project')
         other.resize(140,50,1400,1000)
-        wait(lambda:view_size(other)!=view_size(a) and pty_size('fresh-proof')==view_size(other),'larger window did not size the shared terminal')
+        wait(lambda:view_size(other)!=view_size(a) and pty_size(fresh_id)==view_size(other),'larger window did not size the shared terminal')
         live_reply('TYPED_IN_SMALLER_WINDOW')
-        wait(lambda:pty_size('fresh-proof')==view_size(a),f'terminal did not follow the window being typed in: {pty_size("fresh-proof")} != {view_size(a)}')
+        wait(lambda:pty_size(fresh_id)==view_size(a),f'terminal did not follow the window being typed in: {pty_size(fresh_id)} != {view_size(a)}')
         other.process.terminate();other.process.wait(timeout=10)
         # A project whose terminal cannot open must not keep showing the previous project's screen.
         gone=tmp/'gone-directory';gone.mkdir()
@@ -3141,7 +2302,7 @@ GLib.MainLoop().run()
         def pane_text(frame):return '\n'.join(''.join(r['text'] for r in row['runs']) for row in frame['rows'])
         wait(lambda:(a.pump(),a.frames.get(0) and a.frames[0]['stream'].startswith('starflux-'+gone_id) and 'Terminal unavailable' in pane_text(a.frames[0]))[1],'unopenable project kept the previous screen: '+repr(a.frames.get(0) and (a.frames[0]['stream'],pane_text(a.frames[0])[:200])))
         assert 'FRESH_AFTER_SWITCH' not in pane_text(a.frames[0])
-        a.action('project:fresh-proof');wait(lambda:a.snapshot().get('active_project')=='fresh-proof','return from unopenable project failed')
+        a.action('project:'+fresh_id);wait(lambda:a.snapshot().get('active_project')==fresh_id,'return from unopenable project failed')
         live_reply('FRESH_AFTER_UNOPENABLE')
         # Once the directory exists, Recover to shell opens a shell that carries
         # its pane identity, so agents started there report their own status.
@@ -3157,7 +2318,7 @@ GLib.MainLoop().run()
         assert recovered_epoch!=epoch
         assert (shell_env.get('STARFLUX_WORKSPACE'),shell_env.get('STARFLUX_PANE'),shell_env.get('STARFLUX_PANE_EPOCH'))==(gone_id,'1',recovered_epoch),{k:v for k,v in shell_env.items() if k.startswith('STARFLUX')}
         a.action('close-project:'+gone_id);wait(lambda:gone_id not in a.snapshot()['project_order'],'unopenable project did not close')
-        a.action('close-project:fresh-proof');wait(lambda:'fresh-proof' not in a.snapshot()['project_order'],'new project did not close')
+        a.action('close-project:'+fresh_id);wait(lambda:fresh_id not in a.snapshot()['project_order'],'new project did not close')
         a.action('project:'+name);wait(lambda:a.snapshot().get('active_project')==name and a.snapshot()['panes'][0].get('pid')==original_pid,'return to original project failed')
         picker(a)
         assert any(r[1].removeprefix('● ')=='base' for r in a.snapshot()['session_manager']['rows'])
@@ -3211,7 +2372,7 @@ GLib.MainLoop().run()
         wait(lambda:not alive(original_pid) and b.process.poll() is not None,'deleting the launch session did not close its other view')
         a=restart(a)
         assert a.snapshot()['active_project']==kept['active_project'] and a.snapshot()['panes'][0]['pid']==kept['panes'][0]['pid'],'Deleting the old launch session broke reattachment'
-        print(json.dumps(dict(result='PASS',ssh=args.ssh,cells=args.cells,list_select_create_delete=True,default_startup=True,explicit_workspace_overrides_default=True,drag_order_persists=True,closed_project_keeps_order=True,cancel_preserves_process=True,independent_views=True,cross_session_reattach=True,delete_launch_session=True,agent_mux_import_preserves_pids=args.agent_mux)))
+        print(json.dumps(dict(result='PASS',cells=args.cells,list_select_create_delete=True,default_startup=True,explicit_workspace_overrides_default=True,folder_navigation=True,closed_project_reopens=True,cancel_preserves_process=True,independent_views=True,cross_session_reattach=True,delete_launch_session=True,agent_mux_import_preserves_pids=args.agent_mux)))
     finally:
         if args.native_launch_race:(gate/'release').touch()
         for path in state.glob('v-*.state.json'):path.with_name(path.name.removesuffix('.state.json')+'.close').touch()
@@ -3285,9 +2446,4 @@ GLib.MainLoop().run()
         if agent_mux:
             subprocess.run([MUX,'server','stop'],env=env,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=5)
             if agent_mux.poll() is None:agent_mux.terminate();agent_mux.wait(timeout=3)
-        try:
-            # Every backend can start a native source owner that outlives its
-            # frontends by design; retire it whether or not this run tested it.
-            stop_native_owner()
-        finally:
-            if daemon:daemon.terminate();daemon.wait(timeout=3)
+        stop_native_owner()

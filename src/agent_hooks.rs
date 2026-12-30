@@ -76,7 +76,13 @@ pub fn with_session_hook(argv: Vec<String>, starflux: &str, theme: Option<&str>)
     let mut resume: Vec<String> = argv[..=index].to_vec();
     let mut options = argv[index + 1..].iter();
     while let Some(arg) = options.next() {
-        if KEPT_OPTIONS.contains(&arg.as_str()) {
+        if arg == "--mcp-config" {
+            if let Some(value) = options.next()
+                && let Some(folder) = crate::folders::resume_folder_mcp(value, starflux)
+            {
+                resume.extend([arg.clone(), folder]);
+            }
+        } else if KEPT_OPTIONS.contains(&arg.as_str()) {
             if let Some(value) = options.next() {
                 resume.extend([arg.clone(), value.clone()]);
             }
@@ -100,11 +106,19 @@ pub fn with_session_hook(argv: Vec<String>, starflux: &str, theme: Option<&str>)
         .map(String::from)
         .chain(resume),
     );
-    let group = serde_json::json!([{"hooks": [{"type": "command", "command": hook}]}]);
+    // Only SessionStart registers a resume command. Subsequent events use
+    // the existing record. Repeating inline MCP arguments in every hook
+    // can exceed the native terminal's per-argument limit.
+    let lifecycle = shell_words::join([starflux, "--agent-session-hook", "--provider", "claude"]);
+    let group = serde_json::json!([{"hooks": [{"type": "command", "command": lifecycle}]}]);
     let mut hooks: serde_json::Map<String, serde_json::Value> = EVENTS
         .iter()
         .map(|event| ((*event).to_string(), group.clone()))
         .collect();
+    hooks.insert(
+        "SessionStart".into(),
+        serde_json::json!([{"hooks": [{"type": "command", "command": hook}]}]),
+    );
     let asking = serde_json::json!([{"matcher": ASKING_TOOLS, "hooks": group[0]["hooks"].clone()}]);
     hooks.insert("PreToolUse".into(), asking.clone());
     hooks.insert("PostToolUse".into(), asking);
@@ -143,16 +157,19 @@ mod tests {
         );
         let settings: serde_json::Value = serde_json::from_str(&launched[4]).unwrap();
         assert_eq!(settings["theme"], "custom:starflux-harbor");
-        for event in super::EVENTS {
-            assert_eq!(settings["hooks"][event], settings["hooks"]["SessionStart"]);
+        for event in super::EVENTS.into_iter().filter(|e| *e != "SessionStart") {
+            let command = settings["hooks"][event][0]["hooks"][0]["command"]
+                .as_str()
+                .unwrap();
+            assert_eq!(
+                argv(command),
+                argv("/opt/starflux --agent-session-hook --provider claude")
+            );
         }
         for event in ["PreToolUse", "PostToolUse"] {
             let group = &settings["hooks"][event][0];
             assert_eq!(group["matcher"], super::ASKING_TOOLS);
-            assert_eq!(
-                group["hooks"],
-                settings["hooks"]["SessionStart"][0]["hooks"]
-            );
+            assert_eq!(group["hooks"], settings["hooks"]["Stop"][0]["hooks"]);
         }
         let hook = settings["hooks"]["SessionStart"][0]["hooks"][0]["command"]
             .as_str()
@@ -164,6 +181,27 @@ mod tests {
                  --model opus --permission-mode=plan --resume {session_id}"
             )
         );
+    }
+
+    #[test]
+    fn folder_resume_keeps_its_map_and_drops_unrelated_mcp_settings() {
+        let program = "/opt/starflux";
+        let launch = crate::folders::agent_command(
+            "claude",
+            std::path::Path::new("/tmp/test folder"),
+            std::path::Path::new(program),
+        )
+        .unwrap();
+        let mut original = argv(&launch);
+        original.extend(["--mcp-config".into(), r#"{"secret":"never-store"}"#.into()]);
+        let result = with_session_hook(original, program, None);
+        assert!(result[2].len() <= 4096);
+        let settings: serde_json::Value = serde_json::from_str(&result[2]).unwrap();
+        let hook = settings["hooks"]["SessionStart"][0]["hooks"][0]["command"]
+            .as_str()
+            .unwrap();
+        assert!(hook.contains("--folder-mcp") && hook.contains("/tmp/test folder"));
+        assert!(!hook.contains("never-store"));
     }
 
     #[test]

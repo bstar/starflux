@@ -72,9 +72,6 @@ impl Workspace {
         }
         Ok(())
     }
-    fn cell_reorder(&mut self, id: &str, gap: usize) -> Result<()> {
-        self.category_drop(id, gap)
-    }
     pub(in crate::ui) fn cells_input(&mut self, input: Input) -> Result<()> {
         let input_again = input.clone();
         match input {
@@ -94,7 +91,11 @@ impl Workspace {
             }
             Input::Osc72 { text } => self.drop_message(&text)?,
             Input::Paste { text } => {
+                if self.plan_paste(&text)? {
+                    return Ok(());
+                }
                 if let Some(modal) = &mut self.modal {
+                    modal.reset_project_selection();
                     modal.fields[modal.selected].1.paste(&text);
                 } else if self.cell_ui.terminal_focus && !self.cells_overlay() {
                     self.paste(text);
@@ -163,7 +164,9 @@ impl Workspace {
                                 self.cell_activate(&control.action)?;
                             }
                         }
-                        "f2" | "f:2" => self.open_prompt(Prompt::RenameTab(self.state.terminal)),
+                        "f2" | "f:2" => {
+                            self.action(&format!("rename-tab:{}", self.state.terminal))?
+                        }
                         "char:q" => self.quit = true,
                         "char:n" => self.action("terminal:new")?,
                         "char:p" | "char:+" => self.action("project:new")?,
@@ -171,47 +174,13 @@ impl Workspace {
                         "char:g" => self.action("git:details")?,
                         "char:t" => self.cycle_theme()?,
                         "char:f" => self.action("file:deliver")?,
-                        "char:[" | "char:]" => {
-                            if let Some(i) = self
-                                .projects
-                                .iter()
-                                .position(|p| p.workspace == self.config.workspace)
-                            {
-                                let next = if code == "char:[" {
-                                    (i + self.projects.len() - 1) % self.projects.len()
-                                } else {
-                                    (i + 1) % self.projects.len()
-                                };
-                                self.switch_project(&self.projects[next].workspace.clone())?;
-                            }
-                        }
+                        "char:[" | "char:]" => self.cycle_folder(code == "char:]")?,
                         "left" | "right" if modifiers & 2 != 0 => {
                             self.cell_activate(if code == "left" {
                                 "cells:split:left"
                             } else {
                                 "cells:split:right"
                             })?;
-                        }
-                        "up" | "down" if modifiers & 2 != 0 => {
-                            let id = self
-                                .cell_ui
-                                .controls
-                                .get(self.cell_ui.focus)
-                                .and_then(|c| c.action.strip_prefix("project:"))
-                                .unwrap_or(&self.config.workspace)
-                                .to_owned();
-                            if let Some(index) =
-                                self.category_rows().iter().position(|r| r.id == id)
-                            {
-                                self.cell_reorder(
-                                    &id,
-                                    if code == "up" {
-                                        index.saturating_sub(1)
-                                    } else {
-                                        index + 2
-                                    },
-                                )?;
-                            }
                         }
                         _ => {}
                     }
@@ -232,6 +201,9 @@ impl Workspace {
                     .rfind(|c| contains(c.rect, x, y))
                     .cloned();
                 self.cell_ui.hover = Some([x, y]);
+                if action == "down" && button != 0 && self.plan_open() {
+                    return Ok(());
+                }
                 if let Some(menu) = &mut self.context_menu {
                     if action == "move" {
                         let selected = hit
@@ -298,71 +270,17 @@ impl Workspace {
                             .position(|c| c.action == control.action)
                             .unwrap_or(0);
                         self.cell_ui.terminal_focus = false;
-                        self.cell_ui.drag_origin = Some([x, y]);
-                        self.cell_ui.drag_project = control
-                            .action
-                            .strip_prefix("project:")
-                            .map(str::to_owned)
-                            .or_else(|| {
-                                control
-                                    .action
-                                    .strip_prefix("categories:orchestrate:")
-                                    .filter(|id| *id != crate::categories::UNASSIGNED)
-                                    .map(|id| format!("category:{id}"))
-                            });
-                        if !self
-                            .cell_ui
-                            .drag_project
-                            .as_ref()
-                            .is_some_and(|id| id.starts_with("category:"))
-                        {
-                            self.cell_activate(&control.action)?;
-                        }
-                    }
-                    return Ok(());
-                }
-                if action == "up"
-                    && let Some(id) = self.cell_ui.drag_project.take()
-                {
-                    let moved =
-                        self.cell_ui.drag_origin.take().is_some_and(|start| {
-                            start[0].abs_diff(x) > 1 || start[1].abs_diff(y) > 0
-                        });
-                    if !moved {
-                        if let Some(id) = id.strip_prefix("category:") {
-                            self.category_action(&format!("categories:orchestrate:{id}"))?;
-                        }
-                        return Ok(());
-                    }
-                    if let Some(target) = hit.and_then(|c| {
-                        c.action
-                            .strip_prefix("project:")
-                            .map(str::to_owned)
-                            .or_else(|| {
-                                c.action
-                                    .strip_prefix("categories:orchestrate:")
-                                    .map(|id| format!("category:{id}"))
-                                    .or_else(|| {
-                                        c.action
-                                            .strip_prefix("categories:append:")
-                                            .map(|id| format!("category-end:{id}"))
-                                    })
-                            })
-                    }) && let Some(index) =
-                        self.category_rows().iter().position(|r| r.id == target)
-                    {
-                        self.cell_reorder(&id, index)?;
-                    } else {
-                        let rows = self.category_rows();
-                        let (_, bottom) = sidebar::list_rows(self.viewport.rows);
-                        if x < self.cell_sidebar_width() && y >= self.cell_ui.list_end && y < bottom
-                        {
-                            self.category_drop(&id, rows.len())?;
-                        }
+                        self.cell_activate(&control.action)?;
                     }
                     return Ok(());
                 }
                 if self.cells_overlay() {
+                    if action.starts_with("scroll_")
+                        && (self.plan_scroll(&action, u32::from(x))?
+                            || self.navigate_projects(&action))
+                    {
+                        return Ok(());
+                    }
                     if self.modal.as_ref().is_some_and(|m| m.sessions.is_some())
                         && action.starts_with("scroll_")
                     {
@@ -450,7 +368,6 @@ impl Workspace {
                 self.cell_ui.hover = None;
                 self.release();
                 self.cell_ui.pointer_pane = None;
-                self.cell_ui.drag_project = None;
             }
             _ => {}
         }

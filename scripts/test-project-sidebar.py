@@ -1,110 +1,120 @@
 #!/usr/bin/env python3
-"""Real GPU sidebar test using disposable projects and the imported project labels."""
-from agent_mux import COLLECTION, DISPLAY, ENV, KEY, MUX, PROGRAM, SOURCE
-import json
-import os
+"""Exercise the folder sidebar in both private session-manager presentations."""
 from pathlib import Path
 import subprocess
-import tempfile
-import time
-import uuid
+import sys
 
-repo=Path(__file__).resolve().parents[1];app=repo/'scripts/run-local.sh'
-runtime=Path(os.environ['XDG_RUNTIME_DIR'])/'starflux'
-data=Path.home()/'.local/share/starflux/projects'
-out=repo/'target/sidebar-proof';out.mkdir(parents=True,exist_ok=True)
-prefix='nav-'+uuid.uuid4().hex[:6]
-names=[f'{prefix}-{i:02}' for i in range(20)]
-sources=[]
-for p in data.glob((COLLECTION+'-default-*.json')):
-    try:
-        c=json.loads(p.read_text())
-        if isinstance(c,dict) and c.get('collection')==(COLLECTION+'-default') and c.get(KEY):sources.append(c)
-    except (ValueError,OSError):pass
-sources.sort(key=lambda c:c[KEY]['order'])
 
-def wait(fn,label):
-    end=time.monotonic()+30
-    while time.monotonic()<end:
-        try:
-            result=fn()
-            if result:return result
-        except (OSError,ValueError,KeyError,subprocess.SubprocessError):pass
-        time.sleep(.1)
-    raise AssertionError(label)
+def check(client, wait, cells):
+    """Called by test-session-manager.py with a real controller and disposable folder."""
+    view = client.snapshot()
+    folder = view["active_folder"]
+    original = view["panes"][0]["pid"]
+    first = f"folder-tab:{folder}:0"
+    second = f"folder-tab:{folder}:1"
+    create = f"folder-new:{folder}"
 
-with tempfile.TemporaryDirectory(prefix='starflux-nav-') as temp:
-    temp=Path(temp);address='unix:'+str(temp/'kitty.sock')
-    for i,name in enumerate(names):
-        config={'workspace':name,'collection':prefix,'label':sources[i]['label'] if len(sources)==20 else f'Project {i+1}','theme':'kanagawa','host':None,'directory':str(temp),'agent':f'python3 {repo}/scripts/direct-terminal-fixture.py {temp}/{i}.jsonl','executable':str(repo/'target/release/starflux'),'project_host':True,'desktop_helper':str(app)}
-        p=runtime/(name+'.json');p.write_text(json.dumps(config));p.chmod(0o600)
-    def invoke(name,*args):return subprocess.check_output([str(app),'--workspace',name,*args],stderr=subprocess.PIPE,timeout=20)
-    def state():return json.loads((runtime/(names[0]+'.state.json')).read_text())
-    def rc(*args,data=None):
-        if args[0] in ['send-text','send-key']:args=(args[0],'--match','state:focused',*args[1:])
-        return subprocess.check_output(['kitten','@','--to',address,*args],input=data,stderr=subprocess.PIPE,timeout=10)
-    kitty=subprocess.Popen(['/usr/bin/kitty','--hold','--class','starflux-sidebar-proof','--listen-on',address,'-o','allow_remote_control=yes',str(app),'--workspace',names[0]],env=dict(os.environ,STAR_GRAPHICS_RENDERER='gpu'),stdout=subprocess.DEVNULL,stderr=(out/'kitty.log').open('w'))
-    try:
-        s=wait(lambda:state() if len(state().get('project_navigation',{}).get('visible',[]))==20 and state().get('desktop',{}).get('project_windows') else None,'20 project rows were not visible')
-        assert s['project_navigation']['kind']=='sidebar'
-        assert s['project_navigation']['sort']=='manual'
-        def mouse(action,x,y):
-            rc('send-text','--stdin',data=f'\x1b[<{action};{x};{y}M'.encode())
-        def drag(row,gap):
-            mouse(0,100,122+row*34+15)
-            mouse(32,102,122+gap*34)
-            wait(lambda:state()['project_navigation']['dragging'] is not None,'Drag preview missing')
-            rc('send-text','--stdin',data=f'\x1b[<0;102;{122+gap*34}m'.encode())
-        selected=s['active_project'];before_activity=s['project_navigation']['last_activity']
-        drag(19,0)
-        expected=[names[-1],*names[:-1]]
-        wait(lambda:state()['project_order']==expected,'Last project did not move to first')
-        assert state()['active_project']==selected,'Dragging activated a project'
-        drag(0,20)
-        wait(lambda:state()['project_order']==names,'First project did not move to last')
-        # A cancelled drag must leave order and selection intact.
-        mouse(0,100,137);mouse(32,100,200);rc('send-key','escape')
-        wait(lambda:state()['project_navigation']['dragging'] is None,'Escape did not cancel drag')
-        assert state()['project_order']==names and state()['active_project']==selected
+    def rows():
+        return client.snapshot()["categories"]["rows"]
 
-        before=s['project_order'];assert before==names
-        # Click the last visible project without paging or opening a menu.
-        x=70;y=122+19*34+15
-        rc('send-text','--stdin',data=f'\x1b[<0;{x};{y}M\x1b[<0;{x};{y}m'.encode())
-        s=wait(lambda:state() if state()['active_project']==names[19] else None,'Last sidebar row was not clickable')
-        assert s['project_order']==names and len(s['project_navigation']['visible'])==20
-        wait(lambda:any(w['app_id'].startswith('starflux-'+names[19]+'-') for w in state()['desktop']['project_windows']),'Selected project terminal missing')
-        # Select another row while retaining all project labels and stable order.
-        y=122+state()['project_order'].index(names[18])*34+15
-        rc('send-text','--stdin',data=f'\x1b[<0;{x};{y}M\x1b[<0;{x};{y}m'.encode())
-        s=wait(lambda:state() if state()['active_project']==names[18] else None,'Project row return failed')
-        assert s['project_order']==names and len(s['project_navigation']['visible'])==20
-        c=next(c for c in json.loads(subprocess.check_output(['hyprctl','clients','-j'])) if c['pid']==kitty.pid)
-        x,y=c['at'];w,h=c['size'];subprocess.run(['grim','-g',f'{x},{y} {w}x{h}',str(out/'sidebar.png')],check=True)
-        rc('send-text','--stdin',data=f'\x1b[<0;50;{s["viewport"]["height"]-51}M\x1b[<0;50;{s["viewport"]["height"]-51}m'.encode())
-        wait(lambda:state()['modal_open'],'Sidebar new-project button failed')
-        rc('send-key','escape')
-        wait(lambda:not state()['modal_open'],'Project dialog did not cancel')
-        # Switch activity/manual modes and reopen: the manual arrangement is retained.
-        drag(19,0);expected=[names[-1],*names[:-1]]
-        wait(lambda:state()['project_order']==expected,'Second manual reorder failed')
-        invoke(names[0],'--action','projects:sort:activity')
-        wait(lambda:state()['project_navigation']['sort']=='recent','Activity mode missing')
-        before_activity=state()['project_navigation']['last_activity']
-        invoke(names[0],'--action','project:'+names[0])
-        time.sleep(5)
-        assert state()['project_navigation']['last_activity']==before_activity,'Selection changed activity timestamps'
-        invoke(names[0],'--action','projects:sort:manual')
-        wait(lambda:state()['project_order']==expected,'Manual order was lost after activity mode')
-        old=state()['controller_pid'];invoke(names[0],'--close');time.sleep(.3)
-        rc('launch','--type=tab',str(app),'--workspace',names[0])
-        wait(lambda:state()['controller_pid']!=old and state()['project_navigation']['sort']=='manual' and state()['project_order']==expected,'Saved manual order did not survive restart')
-        result={'new_project_dialog':True,'all_20_projects_visible':True,'last_row_clickable_without_paging':True,'drag_both_directions_without_activation':True,'escape_cancels_drag':True,'manual_order_survives_activity_and_restart':True,'selection_does_not_change_activity':True,'sidebar_width':s['project_navigation']['sidebar_width'],('original_'+PROGRAM+'_sessions_touched'):False}
-        (out/'result.json').write_text(json.dumps(result,indent=2)+'\n');print(json.dumps(result))
-    finally:
-        for name in names:
-            try:invoke(name,'--stop')
-            except subprocess.SubprocessError:pass
-        try:rc('close-window')
-        except subprocess.SubprocessError:kitty.terminate()
-        kitty.wait(timeout=10)
+    def titles():
+        return [r["name"] for r in rows() if r["id"].startswith("folder-tab:")]
+
+    def click(row_id, label, button=0):
+        if cells:
+            def position():
+                state = client.snapshot()
+                width = state["project_navigation"]["sidebar_width"]
+                for y, line in enumerate(state.get("cells_screen") or []):
+                    x = line[:width].find(label)
+                    if x >= 0:
+                        return x, y
+            x, y = wait(position, "Missing cell row " + label)
+            for phase in ("down", "up"):
+                client.pointer(phase, x, y, button)
+        else:
+            def hit():
+                return next((h["rect"] for c in client.scene["components"] if c["kind"] == "surface"
+                             for h in c["surface"].get("hits", [])
+                             if h["action"] == "categories:" + row_id), None)
+            rect = wait(hit, "Missing graphical row " + label)
+            viewport = client.scene["viewport"]
+            x = rect["x"] + rect["width"] // 2
+            y = rect["y"] + rect["height"] // 2
+            for phase in ("down", "up"):
+                client.input(dict(kind="pointer", action=phase, button=button, modifiers=0,
+                                  x=x*viewport["columns"]//viewport["width"],
+                                  y=y*viewport["rows"]//viewport["height"], pixel=[x, y]))
+
+    def provider(name):
+        wait(lambda: client.snapshot().get("chat_provider") == name, "Missing provider " + name)
+
+    # The existing, unnamed live shell and every project are absent.
+    assert [r["id"] for r in rows()] == ["category:" + folder, create, "category-end:" + folder]
+    assert "(0)" in rows()[0]["name"]
+    client.resize(32, 10, 320, 240)
+    client.shortcut("char:C", 1)
+    provider("codex")
+    if cells:
+        screen = "\n".join(client.snapshot()["cells_screen"])
+        for label in ("Chat name", "Codex", "Claude", "Terminal", "Cancel", "Start chat"):
+            assert label in screen, (label, screen)
+    else:
+        def buttons():
+            return {h["action"]: h["rect"] for c in client.scene["components"] if c["kind"] == "surface"
+                    for h in c["surface"].get("hits", [])}
+        wait(lambda: "modal:provider:terminal" in buttons(), "Missing provider buttons")
+        controls = buttons()
+        for kind in ("codex", "claude", "terminal"):
+            r = controls["modal:provider:" + kind]
+            text = controls["modal:field:0"]
+            assert text["y"] + text["height"] <= r["y"]
+            assert r["y"] + r["height"] <= controls["modal:accept"]["y"]
+    client.key("tab")
+    provider("claude")
+    client.key("backtab", 1)
+    provider("codex")
+    client.key("escape")
+    wait(lambda: not client.snapshot()["modal_open"], "Cancelled chat still open")
+    assert client.snapshot()["panes"][0]["pid"] == original and not titles()
+    client.shortcut("char:r")
+    wait(lambda: client.snapshot()["modal_open"], "Name current chat did not open")
+    client.paste("Trace wake")
+    client.key("enter")
+    wait(lambda: titles() == ["Trace wake"], "Named chat missing")
+    client.resize(120, 40, 1200, 800)
+    click(create, "+ New chat")
+    provider("codex")
+    client.key("backtab", 1)
+    provider("terminal")
+    client.paste("Check build")
+    client.key("enter")
+    wait(lambda: titles() == ["Trace wake", "Check build"], "Second chat missing")
+    assert [r["id"] for r in rows()] == ["category:" + folder, create, first, second, "category-end:" + folder]
+    assert "(2)" in rows()[0]["name"]
+    assert all(not r["summary"] for r in rows() if r["id"].startswith("folder-tab:"))
+    assert client.snapshot()["active"] == 1
+    click(first, "Trace wake", 1)
+    menu = wait(lambda: client.snapshot().get("context_menu"), "Right click did not open a chat menu")
+    assert menu["title"] == "Chat"
+    index = next(i for i, item in enumerate(menu["items"]) if item["action"].startswith("categories:folder-rename:"))
+    client.action(f"menu:item:{index}")
+    wait(lambda: client.snapshot()["modal_open"], "Rename chat did not open")
+    client.key("char:e", 2)
+    client.key("char:u", 2)
+    client.paste("Trace audio")
+    client.key("enter")
+    wait(lambda: titles() == ["Trace audio", "Check build"], "Background rename failed")
+    assert client.snapshot()["active"] == 1
+    click(first, "Trace audio")
+    wait(lambda: client.snapshot()["active"] == 0 and client.snapshot()["panes"][0].get("pid") == original,
+         "Naming and reopening a chat replaced the original shell")
+    assert [r["id"] for r in rows() if r["active"]] == [first]
+    client.resize(40, 12, 320, 240)
+    print("Named chats, provider selection, cancellation, right-click rename and reuse passed.", flush=True)
+
+
+if __name__ == "__main__":
+    for flags in ([], ["--cells"]):
+        subprocess.run([sys.executable, Path(__file__).with_name("test-session-manager.py"),
+                        "--narrow", *flags], check=True)

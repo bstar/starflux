@@ -67,6 +67,16 @@ fn wl_paste(args: &[&str], limit: usize, timeout: Duration) -> Option<Vec<u8>> {
     (status?.success() && data.len() <= limit).then_some(data)
 }
 
+/// Bounded text for an explicit desktop paste. Never read primary selection.
+pub fn read_text(limit: usize) -> Option<String> {
+    let bytes = wl_paste(
+        &["--no-newline", "--type", "text"],
+        limit,
+        Duration::from_millis(500),
+    )?;
+    String::from_utf8(bytes).ok()
+}
+
 /// The clipboard's image type and file extension, when it holds an image
 /// and no text. Without a Wayland session (or `wl-paste`) there is none.
 pub fn offered() -> Option<(&'static str, &'static str)> {
@@ -138,51 +148,6 @@ pub fn receive(extension: &str) -> anyhow::Result<()> {
         path.to_str().context("Clipboard path must be UTF-8")?
     )?;
     Ok(())
-}
-
-/// Where a window served from an SSH host takes clipboard images.
-pub struct Remote {
-    pub host: String,
-    pub ssh_config: Option<std::path::PathBuf>,
-    pub executable: String,
-}
-
-/// Copy this computer's clipboard image to the SSH host; returns the path
-/// there. `mime`/`extension` come from [`offered`].
-pub fn send(remote: &Remote, mime: &str, extension: &str) -> anyhow::Result<String> {
-    use anyhow::{Context, bail, ensure};
-    use std::io::Write;
-    let data = data(mime).context("The clipboard image could not be read")?;
-    let mut command = std::process::Command::new("ssh");
-    if let Some(path) = &remote.ssh_config {
-        command.arg("-F").arg(path);
-    }
-    let mut child = command
-        .args(["-T", "-o", "ConnectTimeout=10", "--", &remote.host])
-        .arg(shell_words::join([
-            remote.executable.as_str(),
-            "--receive-clipboard-image",
-            extension,
-        ]))
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()?;
-    child
-        .stdin
-        .take()
-        .context("Missing clipboard transfer stream")?
-        .write_all(&data)?;
-    let out = child.wait_with_output()?;
-    if !out.status.success() {
-        bail!("{}", String::from_utf8_lossy(&out.stderr).trim());
-    }
-    let path = String::from_utf8(out.stdout)?.trim().to_owned();
-    ensure!(
-        path.starts_with('/') && !path.chars().any(char::is_control),
-        "The SSH host returned an invalid clipboard path"
-    );
-    Ok(path)
 }
 
 #[cfg(test)]

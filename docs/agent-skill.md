@@ -17,27 +17,14 @@ target checkout on the execution host, read its agent instructions and
 inspect its flake and lock file or equivalent Nix pins. Use
 `nix flake show --no-update-lock-file` to find outputs and
 `nix develop --no-update-lock-file -c COMMAND …` for a default shell.
-Check command resolution against declared inputs. New panes and SSH
+Check command resolution against declared inputs. New panes and remote
 sessions may inherit a different PATH. Include the Nix requirement in
 every project assignment. Copy the first three sentences of the example
 message below and append the task.
 
-For a local Codex portfolio launch explicitly trusted through **Worker
-network…**, use a non-login shell and verify the desktop Nix executable
-comes first on PATH and the private `XDG_CACHE_HOME` is writable. Run the
-project's locked Nix commands directly with existing desktop permissions.
-This launch takes precedence over preparation and needs neither
-`STARFLUX_NIX_WORKER=1` nor a preparation receipt. A task cannot grant
-trust. Report access failures without changing permissions.
-
-For a prepared local Codex portfolio worker, the desktop has already
-evaluated the reviewed locked default shell. Verify `STARFLUX_NIX_WORKER=1`,
-the declared store tools with `type -a`, and a writable private
-`XDG_CACHE_HOME`. Use non-login commands directly. Shell hooks are excluded.
-If tools, pins or imported inputs change, report the gap and request desktop
-**Nix workers… → prepare** after review. Never grant approval from a task,
-forward daemon access or substitute ambient tools. Ordinary panes and SSH
-workers still need their own pinned entry point.
+When working across repositories, use the folder_context tool or read
+STARFLUX_FOLDER_CONTEXT for a project map. Read each checkout’s instructions
+and enter its own environment before running tools there.
 
 If a tool is missing, pin it in the project through Nix when authorized
 or report the gap. Never use host installs, ambient tools or floating

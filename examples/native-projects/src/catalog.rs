@@ -1,4 +1,4 @@
-//! Read-only projection of the same saved collections, portfolio order and
+//! Read-only projection of the same saved collections, project folders and
 //! native terminal identities as the workspace controller. No launch or repair.
 use anyhow::{Context, Result, ensure};
 use serde_json::Value;
@@ -218,7 +218,7 @@ impl Catalog {
                     continue;
                 }
                 let c = read(&path);
-                if c["workspace"] != id || !c["executable"].is_string() {
+                if c["workspace"] != id || !c["executable"].is_string() || !c["host"].is_null() {
                     continue;
                 }
                 let sid = text(&c["collection"]).unwrap_or("default");
@@ -317,32 +317,45 @@ impl Catalog {
             .unwrap_or_default();
         let mut groups = Vec::new();
         let mut grouped = HashSet::new();
-        let cats = &order["categories"];
-        let mut portfolio = |key: &str, name: &str, unassigned: bool| {
-            let items: Vec<_> = projects
+        let canonical = |path: &str| fs::canonicalize(path).unwrap_or_else(|_| path.into());
+        let mut roots = cfg
+            .iter()
+            .filter_map(|(id, c)| {
+                let path = text(&c["directory"])?;
+                let marker = read(projects_path.join(format!("{id}.folder.json")));
+                (marker == path).then(|| (canonical(path), id, text(&c["label"]).unwrap_or(id)))
+            })
+            .collect::<Vec<_>>();
+        roots.sort_by_key(|(root, _, _)| std::cmp::Reverse(root.components().count()));
+        let paths = projects
+            .iter()
+            .map(|p| text(&cfg[&p.id]["directory"]).map(canonical))
+            .collect::<Vec<_>>();
+        let mut group = |key: &str, name: &str, folder: Option<&Path>| {
+            let mut items: Vec<_> = paths
                 .iter()
                 .enumerate()
-                .filter(|(i, p)| {
-                    !grouped.contains(i) && (unassigned || cats["assignments"][&p.id] == key)
+                .filter(|(i, path)| {
+                    !grouped.contains(i)
+                        && folder.is_none_or(|r| path.as_ref().is_some_and(|p| p.starts_with(r)))
                 })
                 .map(|(i, _)| i)
                 .collect();
             if !items.is_empty() {
+                items.sort_by_key(|&i| projects[i].id != key);
                 grouped.extend(items.iter().copied());
                 let expanded = items.contains(&active) || !array(&folded).iter().any(|s| s == key);
                 groups.push(Group {
                     name: name.into(),
                     items,
                     expanded,
-                })
+                });
             }
         };
-        for g in array(&cats["groups"]) {
-            if let (Some(key), Some(name)) = (text(&g["id"]), text(&g["name"])) {
-                portfolio(key, name, false)
-            }
+        for (root, id, label) in roots {
+            group(id, label, Some(&root))
         }
-        portfolio("uncategorized", "Unassigned", true);
+        group("uncategorized", "Other sessions", None);
         Ok(Self {
             workspace: owner.unwrap_or(&projects[active].id).into(),
             size: serde_json::from_value::<[u32; 2]>(serde_json::json!([
@@ -414,7 +427,7 @@ mod tests {
     use super::*;
     use serde_json::json;
     #[test]
-    fn saved_sessions_portfolios_and_pinned_slots() -> Result<()> {
+    fn saved_sessions_project_folders_and_pinned_slots() -> Result<()> {
         let temp = tempfile::tempdir()?;
         let root = temp.path();
         fs::create_dir(root.join("sessions"))?;
@@ -432,6 +445,18 @@ mod tests {
                 json!({"workspace":id,"label":id.to_uppercase(),"collection":collection,"executable":"starflux"}),
             )?;
         }
+        // Retired manual grouping must not override filesystem membership.
+        for (id, dir) in [
+            ("wm", "tools"),
+            ("amp", "tools/amp"),
+            ("other", "tools-other"),
+        ] {
+            let file = format!("projects/{id}.json");
+            let mut config = read(root.join(&file));
+            config["directory"] = json!(root.join(dir));
+            save(&file, config)?;
+        }
+        save("projects/wm.folder.json", json!(root.join("tools")))?;
         save("sessions/default-session", json!("fleet"))?;
         save(
             "sessions/fleet.json",
@@ -455,10 +480,11 @@ mod tests {
         let c = Catalog::from_root(root, None, None)?;
         assert_eq!(c.projects.len(), 3);
         assert_eq!(c.sessions.len(), 2);
-        assert_eq!(c.groups[0].items, [0, 1]);
+        assert_eq!(c.groups[0].items, [0, 2]);
         assert!(c.projects.iter().all(|p| !p.lead && !p.child));
-        assert_eq!(c.groups[0].name, "Tools");
-        assert_eq!(c.groups[1].items, [2]);
+        assert_eq!(c.groups[0].name, "WM");
+        assert_eq!(c.groups[1].items, [1]);
+        assert_eq!(c.groups[1].name, "Other sessions");
         assert!(c.groups[0].expanded);
         assert_eq!(c.projects[0].active, 1);
         assert!(c.projects[0].tabs[1].source.is_some());

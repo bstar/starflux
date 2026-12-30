@@ -5,10 +5,9 @@ STAR/FLUX serves version 1 JSON Lines requests without opening a presentation:
 ```sh
 starflux --api '{"version":1,"id":1,"method":"capabilities"}'
 starflux --api-stdio
-starflux --ssh HOST --api-stdio
 ```
 
-`--api` executes one request. `--api-stdio` reads one JSON object per line and flushes one response per request. `--ssh-config FILE` and `--remote-executable PATH` apply to the SSH form. An existing SSH account and STAR/FLUX installation are sufficient; no network API listener or additional authentication service is started. Scripts can also run `ssh HOST starflux --api-stdio`.
+`--api` executes one request. `--api-stdio` reads one JSON object per line and flushes one response per request. Run the API locally on the owning host.
 
 Requests always name their project/target in `params`. They do not use the UI's current selection or implicitly create a demo workspace. API calls can run while all frontends are detached. Each connection processes requests sequentially; use a separate connection for a subscription or a concurrent wait.
 
@@ -22,14 +21,14 @@ Responses contain `version`, the supplied `id`, `ok`, and either `result` or `er
 | --- | --- |
 | `capabilities` | Empty params; version, methods, limits and event capabilities |
 | `sessions.list` | Empty params; saved sessions and default status |
-| `sessions.create` | `name`, local `directory`, optional `theme`; creates an owned session and initial shell |
+| `sessions.create` | Creates a saved collection with a folder and initial shell using `name`, local `directory` and optional `theme`. |
 | `sessions.rename` | `session`, `expected_name`, and `name`. Updates the saved label while retaining the session identity, default selection, and live processes. |
 | `sessions.delete` | `session`, complete `expected_projects` from `projects.list`, a surviving `fallback_project`, and `confirm: "DELETE"`. Closes the target session’s views, stops its owned programs, and removes the saved session. Imported source processes are retained. |
 | `sessions.external` | Empty params; discover running agent-multiplexer sources with guarded import references and per-source warnings |
 | `sessions.import` | `reference` from discovery; register the existing source without opening a frontend or restarting terminals |
 | `sessions.default` | Explicit `session` ID, or null to clear |
 | `projects.list` | Empty params; project/session IDs, labels, host and directory |
-| `projects.create` | `session`, `label`, `directory`; adds a local project to an existing session and returns its `project` ID |
+| `projects.create` | Registers a separate folder in the specified `session` using `label` and `directory`. Returns its `project` ID. |
 | `projects.rename` | `project`, `label`; changes the display name; processes and identity are unchanged |
 | `panes.list` | `project`; terminal membership, epochs and labels |
 | `panes.get` | `project`, `pane`, optional `allow_unavailable`; layered health, guarded target and capabilities |
@@ -59,17 +58,23 @@ Responses contain `version`, the supplied `id`, `ok`, and either `result` or `er
 | `frontends.command` | `target`, typed `command`, optional `ttl_ms` / `wait_ms`; durable controller acknowledgement |
 | `frontends.command_status` | `command_id` (the command's UUID operation ID); current durable receipt |
 | `frontends.cancel_command` | `command_id`; cancel a command that is still queued; requires its own new UUID operation ID |
-| `machines.list` | Read: List saved OpenSSH connection profiles. |
-| `machines.save` | Write: Create a profile or update with `id` / `expected_revision`. |
-| `machines.remove` | Write: Remove metadata using `machine` / `expected_revision`; retain processes. |
-| `machines.agents` | `machines` (1–8 saved profile IDs), optional `project`, `session`, `offset` and `limit`. Each controller applies the same filter and returns its own live agent page or error. |
-| `machines.test` | Read: Bounded SSH/Python/tmux/workspace API diagnostics for `machine`. |
-| `machines.project` | Write: Register a project on `machine` with `project`, `directory`, optional `session` / `theme`. |
+| `port.ready` | List local, approved STAR/PORT attachment endpoints. |
+| `folders.open` | Registers `directory` in the collection containing `project`, or returns the existing folder that owns the path. |
+| `folders.context` | Rescans a registered folder by `project` ID. The result lists repository paths for context. |
+| `folders.plan` | Reads [plans and tasks](project-plan.md) by folder `project` ID. The `library` contains its own `revision` and a `plans` list with IDs, accepted titles, status, draft availability, planning pane numbers, `analyzing`, `analysis_ready` and the `approved_breakdown` count. The separate task queue returns `revision`, ranked `tasks` and `suggested` task IDs. Tasks include `status`, `priority`, `effective_priority`, `needs`, `waiting`, unfinished direct dependents in `unlocks` and current `chats`. |
+| `folders.read_plan` | Reads the accepted document for a folder `project` and a numeric library `id`. Use optional byte `offset` and `limit` (4–65536) for large documents. Returns `id`, `title`, `source`, `markdown`, `sha256`, `first_line`, `next_offset` and earlier approved task keys and titles on the first page. Continue until `next_offset` is null. A pending draft stays private to the review flow. |
 | `plugins.list` / `.install` / `.update` / `.versions` / `.activate` / `.uninstall` / `.link` / `.unlink` / `.configure` / `.run` / `.resolve_link` / `.open_link` / `.jobs` / `.job` / `.cancel` / `.service` | [Plugin workflow ABI and parameters](plugins.md) |
 | `plugins.popups.get` / `.close` | Transient popup `id`; close also requires a complete `frontend` target; see [popup terminals](plugins.md#transient-popup-terminals) |
 | `worktrees.list` / `.create` / `.open` / `.remove` | [Repository worktree workflows](worktrees.md), including host affinity and removal guards |
 | `operations.get` | UUID `operation_id`; recorded result or indeterminate/unknown status |
 | `events.subscribe` | Optional project/resource filters and replay cursor; see below |
+
+Use the ID from `folders.open` as the `project` parameter for new panes.
+The version 1 API retains the original IDs of saved terminals for guarded
+operations. They can still be inspected, renamed and resumed. Trying to
+allocate a pane on a retained child ID or create a workspace inside a
+registered folder returns `folder_required` with the owning folder’s ID.
+An explicit command working directory does not change session ownership.
 
 `panes.saved_screen` reads a historical native-grid preview using `project`, one-based `pane` and optional `previous`. It returns text, screen metadata and explicit historical/read-only flags; it cannot authorize input. See [cold-start recovery](cold-start.md).
 
@@ -162,7 +167,7 @@ Retention is bounded to 2,048 events and 2 MiB of event records. If a cursor fal
 
 `duration_ms` defaults to 30,000 and accepts 100–600,000. Optional `max_events` accepts 1–100,000 matching events; replay counts toward the limit. Heartbeats do not. Streams apply stdout backpressure without an unbounded outbound queue. Close the output pipe or terminate the API process to disconnect; source processes and presenters remain running.
 
-The API covers the methods above, including acknowledged frontend commands, session/project/pane management, imports, machines and plugins. Guarded input for imported agent-multiplexer panes is intentionally not offered, because that tool's input API cannot carry the expected terminal or process identity.
+The API covers the methods above, including acknowledged frontend commands, session/project/pane management, imports, folders and plugins. Guarded input for imported agent-multiplexer panes is intentionally not offered, because that tool's input API cannot carry the expected terminal or process identity.
 
 `snapshots.status` takes no parameters and reports collector liveness, process/boot identity and bounded capture diagnostics. Live views provide expiring coverage; the read-only collector takes over after the last view closes. See [cold-start recovery](cold-start.md).
 

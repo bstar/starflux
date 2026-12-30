@@ -28,7 +28,7 @@ class PairFixture(unittest.TestCase):
         self.b = self.base / "b"
         for directory in (self.state, self.a, self.b):
             directory.mkdir(mode=0o700)
-        self.args = ["--host", "omarchy", "--state", str(self.state),
+        self.args = ["--host", "playtronics", "--state", str(self.state),
                      "one", "eve", str(self.a), "two", "eve", str(self.b)]
         self.prepare_displays()
         self.log = self.base / "log"
@@ -269,7 +269,7 @@ class AndroidTest(PairFixture):
         pair = [[f"flux-{slot}", "eve", str(self.base / ".flux-preview-trees" / f"eve-{slot}")]
                 for slot in "ab"]
         mapping = base / "sessions.json"
-        mapping.write_text(json.dumps(dict(host="omarchy", pair=pair)))
+        mapping.write_text(json.dumps(dict(host="playtronics", pair=pair)))
         mapping.chmod(0o600)
         for _, _, tree in pair:
             workspace = Path(tree) / "workspace"
@@ -353,7 +353,7 @@ class AndroidTest(PairFixture):
         base = self.state.rename(self.base / ".flux-pair")
         mapping = base / "sessions.json"
         pair = [fields[:3], fields[3:]]
-        mapping.write_text(json.dumps(dict(host="omarchy", pair=pair)))
+        mapping.write_text(json.dumps(dict(host="playtronics", pair=pair)))
         mapping.chmod(0o600)
         log = self.base / "android.log"
         self.fake("nix", f"""import json, os, sys
@@ -383,7 +383,7 @@ sys.exit(23 if sys.argv[-1] == "unit" or (sys.argv[-1] == "run" and sys.argv[-3]
                     with patch.dict(os.environ, EVE_ANDROID_LICENSE_ACCEPTED="1"):
                         for action in "state accel unit logs emulator run instrument cold preview update stop".split():
                             self.invoke("--android", action, display=name, status=2)
-            mapping.write_text(json.dumps(dict(host="omarchy", pair=pair[::-1])))
+            mapping.write_text(json.dumps(dict(host="playtronics", pair=pair[::-1])))
             with patch.dict(os.environ, HOME=str(base / "two/home")):
                 self.invoke("--android", "stop", display="two", status=2)
         self.assertFalse(log.exists())
@@ -409,7 +409,7 @@ class DesktopTest(PairFixture):
         self.args = []
         self.state.rename(self.base / ".flux-pair")
         mapping = self.base / ".flux-pair/sessions.json"
-        data = dict(host="omarchy", pair=[pair[:3], pair[3:]])
+        data = dict(host="playtronics", pair=[pair[:3], pair[3:]])
         with patch("pwd.getpwuid", return_value=SimpleNamespace(pw_dir=str(self.base))):
             start = ("--desktop-start", "--session")
             self.invoke(*start, "one", status=2)

@@ -14,6 +14,7 @@ use crate::{project_state::ProjectState, runtime::Config};
 use anyhow::{Context, Result, ensure};
 
 pub fn move_to_project(from: &Config, pane: usize, to: &Config) -> Result<usize> {
+    crate::folders::require_owner(to)?;
     ensure!(
         from.workspace != to.workspace,
         "The terminal is already in this project"

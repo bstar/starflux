@@ -1,14 +1,11 @@
-//! The project sidebar: brand, Sessions, then the projects as
-//! two-line rows with their activity, as graphical draws them.
+//! Folder sidebar with one line per named chat and inline activity icons.
 use super::*;
 
 /// Braille spinner frames for projects whose agents are working.
 const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
-/// Rows a sidebar entry takes: two for portfolios and projects, as in
-/// graphical. A portfolio's end is a blank row, like graphical's spacer,
-/// where a dropped project is appended to that portfolio.
+/// Both presentations leave a blank row between project folders.
 pub(super) fn row_cells(id: &str) -> u16 {
-    if id.starts_with("category-end:") {
+    if id.starts_with("category-end:") || id.starts_with("folder-") {
         1
     } else {
         2
@@ -61,7 +58,7 @@ impl Workspace {
         }
         let hover = self.cell_ui.hover;
         let hovered = |r: Rect| hover.is_some_and(|[x, y]| contains(r, x, y));
-        // Brand: the prompt mark and name open the session picker.
+        // Brand: the name opens the session picker.
         let brand = Rect {
             x: 0,
             y: 0,
@@ -80,15 +77,7 @@ impl Workspace {
             b,
             1,
             0,
-            2,
-            ">_",
-            style.fg(color(&t.accent)).add_modifier(Modifier::BOLD),
-        );
-        put(
-            b,
-            4,
-            0,
-            inner.saturating_sub(6),
+            inner.saturating_sub(3),
             "STAR/FLUX",
             style.add_modifier(Modifier::BOLD),
         );
@@ -127,13 +116,13 @@ impl Workspace {
             ground.fg(color(&t.border)),
         );
         let rows = self.category_rows();
-        let total = self.projects.len();
+        let total = self.category_catalog.groups.len();
         put(
             b,
             1,
             3,
             inner.saturating_sub(8),
-            "Projects",
+            "Folders",
             ground.add_modifier(Modifier::BOLD),
         );
         let count = total.to_string();
@@ -168,15 +157,14 @@ impl Workspace {
         let (top, bottom) = list_rows(side.height);
         let height = bottom.saturating_sub(top);
         let ids: Vec<&str> = rows.iter().map(|r| r.id.as_str()).collect();
-        let selected = rows.iter().position(|r| r.id == self.config.workspace);
+        let selected = rows.iter().position(|r| r.active);
         let mut offset = self.project_offset.min(ids.len().saturating_sub(1));
-        let view = (height, ids.len());
+        let view = (height, ids.len(), selected);
         if let Some(index) = selected
             && (self.project_page_size == 0 || view != self.project_view)
         {
-            // Keep the open project in view when the list or its room
-            // changes. Not whenever the page size does: rows differ in
-            // height, so scrolling changes it too and would jump back.
+            // Follow the active tab on selection or resize. Scrolling alone
+            // can change the page size when row heights differ.
             offset = offset.min(index);
             while index >= offset + fit(height, offset, &ids) && offset < index {
                 offset += 1;
@@ -184,13 +172,13 @@ impl Workspace {
         }
         let page = fit(height, offset, &ids);
         self.project_offset = offset;
-        self.project_page_size = page;
+        self.set_sidebar_page(&rows, page);
         self.project_view = view;
         let scrollbar = page < rows.len();
         let content = if scrollbar { inner - 2 } else { inner };
         let mut y = top;
-        let mut shown = 0;
-        let projects = self.project_tabs(&rows);
+
+        let projects: Vec<_> = rows.iter().map(|r| r.tab()).collect();
         let reduced = self.reduced_motion;
         for (row, project) in rows.iter().zip(&projects).skip(offset).take(page) {
             let cells = row_cells(&row.id);
@@ -200,13 +188,13 @@ impl Workspace {
                 width: content,
                 height: cells,
             };
-            if let Some(id) = row.id.strip_prefix("category-end:") {
-                self.control(r, format!("categories:append:{id}"));
+            if row.id.starts_with("category-end:") {
+                self.control(r, "categories:background");
                 y += cells;
                 continue;
             }
             if let Some(id) = row.id.strip_prefix("category:") {
-                let hot = self.control(r, format!("categories:orchestrate:{id}"));
+                let hot = self.control(r, format!("categories:open:{id}"));
                 self.control(Rect { width: 3, ..r }, format!("categories:toggle:{id}"));
                 let style = if hot {
                     ground.bg(color(&palette.hover))
@@ -267,27 +255,22 @@ impl Workspace {
                 y += cells;
                 continue;
             }
-            shown += 1;
-            let open = row.id == self.config.workspace;
-            let indent = if row.id.starts_with("orchestrator:") {
-                2
-            } else {
+
+            let open = row.active;
+            let indent = if self.sidebar_group(&row.id) == crate::categories::UNASSIGNED {
                 0
+            } else {
+                2
             };
             let hot = self.control(r, crate::categories::row_action(&row.id));
             let style = if open {
-                ground.bg(color(&palette.selection))
+                ground.bg(color(&t.chat_selection(&palette.background)))
             } else if hot {
                 ground.bg(color(&palette.hover))
             } else {
                 ground
             };
             fill(b, r, style);
-            if open {
-                for line in 0..cells {
-                    put(b, 0, y + line, 1, "▌", style.fg(color(&t.accent)));
-                }
-            }
             let working = project.working > 0;
             let phase = crate::shelf::project_phase(project.id, self.wave_phase, reduced) as u16;
             let crest = working
@@ -330,7 +313,7 @@ impl Workspace {
                     style.fg(color(tone)).add_modifier(Modifier::BOLD),
                 );
             }
-            let base = if open || working { &t.accent } else { &t.fg };
+            let base = if working { &t.accent } else { &t.fg };
             let room = content.saturating_sub(5 + indent);
             let length = project.name.chars().count();
             let mut x = 4 + indent;
@@ -355,6 +338,32 @@ impl Workspace {
                 }
                 put(b, x, y, w, &text, s);
                 x += w;
+            }
+            if let Some(folder) = row.id.strip_prefix("folder-new:")
+                && content >= 21
+            {
+                self.chip(
+                    b,
+                    content - 7,
+                    y,
+                    "Plans",
+                    format!("categories:folder-plan:{folder}"),
+                    false,
+                );
+                if content >= 30 + indent {
+                    self.chip(
+                        b,
+                        content - 15,
+                        y,
+                        "Tasks",
+                        format!("categories:folder-tasks:{folder}"),
+                        false,
+                    );
+                }
+            }
+            if cells == 1 {
+                y += cells;
+                continue;
             }
             let (detail, tone) = crate::shelf::project_detail(project, |s| width(s) <= room);
             let tone = match tone {
@@ -397,7 +406,7 @@ impl Workspace {
             ground.bg(color(&t.raised))
         };
         fill(b, add, style);
-        let label = "+ Add project";
+        let label = "+ Open folder";
         put(
             b,
             add.x + add.width.saturating_sub(width(label)) / 2,
@@ -406,14 +415,25 @@ impl Workspace {
             label,
             style,
         );
-        put(
-            b,
-            1,
-            footer + 1,
-            inner.saturating_sub(2),
-            &format!("{total} projects · {shown} shown"),
-            muted,
-        );
+        if let Some(label) = self.chat_hint() {
+            let hint = Rect {
+                y: footer + 1,
+                ..add
+            };
+            let hot = self.control(hint, format!("rename-tab:{}", self.state.selected()));
+            put(
+                b,
+                1,
+                hint.y,
+                hint.width,
+                &format!("Ctrl+B, r · {label}"),
+                if hot {
+                    ground.fg(color(&t.accent))
+                } else {
+                    muted
+                },
+            );
+        }
     }
 }
 
@@ -426,6 +446,20 @@ mod tests {
             assert_eq!(group_heading(label), (mark, "WM"));
             assert_eq!(width(mark), 2);
         }
+    }
+
+    #[test]
+    fn named_chats_take_one_row_each() {
+        let ids = [
+            "category:a",
+            "folder-new:a",
+            "folder-tab:a:0",
+            "folder-tab:a:old:1",
+            "category-end:a",
+        ];
+        assert_eq!(fit(4, 0, &ids), 3);
+        assert_eq!(fit(5, 0, &ids), 4);
+        assert_eq!(fit(3, 1, &ids), 3);
     }
 
     #[test]

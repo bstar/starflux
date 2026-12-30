@@ -22,7 +22,7 @@ class Receipt(unittest.TestCase):
     def setUp(self):
         self.home = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.enterContext(patch.dict(os.environ, HOME=str(self.home)))
-        self.read = prep.runpy.run_path(str(Path(__file__).with_name("portfolio-planner.py")))["launch_status"]
+        self.read = prep.runpy.run_path(str(Path(__file__).with_name("preview-status.py")))["launch_status"]
         self.root = self.home / ".starflux-preview"
         self.path = self.root / "latest"
 
@@ -390,7 +390,7 @@ with open('{log}', 'a') as calls:
     def test_read_only_cli_and_dead_writer(self):
         def inspect():
             return json.loads(subprocess.check_output([
-                sys.executable, "-IB", str(Path(__file__).with_name("portfolio-planner.py")),
+                sys.executable, "-IB", str(Path(__file__).with_name("preview-status.py")),
                 "--launch-status"]))
         self.assertEqual(inspect(), {"freshness": "unknown"})
         self.assertFalse(self.root.exists())

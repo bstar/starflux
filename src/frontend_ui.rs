@@ -19,7 +19,7 @@ impl Workspace {
                 .is_some_and(|t| t.review_status().is_some())
     }
     fn frontend_command_state(&self) -> Value {
-        json!({"frontend":self.controller_id,"project":self.config.workspace,"session":crate::session_catalog::group(&self.config),"pane":self.state.selected()+1,"space":if self.state.space==Space::Apps{"apps"}else{"terminals"},"zoomed":self.state.pane_zoom,"presentation":if self.cells{"cells"}else{"graphical"},"acknowledgement":"controller_applied"})
+        json!({"frontend":self.controller_id,"project":self.config.workspace,"session":crate::session_catalog::group(self.session_folder()),"pane":self.state.selected()+1,"space":if self.state.space==Space::Apps{"apps"}else{"terminals"},"zoomed":self.state.pane_zoom,"presentation":if self.cells{"cells"}else{"graphical"},"acknowledgement":"controller_applied"})
     }
     pub(super) fn frontend_command(&mut self, command: &Command) -> Result<Value> {
         if let Command::ClosePluginPopup { id } = command {
@@ -109,15 +109,15 @@ impl Workspace {
                         "Project routing alias no longer names this project",
                     ));
                 }
-                if crate::session_catalog::group(&config)
-                    != crate::session_catalog::group(&self.config)
+                if crate::session_catalog::view_group(&config)
+                    != crate::session_catalog::view_group(&self.config)
                 {
                     return Err(fault(
                         "wrong_session",
                         "Use open_session before selecting a project in another session",
                     ));
                 }
-                self.reopen_project(config)?;
+                self.reopen_project(crate::folders::owner(&config).unwrap_or(config))?;
             }
             Command::SelectPane { pane, epoch, .. }
             | Command::ResumeConversation { pane, epoch, .. }

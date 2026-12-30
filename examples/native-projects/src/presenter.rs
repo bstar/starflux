@@ -4,6 +4,7 @@ use crate::hover::{Hover, Map};
 use crate::{production_input::Controls, production_paint::Paint};
 use anyhow::{Context, Result, anyhow, ensure};
 use starcore::terminal_graphics::{
+    Component, Scene, assets,
     capabilities::{Capabilities, TerminalTypography},
     protocol::{
         ClientMessage as SendMsg, Input, ServerMessage as Msg, VERSION, Viewport, read_message,
@@ -28,41 +29,10 @@ use winit::{
     window::{Icon, Window, WindowId},
 };
 
-const BASE: u32 = 9000;
-const SIZES: [[u16; 2]; 23] = [
-    [6, 14],
-    [7, 15],
-    [7, 16],
-    [8, 18],
-    [8, 19],
-    [9, 20],
-    [10, 22],
-    [10, 23],
-    [11, 24],
-    [11, 26],
-    [12, 27],
-    [13, 28],
-    [13, 30],
-    [14, 31],
-    [14, 32],
-    [15, 33],
-    [16, 35],
-    [16, 36],
-    [17, 37],
-    [17, 39],
-    [18, 40],
-    [18, 41],
-    [19, 43],
-];
-fn grid(size: PhysicalSize<u32>, points: u32, generation: u64) -> Result<Viewport> {
-    // As in the graphical terminal, expose whole cells and leave the residual
-    // pixels to the window background. This keeps tiled surfaces pixel-aligned.
-    let px = (points * 4 + 1500) / 3000;
-    let [mut w, mut h] = SIZES[(px.clamp(10, 32) - 10) as usize].map(u32::from);
-    if !(10..=32).contains(&px) {
-        w = (px * 3 + 2) / 5;
-        h = (px * 4 + 1) / 3;
-    }
+// FLUX's zoom protocol uses millipoints. STAR/PORT uses egui logical pixels.
+const BASE: u32 = (crate::production_paint::FONT_SIZE * 750.) as u32;
+fn grid(size: PhysicalSize<u32>, cell: [u16; 2], generation: u64) -> Result<Viewport> {
+    let [mut w, mut h] = cell.map(u32::from);
     let width = size.width.min(8192);
     let height = size.height.min(8192).min(32_000_000 / width.max(1));
     while (width / w) * (height / h) > starcore::terminal_graphics::protocol::MAX_CELLS as u32 {
@@ -72,15 +42,16 @@ fn grid(size: PhysicalSize<u32>, points: u32, generation: u64) -> Result<Viewpor
     let columns = width / w;
     let rows = height / h;
     Ok(Viewport {
-        width: columns * w,
-        height: rows * h,
+        // Terminal rows and columns use whole cells. Chrome fills every pixel.
+        width,
+        height,
         columns: columns as u16,
         rows: rows as u16,
         generation,
     }
     .validate()?)
 }
-fn capabilities() -> Result<Capabilities> {
+fn capabilities(typography: TerminalTypography) -> Result<Capabilities> {
     let mut caps: Capabilities = serde_json::from_value(serde_json::json!({
         "image_transport":"none","pixel_geometry":"measured","pointer_precision":"cells",
         "pixel_mouse":true,"keyboard":true,"paste":true,"presentation_ack":true,
@@ -88,11 +59,7 @@ fn capabilities() -> Result<Capabilities> {
         "pixel_layout":true,"cell_presentation":false,"native_terminal_cells":true,
         "canvas_focus_v1":true,"native_font_millipoints":BASE
     }))?;
-    caps.terminal_typography = Some(TerminalTypography {
-        millipixels: 12000,
-        cell: SIZES[2],
-        sizes: SIZES,
-    });
+    caps.terminal_typography = Some(typography);
     Ok(caps)
 }
 pub(super) enum Wake {
@@ -104,21 +71,32 @@ struct Relay {
     child: Child,
     rx: Receiver<Result<Msg>>,
     view: String,
+    expected_session: String,
     sequence: u64,
     ready: bool,
 }
 impl Relay {
-    fn start(workspace: &str, proxy: EventLoopProxy<Wake>, dock: bool) -> Result<Self> {
+    fn start(
+        workspace: &str,
+        proxy: EventLoopProxy<Wake>,
+        dock: bool,
+        peer: Option<&str>,
+    ) -> Result<Self> {
         let view = format!("v-{}", &uuid::Uuid::new_v4().simple().to_string()[..24]);
         let mut cmd = Command::new(
             std::env::var_os("STARFLUX_NATIVE_CONTROLLER").unwrap_or_else(|| "starflux".into()),
         );
-        cmd.args(["--graphical-relay", &format!("{workspace}@{view}")])
+        let (route, expected_session) = match peer {
+            Some(id) => (format!("peer:{id}"), workspace.to_owned()),
+            None => (format!("{workspace}@{view}"), view.clone()),
+        };
+        cmd.args(["--graphical-relay", &route])
             .env("STARFLUX_NATIVE_POINTERS", "1")
             .env("STARFLUX_WINDOW_HEADER", if dock { "0" } else { "1" })
             .env_remove("KITTY_WINDOW_ID")
             .env_remove("KITTY_LISTEN_ON")
             .env_remove("STAR_TERMINAL_RENDERER")
+            .env("STARFLUX_NATIVE_IMAGES", "1")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped());
         if std::env::args().any(|arg| arg == "--reduced-motion") {
@@ -147,6 +125,7 @@ impl Relay {
             child,
             rx,
             view,
+            expected_session,
             sequence: 0,
             ready: false,
         })
@@ -178,7 +157,53 @@ impl Drop for Relay {
         let _ = self.child.wait();
     }
 }
+// STAR/CORE sends static previews on its reliable control channel. The
+// replaceable scene stream carries only their IDs, including on a redraw.
+// Retain one cache per connection and never present controls over a blank plan.
+#[derive(Default)]
+struct PreviewImages {
+    pngs: std::collections::HashMap<String, String>,
+    waiting: Option<Scene>,
+}
+
+impl PreviewImages {
+    fn resolve(&mut self, message: Msg) -> Result<Option<Msg>> {
+        let mut scene = match message {
+            Msg::Asset { id, png } if !id.starts_with("skin/") => {
+                assets::validate_png(&png)?;
+                // Mirror STAR/CORE's preview cache reset before its tenth asset.
+                if self.pngs.len() > 8 {
+                    self.pngs.clear();
+                }
+                self.pngs.insert(id, png);
+                let Some(scene) = self.waiting.take() else {
+                    return Ok(None);
+                };
+                scene
+            }
+            Msg::Scene { scene } => {
+                self.waiting = None;
+                scene
+            }
+            other => return Ok(Some(other)),
+        };
+        for component in &mut scene.components {
+            if let Component::Image { id, png, .. } = component
+                && png.is_none()
+            {
+                *png = self.pngs.get(id).cloned();
+                if png.is_none() && id.starts_with("plan-") {
+                    self.waiting = Some(scene);
+                    return Ok(None);
+                }
+            }
+        }
+        Ok(Some(Msg::Scene { scene }))
+    }
+}
+
 struct Presenter {
+    images: PreviewImages,
     window: Option<Arc<Window>>,
     buffer: Option<softbuffer::Surface<Arc<Window>, Arc<Window>>>,
     relay: Relay,
@@ -198,9 +223,16 @@ struct Presenter {
     clipboard: Option<arboard::Clipboard>,
     error: Option<anyhow::Error>,
 }
-pub fn run(workspace: &str, project: &str, size: Option<[u32; 2]>, dock: bool) -> Result<()> {
+pub fn run(
+    workspace: &str,
+    project: &str,
+    size: Option<[u32; 2]>,
+    dock: bool,
+    peer: Option<&str>,
+) -> Result<()> {
     let events = EventLoop::<Wake>::with_user_event().build()?;
     let mut app = Presenter {
+        images: PreviewImages::default(),
         window: None,
         buffer: None,
         controls: Controls::default(),
@@ -208,7 +240,7 @@ pub fn run(workspace: &str, project: &str, size: Option<[u32; 2]>, dock: bool) -
         pending_map: Map::default(),
         paint: Paint::new()?,
         sidebar: Default::default(),
-        relay: Relay::start(workspace, events.create_proxy(), dock)?,
+        relay: Relay::start(workspace, events.create_proxy(), dock, peer)?,
         requested: None,
         pending: None,
         presented: (0, 0),
@@ -257,11 +289,13 @@ impl Presenter {
         if size.width < 32 || size.height < 64 {
             return Ok(());
         }
-        let mut viewport = grid(
-            size,
-            self.points,
-            self.requested.map_or(1, |v| v.generation),
-        )?;
+        let scale = self.window.as_ref().unwrap().scale_factor();
+        let millipixels = (f64::from(self.points) * scale * 4. / 3.)
+            .round()
+            .clamp(4000., 96000.) as u32;
+        let (cell, sizes) = self.paint.metrics(millipixels as f32 / 1000.);
+        self.paint.terminal_font(millipixels);
+        let mut viewport = grid(size, cell, self.requested.map_or(1, |v| v.generation))?;
         if self.requested == Some(viewport) {
             self.window.as_ref().unwrap().request_redraw();
             return Ok(());
@@ -275,7 +309,11 @@ impl Presenter {
                 version: VERSION,
                 viewport,
                 client: self.relay.view.clone(),
-                capabilities: Some(capabilities()?),
+                capabilities: Some(capabilities(TerminalTypography {
+                    millipixels,
+                    cell,
+                    sizes,
+                })?),
             })?;
         }
         self.sidebar = Default::default();
@@ -289,9 +327,9 @@ impl Presenter {
         } else {
             size.clamp(6000, 32000)
         };
-        self.paint.terminal_font((self.points * 4 + 1) / 3);
         self.resize()?;
-        let report = serde_json::json!({"family":"JetBrainsMono Nerd Font","millipoints":self.points,"families":[]});
+        let report =
+            serde_json::json!({"family":self.paint.family,"millipoints":self.points,"families":[]});
         self.relay.input(
             self.presented,
             Input::Notice {
@@ -319,12 +357,22 @@ impl Presenter {
                 break;
             };
             let msg = msg?;
+            let msg = if self.relay.ready {
+                let Some(msg) = self.images.resolve(msg)? else {
+                    continue;
+                };
+                msg
+            } else {
+                msg
+            };
             match msg {
                 Msg::Hello {
                     session, version, ..
                 } => {
                     ensure!(
-                        !self.relay.ready && session == self.relay.view && version == VERSION,
+                        !self.relay.ready
+                            && session == self.relay.expected_session
+                            && version == VERSION,
                         "Wrong STAR/FLUX presentation session"
                     );
                     self.relay.ready = true;
@@ -476,7 +524,7 @@ impl Presenter {
                 )?;
             }
             WindowEvent::CloseRequested => events.exit(),
-            WindowEvent::Resized(_) => self.resize()?,
+            WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => self.resize()?,
             WindowEvent::RedrawRequested => {
                 if let Some(input) = self.controls.resize_frame() {
                     self.relay.input(self.presented, input)?;
@@ -548,13 +596,85 @@ impl ApplicationHandler<Wake> for Presenter {
 mod tests {
     use super::*;
     #[test]
-    fn matches_graphical_workspace_metrics() {
-        let v = grid(PhysicalSize::new(1343, 2084), BASE, 1).unwrap();
-        assert_eq!(
-            (v.width, v.height, v.columns, v.rows),
-            (1337, 2080, 191, 130)
+    fn plan_assets_survive_repaint_and_follow_the_latest_scene() {
+        use starcore::{
+            image::{Rgba, RgbaImage},
+            ratatui::{buffer::Buffer, layout},
+            terminal_graphics::{Rect, protocol::ImageScale},
+        };
+        let mut images = PreviewImages::default();
+        let viewport = grid(PhysicalSize::new(32, 32), [8, 16], 1).unwrap();
+        let color = Rgba([124, 67, 191, 255]);
+        let png = assets::encode_png(&RgbaImage::from_pixel(32, 32, color)).unwrap();
+        let asset = |n| Msg::Asset {
+            id: format!("plan-{n}"),
+            png: png.clone(),
+        };
+        let frame = |n| {
+            let mut scene =
+                Scene::from_buffer(&Buffer::empty(layout::Rect::new(0, 0, 4, 2)), viewport, 0);
+            scene.components.push(Component::Image {
+                rect: Rect {
+                    x: 0,
+                    y: 0,
+                    width: 4,
+                    height: 2,
+                },
+                id: format!("plan-{n}"),
+                png: None,
+                scale: ImageScale::One,
+                zoom: 100,
+            });
+            Msg::Scene { scene }
+        };
+        assert!(images.resolve(asset(1)).unwrap().is_none());
+        let mut paint = Paint::new().unwrap();
+        for _ in 0..2 {
+            let Some(Msg::Scene { scene }) = images.resolve(frame(1)).unwrap() else {
+                panic!("Missing dashboard scene");
+            };
+            paint.scene(scene).unwrap();
+            assert_eq!(paint.draw().unwrap().get_pixel(16, 16), &color);
+        }
+        assert!(images.resolve(frame(2)).unwrap().is_none());
+        assert!(images.resolve(frame(3)).unwrap().is_none());
+        assert!(images.resolve(asset(2)).unwrap().is_none());
+        assert!(matches!(
+            images.resolve(asset(3)).unwrap(),
+            Some(Msg::Scene { .. })
+        ));
+        for i in 4..=10 {
+            assert!(images.resolve(asset(i)).unwrap().is_none());
+        }
+        assert_eq!(images.pngs.len(), 1);
+        assert!(images.resolve(frame(1)).unwrap().is_none());
+        assert!(images.resolve(frame(10)).unwrap().is_some());
+        assert!(images.resolve(asset(1)).unwrap().is_none());
+        assert!(
+            images
+                .resolve(Msg::Asset {
+                    id: "plan-bad".into(),
+                    png: "bad".into()
+                })
+                .is_err()
         );
-        let c = capabilities().unwrap();
+    }
+    #[test]
+    fn uses_starport_metrics_for_viewport_and_controller() {
+        let mut paint = Paint::new().unwrap();
+        let (cell, sizes) = paint.metrics(crate::production_paint::FONT_SIZE);
+        assert_eq!(cell, sizes[4]);
+        let v = grid(PhysicalSize::new(1343, 2084), cell, 1).unwrap();
+        assert_eq!((v.width, v.height), (1343, 2084));
+        assert_eq!(u32::from(v.columns), v.width / u32::from(cell[0]));
+        assert_eq!(u32::from(v.rows), v.height / u32::from(cell[1]));
+        let c = capabilities(TerminalTypography {
+            millipixels: BASE * 4 / 3,
+            cell,
+            sizes,
+        })
+        .unwrap();
+        assert_eq!(c.terminal_typography.unwrap().millipixels, 14000);
         assert!(
             c.native_terminal_cells && c.native_surfaces && c.pixel_mouse && c.presentation_ack
         );

@@ -9,6 +9,31 @@ use std::{
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
+pub fn starport_setting(file: &str) -> Option<String> {
+    let root = std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".config")))?;
+    std::fs::read_to_string(root.join("starport").join(file)).ok()
+}
+
+/// Called only at single-threaded process startup, before CORE discovers fonts.
+pub unsafe fn initialize_starport_font() {
+    if std::env::var_os("STAR_GRAPHICS_FONT").is_some() {
+        return;
+    }
+    let Some(saved) = starport_setting("font") else {
+        return;
+    };
+    let family = saved.trim();
+    if family.is_empty() || family.chars().any(char::is_control) {
+        return;
+    }
+    unsafe {
+        std::env::set_var("STAR_GRAPHICS_FONT", family);
+    }
+}
+
 const META: &str = "starflux-font-v1";
 const LIMIT: usize = 16 * 1024 * 1024;
 

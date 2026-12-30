@@ -6,10 +6,6 @@ placeholders through the target project's pinned Nix environment. Run the
 examples inside that environment and report missing providers or test tools.
 PATH lookup and successful authentication alone do not verify the toolchain.
 
-For local portfolio handoffs see [desktop Nix preparation](project-management.md#prepare-nix-tools-for-a-local-codex-worker).
-A prepared worker verifies its store tools and private cache inside the sandbox.
-Only the user can approve a desktop refresh. A pane restart cannot refresh pins.
-
 Right-click a terminal tab and choose **Agent status / conversation**. From the keyboard, press Ctrl+B, then x to open the pane menu. The status view separates terminal availability, the foreground agent process, its backend connection, and task lifecycle. An alive shell or agent process does not establish that its server connection is healthy. Backend health stays `unknown` unless a failure is explicitly observed or reported.
 
 The known “Automatic reconnect could not restore this session” and “Server connection could not be restored” footers produce `backend_unavailable`, rather than idle. Affected projects get an error marker. Output detection is a heuristic; the inspector labels it accordingly and does not export transcript text.
@@ -103,7 +99,7 @@ while a new session has no messages), the saved command goes too.
 
 ## Structured reports
 
-Run these commands on the workspace controller machine, including through SSH when that controller is remote:
+Run these commands in a terminal on the workspace controller machine.
 
 ```sh
 starflux --workspace PROJECT --agent-status
@@ -132,7 +128,7 @@ A report contains:
 }
 ```
 
-The integration supplies its actual conversation reference and resume arguments. The Codex example uses the installed CLI's explicit session-ID resume form; STAR/FLUX does not derive it from transcript text. Use the epoch, agent PID, process start ticks and `boot_id` from the matching pane's status. The boot UUID belongs to the terminal host, including for SSH projects. Legacy panes may have a null epoch. Use a fresh UUID for each agent run and increase sequence numbers monotonically. Preserve the registered identity and resume vector in subsequent reports. Optional conversation and resume fields may be omitted if unavailable.
+The integration supplies its actual conversation reference and resume arguments. The Codex example uses the installed CLI's explicit session-ID resume form; STAR/FLUX does not derive it from transcript text. Use the epoch, agent PID, process start ticks and `boot_id` from the matching pane's status. The boot UUID belongs to the terminal host. Legacy panes may have a null epoch. Use a fresh UUID for each agent run and increase sequence numbers monotonically. Preserve the registered identity and resume vector in subsequent reports. Optional conversation and resume fields may be omitted if unavailable.
 
 Supported lifecycle values are `unknown`, `idle`, `working`, `needs_input`, `waiting_for_approval`, `completed`, `failed`, `stopped`, and `backend_unavailable`. Working and approval states require heartbeats at least once per minute to remain authoritative. After 60 seconds, the inspector marks the report stale and falls back to labeled process/screen observations; the saved conversation reference remains available. A live backend-failure footer overrides an older integration heartbeat.
 
@@ -303,5 +299,5 @@ diagnostic is read-only and reports when the source identity is unavailable.
 The release gate can also run the offline provider probes. Set
 `STARFLUX_TEST_CODEX_BIN` or `STARFLUX_TEST_CLAUDE_BIN` to the absolute path
 of the provider executable. These opt-in checks use disposable profiles
-and isolated networking. The Codex gate uses cells over loopback SSH.
+and isolated networking. The Codex gate uses local cells.
 The Claude Code gate uses print mode in cells.

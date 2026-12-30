@@ -10,36 +10,13 @@ nix develop --no-update-lock-file -c scripts/check-release
 nix flake check --no-update-lock-file --print-build-logs
 ```
 
-## Local portfolio rollout
+## Folder and transport verification
 
-From the trusted checkout at `/home/bstar/projects/star/starflux`, keep the
-checkout unchanged between build and launch. Use a host with Nix daemon and
-display access. The second command opens a graphical frontend.
-
-```sh
-nix build --no-update-lock-file --impure --no-link .#starflux .#preview
-nix run --no-update-lock-file --impure .#starflux -- --graphical </dev/null
-```
-
-Git flakes omit untracked files. Here the impure evaluation reads only the
-named missing planner, activity module and Preview inputs from the matching
-checkout. A pure release needs these files in the Git source. Keep the
-reviewed Preview manifest and its Rust digest in sync with the flake.
-
-In the new window, open **Orchestrator** from the intended nonempty portfolio.
-This refreshes its private planner.py. The same portfolio reuses its terminal
-and saved command. An already running MCP server still has the old code.
-Wait for delegated jobs to finish and preserve the conversation ID. Use the
-client's in-session reconnect for the portfolio MCP server if supported.
-Verify that the server lists `get_status` and `request_preview` and that
-`get_status` succeeds. If reconnect is unavailable, leave the session intact
-until a conversation-preserving resume under the same restricted configuration
-is confirmed. Avoid resetting workspaces or terminating shared servers.
-
-Codex explicitly preapproves only `list_projects` and `delegate` with approval
-prompts disabled. Check existing client tool filters and authorizations if
-the new tools are hidden or denied. A preview request only queues the current
-portfolio's local eve-convex project for user confirmation.
+Run `nix build --no-update-lock-file .#starflux` and then
+`nix develop --no-update-lock-file -c python3 -IB scripts/test-folders.py result/bin/starflux`.
+To exercise the transport, append the pinned STAR/PORT service executable as
+described in [STAR/PORT](docs/machines.md). Keep the Preview manifest and
+its SHA-256 in src/preview_pins.rs in sync after reviewing changed inputs.
 
 ## One-time recovery of a failed private B desktop
 
@@ -112,7 +89,7 @@ through physical speakers.
 
 The Nix package includes `starflux`, `starflux-terminal-client`, and `starflux-pty-proxy`, plus desktop metadata and the runtime environment. Its smoke check loads each installed executable without opening a window. CI runs the gate and Nix checks on Linux x86_64 and ARM64. Only the local architecture is verified by a workstation run.
 
-Tagged releases (`v*`) run `.github/workflows/release.yml`. It reruns CI, then builds Linux AppImages for x86_64 and ARM64 in a frozen glibc 2.31 environment, an Arch package and an Apple Silicon presentation client, using the scripts in `scripts/dist`. The release is published with `docs/releases/VERSION.md` as its notes, so add that page and bump the version in `Cargo.toml`, `terminal-client/Cargo.toml`, `Cargo.lock`, `manifest.json` and `omarchy/Widget.qml` before tagging; `scripts/check-version.py` checks they agree. A local Nix binary is not a portable AppImage.
+Tagged releases (`v*`) run `.github/workflows/release.yml`. It reruns CI, then builds Linux AppImages for x86_64 and ARM64 in a frozen glibc 2.31 environment, an Arch package and an Apple Silicon presentation client, using the scripts in `scripts/dist`. The release is published with `docs/releases/VERSION.md` as its notes, so add that page and bump the version in `Cargo.toml`, `terminal-client/Cargo.toml` and `Cargo.lock` before tagging. Run `scripts/check-version.py` to verify the versions. A local Nix binary is not a portable AppImage.
 
 ## Running a local build
 

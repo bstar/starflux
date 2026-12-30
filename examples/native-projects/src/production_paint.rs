@@ -1,28 +1,39 @@
 //! Present the production relay's retained scene with native terminal cells.
+mod embedded;
+mod glass;
+mod gpu;
+mod starport;
+use egui;
+pub(super) use starport::FONT_SIZE;
+const BACKGROUND: ghostty_vt::style::RgbColor = ghostty_vt::style::RgbColor {
+    r: 22,
+    g: 24,
+    b: 26,
+};
 use anyhow::{Result, ensure};
 use starcore::{
     image::{Rgba, RgbaImage},
-    native_surface::{PixelRect, Primitive, Surface},
+    native_surface::Primitive,
     terminal_graphics::{
         Component, Rect, Scene, Viewport,
-        renderer::{Backend, SceneRenderer, SurfaceOverlayRenderer},
+        renderer::{Backend, SceneRenderer},
         terminal_cells::{Frame, Row},
     },
 };
 use std::collections::HashMap;
-use unicode_segmentation::UnicodeSegmentation;
-use unicode_width::UnicodeWidthStr;
 
 const TERMINAL_PANES: usize = 8;
 
 pub struct Paint {
+    glass: glass::Glass,
+    pub(super) family: String,
     scene: Option<Scene>,
     chrome: RgbaImage,
     output: RgbaImage,
     dirty_scene: bool,
     retained_terminal: Option<(Viewport, Rect)>,
     chrome_renderer: SceneRenderer,
-    row_renderer: SurfaceOverlayRenderer,
+    row_renderer: embedded::Starport,
     font_millipixels: Option<u32>,
     layers: HashMap<u64, HashMap<String, Layer>>,
 }
@@ -45,8 +56,20 @@ impl Paint {
         let family = std::env::var("STAR_GRAPHICS_FONT")
             .ok()
             .filter(|family| !family.trim().is_empty())
+            .or_else(|| {
+                let root = std::env::var_os("XDG_CONFIG_HOME")
+                    .filter(|path| !path.is_empty())
+                    .map(std::path::PathBuf::from)
+                    .or_else(|| {
+                        Some(std::path::PathBuf::from(std::env::var_os("HOME")?).join(".config"))
+                    })?;
+                let saved = std::fs::read_to_string(root.join("starport/font")).ok()?;
+                let name = saved.trim();
+                (!name.is_empty() && !name.chars().any(char::is_control)).then(|| name.to_owned())
+            })
             .unwrap_or_else(|| "JetBrainsMono Nerd Font".to_owned());
         Ok(Self {
+            glass: Default::default(),
             scene: None,
             chrome: RgbaImage::new(1, 1),
             output: RgbaImage::from_pixel(1, 1, Rgba([0, 0, 0, 255])),
@@ -59,10 +82,15 @@ impl Paint {
                     Backend::Auto
                 },
             )?,
-            row_renderer: SurfaceOverlayRenderer::new(&family),
+            row_renderer: embedded::Starport::new(&family)?,
+            family,
             font_millipixels: None,
             layers: HashMap::new(),
         })
+    }
+
+    pub fn metrics(&mut self, pixels: f32) -> ([u16; 2], [[u16; 2]; 23]) {
+        self.row_renderer.metrics(pixels)
     }
 
     pub fn terminal_font(&mut self, millipixels: u32) {
@@ -91,6 +119,17 @@ impl Paint {
             .is_some_and(|old| old.viewport.generation > scene.viewport.generation)
         {
             return Ok(());
+        }
+        if self
+            .scene
+            .as_ref()
+            .is_some_and(|prev| prev.accent != scene.accent || prev.foreground != scene.foreground)
+        {
+            for layer in self.layers.values_mut().flat_map(HashMap::values_mut) {
+                if let Some([_, y]) = layer.cursor {
+                    layer.rows[usize::from(y)].raster = None;
+                }
+            }
         }
         self.dirty_scene |= self.scene.as_ref().is_none_or(|old| {
             old.viewport != scene.viewport
@@ -177,6 +216,7 @@ impl Paint {
     }
 
     pub fn draw(&mut self) -> Result<&RgbaImage> {
+        self.dirty_scene |= self.glass.changed();
         let Some(scene) = &self.scene else {
             return Ok(&self.output);
         };
@@ -207,6 +247,7 @@ impl Paint {
         }
         if self.dirty_scene {
             self.chrome = self.chrome_renderer.render(scene)?;
+            self.glass.paint(scene, &mut self.chrome);
             self.output.clone_from(&self.chrome);
             for pixel in self.output.pixels_mut() {
                 if pixel[3] != 255 {
@@ -232,6 +273,24 @@ impl Paint {
                     }
                     layer.viewport = Some(viewport);
                 }
+                let missing: Vec<_> = layer
+                    .rows
+                    .iter()
+                    .filter(|r| r.raster.is_none())
+                    .map(|r| (&r.row, GridRow::new(viewport, layer.rect, r.row.index)))
+                    .filter(|(_, g)| g.width > 0 && g.height > 0)
+                    .collect();
+                if let Some((_, g)) = missing.first() {
+                    let font = self.font_millipixels.unwrap_or_else(|| g.font());
+                    let images =
+                        self.row_renderer
+                            .batch(&missing, font, layer.cursor, cursor_color)?;
+                    let indices: Vec<_> =
+                        missing.iter().map(|(r, _)| usize::from(r.index)).collect();
+                    for (i, image) in indices.into_iter().zip(images) {
+                        layer.rows[i].raster = Some(image);
+                    }
+                }
                 for cached in &mut layer.rows {
                     if !self.dirty_scene && !cached.dirty {
                         continue;
@@ -240,30 +299,11 @@ impl Paint {
                     if geometry.width == 0 || geometry.height == 0 {
                         continue;
                     }
-                    if cached.raster.is_none() {
-                        cached.raster = Some(render_row(
-                            &mut self.row_renderer,
-                            &cached.row,
-                            &geometry,
-                            self.font_millipixels.unwrap_or_else(|| geometry.font()),
-                        )?);
-                    }
-                    let cursor = layer
-                        .cursor
-                        .filter(|&[_, row]| row == cached.row.index)
-                        .map(|[column, _]| {
-                            (
-                                geometry.edge(column),
-                                geometry.edge(column + 1),
-                                cursor_color,
-                            )
-                        });
                     underlay(
                         &mut self.output,
                         &self.chrome,
                         cached.raster.as_ref().expect("row raster was filled"),
                         &geometry,
-                        cursor,
                         straight,
                     );
                     cached.dirty = false;
@@ -337,6 +377,7 @@ impl Layer {
         if self.cursor != cursor {
             for [_, y] in [self.cursor, cursor].into_iter().flatten() {
                 self.rows[usize::from(y)].dirty = true;
+                self.rows[usize::from(y)].raster = None;
             }
             self.cursor = cursor;
         }
@@ -364,10 +405,6 @@ pub(super) fn color(text: &str) -> Option<[u8; 3]> {
     Some([r, g, b])
 }
 
-fn hex([r, g, b]: [u8; 3]) -> String {
-    format!("#{r:02x}{g:02x}{b:02x}")
-}
-
 fn over(top: Rgba<u8>, under: [u8; 3], straight: bool) -> Rgba<u8> {
     let [r, g, b, alpha] = top.0;
     if alpha == 0 {
@@ -385,6 +422,7 @@ fn over(top: Rgba<u8>, under: [u8; 3], straight: bool) -> Rgba<u8> {
     Rgba([mix(r, under[0]), mix(g, under[1]), mix(b, under[2]), 255])
 }
 
+#[derive(Clone, Copy)]
 struct GridRow {
     viewport: Viewport,
     col: u16,
@@ -422,123 +460,6 @@ impl GridRow {
             .round()
             .clamp(4000., 96000.) as u32
     }
-
-    fn integral_cell(&self) -> Option<[u16; 2]> {
-        let columns = u32::from(self.viewport.columns);
-        self.viewport
-            .width
-            .is_multiple_of(columns)
-            .then_some([(self.viewport.width / columns) as u16, self.height])
-            .filter(|&[width, height]| (1..=256).contains(&width) && (1..=256).contains(&height))
-    }
-}
-
-fn render_row(
-    renderer: &mut SurfaceOverlayRenderer,
-    row: &Row,
-    g: &GridRow,
-    font: u32,
-) -> Result<RgbaImage> {
-    if let [run] = row.runs.as_slice()
-        && run.attributes & 8 == 0
-        && run.text.trim_matches(' ').is_empty()
-    {
-        let [red, green, blue] = if run.attributes & 16 == 0 {
-            run.background
-        } else {
-            run.foreground
-        };
-        return Ok(RgbaImage::from_pixel(
-            g.width.into(),
-            g.height.into(),
-            Rgba([red, green, blue, 255]),
-        ));
-    }
-    let mut surface = Surface::new(g.width, g.height, "transparent".into()).with_physical_text();
-    surface.cell_size = g.integral_cell();
-    surface.terminal_font_millipixels = Some(font);
-    let mut italic = surface.clone();
-    let mut italic_ranges = Vec::new();
-    let mut column = 0;
-    for run in &row.runs {
-        let start = g.edge(column);
-        let end = g.edge(column + run.columns);
-        let rect = PixelRect::new(start, 0, end - start, g.height);
-        let (mut fg, mut bg) = (run.foreground, run.background);
-        if run.attributes & 16 != 0 {
-            std::mem::swap(&mut fg, &mut bg);
-        }
-        if run.attributes & 2 != 0 {
-            for (fg, bg) in fg.iter_mut().zip(bg) {
-                *fg = ((u16::from(*fg) + u16::from(bg)) / 2) as u8;
-            }
-        }
-        let fg = hex(fg);
-        surface.fill(rect, &hex(bg), 0);
-        let value = run.text.trim_end_matches(' ');
-        if !value.is_empty() && end > start {
-            let glyphs = if run.attributes & 4 == 0 {
-                &mut surface
-            } else {
-                italic_ranges.push(start..end);
-                &mut italic
-            };
-            let integral = glyphs.cell_size.is_some();
-            let mut add = |rect: PixelRect, text: &str| {
-                glyphs.nodes.push(Primitive::Text {
-                    rect,
-                    text: text.into(),
-                    color: fg.clone(),
-                    size: 12,
-                    bold: run.attributes & 1 != 0,
-                    mono: true,
-                });
-            };
-            if integral {
-                add(rect, value);
-            } else {
-                let mut at = column;
-                for glyph in value.graphemes(true) {
-                    let next = at + glyph.width() as u16;
-                    let left = g.edge(at);
-                    let right = g.edge(next);
-                    if right > left && glyph != " " {
-                        add(PixelRect::new(left, 0, right - left, g.height), glyph);
-                    }
-                    at = next;
-                }
-            }
-        }
-        if run.attributes & 8 != 0 {
-            surface.fill(
-                PixelRect::new(start, g.height.saturating_sub(2), end - start, 1),
-                &fg,
-                0,
-            );
-        }
-        column += run.columns;
-    }
-    let transparent = RgbaImage::new(g.width.into(), g.height.into());
-    let mut pixels = renderer.render(&transparent, &surface)?;
-    if !italic_ranges.is_empty() {
-        let glyphs = renderer.render(&transparent, &italic)?;
-        use starcore::image::Pixel;
-        for run in italic_ranges {
-            for y in 0..g.height {
-                let shift = i32::from(g.height / 2) - i32::from(y);
-                let shift = (shift / 5).clamp(-2, 2);
-                for x in run.clone() {
-                    let source = i32::from(x) - shift;
-                    if (i32::from(run.start)..i32::from(run.end)).contains(&source) {
-                        pixels
-                            .get_pixel_mut(x.into(), y.into())
-                            .blend(glyphs.get_pixel(source as u32, y.into()));
-                    }
-                }
-            }
-        }
-    }
-    Ok(pixels)
 }
 
 fn underlay(
@@ -546,7 +467,6 @@ fn underlay(
     chrome: &RgbaImage,
     row: &RgbaImage,
     g: &GridRow,
-    cursor: Option<(u16, u16, [u8; 3])>,
     straight: bool,
 ) {
     let stride = output.width() as usize * 4;
@@ -557,22 +477,17 @@ fn underlay(
         let tops = &chrome.as_raw()[offset..offset + width];
         let under = &row.as_raw()[y * width..(y + 1) * width];
         let dest = &mut output[offset..offset + width];
-        let cursor = cursor.filter(|_| y + 2 >= usize::from(g.height));
-        if cursor.is_none() && tops.as_chunks::<4>().0.iter().all(|px| px[3] == 0) {
+        if tops.as_chunks::<4>().0.iter().all(|px| px[3] == 0) {
             dest.copy_from_slice(under);
             continue;
         }
         let dest = dest.as_chunks_mut::<4>().0;
-        for (x, ((dst, &top), &text)) in dest
+        for ((dst, &top), &text) in dest
             .iter_mut()
             .zip(tops.as_chunks::<4>().0)
             .zip(under.as_chunks::<4>().0)
-            .enumerate()
         {
-            let color = cursor
-                .filter(|&(start, end, _)| (usize::from(start)..usize::from(end)).contains(&x))
-                .map_or([text[0], text[1], text[2]], |(_, _, color)| color);
-            *dst = over(Rgba(top), color, straight).0;
+            *dst = over(Rgba(top), [text[0], text[1], text[2]], straight).0;
         }
     }
 }
@@ -580,6 +495,7 @@ fn underlay(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use starcore::native_surface::{PixelRect, Surface};
     use starcore::{ratatui::buffer::Buffer, terminal_graphics::terminal_cells::Run};
 
     #[test]

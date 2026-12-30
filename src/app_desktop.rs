@@ -794,31 +794,11 @@ fn command(config: &Config, mode: &str) -> Result<Command> {
     command_extra(config, mode, &[])
 }
 pub(crate) fn command_extra(config: &Config, mode: &str, extra: &[&str]) -> Result<Command> {
-    if let Some(host) = &config.host {
-        let mut cmd = Command::new("ssh");
-        if let Some(file) = &config.ssh_config {
-            cmd.arg("-F").arg(file);
-        }
-        cmd.args([
-            "-T",
-            "-o",
-            "BatchMode=yes",
-            "-o",
-            "ConnectTimeout=10",
-            "-o",
-            "ServerAliveInterval=15",
-            "-o",
-            "ServerAliveCountMax=3",
-            "--",
-            host,
-        ]);
-        cmd.arg(shell_words::join(
-            [config.desktop_helper.as_str(), mode, &config.workspace]
-                .into_iter()
-                .chain(extra.iter().copied()),
-        ));
-        Ok(cmd)
-    } else {
+    ensure!(
+        config.host.is_none(),
+        "Open this workspace through STAR/PORT"
+    );
+    {
         let mut cmd = Command::new(std::env::current_exe()?);
         cmd.args([mode, &config.workspace]).args(extra);
         Ok(cmd)

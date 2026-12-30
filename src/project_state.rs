@@ -100,7 +100,11 @@ pub fn register(config: &Config) -> Result<()> {
                     .all(|suffix| !root.join(format!("{}.{suffix}", config.workspace)).exists()),
             "A project with that name already exists"
         );
-        ProjectState::new_owned().save(config)?;
+        if config.agent.is_some() {
+            ProjectState::load(config)?.save(config)?;
+        } else {
+            ProjectState::new_owned().save(config)?;
+        }
     }
     starcore::fs::write_private(&config_path, &serde_json::to_vec_pretty(config)?)?;
     Ok(())
@@ -129,7 +133,7 @@ pub fn relocate(original: &Config, directory: &str) -> Result<Config> {
     let locks = root.join("portfolio-locks");
     fs::create_dir_all(&locks)?;
     let _worker = crate::project_sync::Transaction::try_acquire(locks.join(format!("{id}.lock")))?
-        .context("Project is busy with a portfolio task")?;
+        .context("Project is still in use by an older worker")?;
     let _model = crate::project_sync::transaction(original)?;
     let path = root.join(format!("{id}.json"));
     let mut document: serde_json::Value = serde_json::from_slice(&fs::read(&path)?)?;
@@ -168,6 +172,12 @@ pub fn relocate(original: &Config, directory: &str) -> Result<Config> {
         ensure!(path.is_dir(), "Choose a directory");
         path.to_str().context("Directory must be UTF-8")?.to_owned()
     };
+    crate::folders::require_owner(&current)?;
+    crate::folders::check_directory(std::path::Path::new(&directory))?;
+    ensure!(
+        crate::folders::root(&current).is_none(),
+        "Open the new folder instead"
+    );
     document["directory"] = serde_json::json!(directory);
     let config: Config = serde_json::from_value(document.clone())?;
     config.validate()?;
@@ -270,6 +280,15 @@ impl ProjectState {
         };
         let mut state: Self = if path.exists() {
             serde_json::from_slice(&fs::read(&path)?)?
+        } else if config.agent_mux.is_none()
+            && config.adopted.is_empty()
+            && crate::folders::owner(config).is_some_and(|f| f.workspace != config.workspace)
+        {
+            // A pre-folder bookmark without a saved model owns no terminal.
+            Self {
+                terminals: Vec::new(),
+                ..Self::default()
+            }
         } else {
             let mut s = Self::default();
             if config.agent.is_some() {
@@ -398,7 +417,7 @@ impl ProjectState {
                     && !self.terminals.contains(id)
                     && !self.reserved_slots.contains(id)
             })
-            .ok_or_else(|| anyhow::anyhow!("Project session limit reached (32)"))?;
+            .ok_or_else(|| anyhow::anyhow!("Session limit reached (32)"))?;
         self.terminal_epochs
             .insert(id, uuid::Uuid::new_v4().to_string());
         agents.push(id);
@@ -508,7 +527,7 @@ impl ProjectState {
             self.agent < 32
                 && self.terminal_ids().len() <= 32
                 && self.terminals.iter().all(|i| *i < 32),
-            "Invalid project sessions"
+            "Invalid session list"
         );
         ensure!(
             self.terminal_ids().is_empty() || self.terminal_ids().contains(&self.terminal),
@@ -540,6 +559,23 @@ impl ProjectState {
         let mut durable: Self = serde_json::from_value(merged)?;
         durable.repair_view();
         durable.validate()?;
+        // This is the common commit point for splits, plugins, transfers and
+        // API clients, including views opened before a folder was registered.
+        // Existing processes may always reconnect, update and exit.
+        let durable_value = serde_json::to_value(&durable)?;
+        let panes_changed = ["terminals", "agents"]
+            .iter()
+            .any(|key| latest[*key] != durable_value[*key]);
+        if panes_changed {
+            // Older models may carry implicit slots, including an agent
+            // alias. Normalize those before checking for newly added IDs.
+            let mut prior: Self = serde_json::from_value(latest.clone())?;
+            prior.migrate_terminals(config);
+            let saved = prior.terminal_ids();
+            if durable.terminal_ids().iter().any(|id| !saved.contains(id)) {
+                crate::folders::require_owner(config)?;
+            }
+        }
         starcore::fs::write_private(&path, &serde_json::to_vec_pretty(&durable)?)?;
         let local_config = serde_json::to_value(config)?;
         let config_path = root.join(format!("{}.json", config.workspace));
@@ -565,17 +601,17 @@ impl ProjectState {
                 &serde_json::to_vec_pretty(&merged_config)?,
             )?;
         }
-        if config_changed {
-            catalog_changed()?;
-        }
         local["__config"] = local_config;
         *self.baseline.borrow_mut() = local;
-        let durable_value = serde_json::to_value(&durable)?;
         if config_changed
-            || ["terminals", "agents", "terminal_epochs", "terminal_labels"]
+            || panes_changed
+            || ["terminal_epochs", "terminal_labels"]
                 .iter()
                 .any(|key| latest[*key] != durable_value[*key])
         {
+            // Folder tabs can be visible in another window even while its
+            // active terminal belongs to a different backing workspace.
+            catalog_changed()?;
             let event_config: Config = serde_json::from_value(merged_config)?;
             crate::automation::journal::project_saved(&event_config, &durable)?;
         }
@@ -675,18 +711,15 @@ impl ProjectState {
         self.terminal_epochs = addition.terminal_epochs;
         Ok(pane)
     }
+    pub fn free_terminal_slots(&self) -> impl Iterator<Item = usize> + '_ {
+        let used = self.terminal_ids();
+        (0..32).filter(move |i| !used.contains(i) && !self.reserved_slots.contains(i))
+    }
     pub fn add_terminal(&mut self) -> Result<usize> {
-        ensure!(
-            self.terminal_ids().len() < 32,
-            "Project terminal limit reached"
-        );
-        let id = (0..32)
-            .find(|i| {
-                !self.agent_ids().contains(i)
-                    && !self.terminals.contains(i)
-                    && !self.reserved_slots.contains(i)
-            })
-            .ok_or_else(|| anyhow::anyhow!("Project terminal limit reached"))?;
+        let id = self
+            .free_terminal_slots()
+            .next()
+            .ok_or_else(|| anyhow::anyhow!("Terminal limit reached"))?;
         self.terminal_epochs
             .insert(id, uuid::Uuid::new_v4().to_string());
         self.terminals.push(id);
@@ -971,30 +1004,12 @@ pub fn catalog_changed() -> Result<()> {
     )
 }
 pub fn catalog(current: &Config) -> Vec<Config> {
-    let mut configs = if crate::portfolio_agent::is_space(&current.workspace) {
-        Vec::new()
-    } else {
-        vec![current.clone()]
-    };
-    let roots = [crate::runtime::root(), data_root()];
-    for root in roots.into_iter().flatten() {
-        if let Ok(entries) = fs::read_dir(root) {
-            for entry in entries.flatten() {
-                if !crate::runtime::config_file(&entry.path()) {
-                    continue;
-                }
-                if let Ok(bytes) = fs::read(entry.path())
-                    && let Ok(config) = serde_json::from_slice::<Config>(&bytes)
-                    && config.validate().is_ok()
-                    && !crate::worktrees::removed(&config)
-                    && config.collection == current.collection
-                    && !configs.iter().any(|c| c.workspace == config.workspace)
-                {
-                    configs.push(config)
-                }
-            }
-        }
+    let mut projects = crate::session_catalog::projects();
+    projects.retain(|p| p.workspace != current.workspace);
+    if !crate::portfolio_agent::is_space(&current.workspace) {
+        projects.push(current.clone());
     }
+    let mut configs = crate::folders::members(current, &projects);
     configs.sort_by(|a, b| {
         a.agent_mux
             .as_ref()

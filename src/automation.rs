@@ -107,14 +107,12 @@ fn mutating(method: &str) -> bool {
             | "frontends.command"
             | "frontends.cancel_command"
             | "sessions.import"
-            | "machines.save"
-            | "machines.remove"
-            | "machines.project"
             | "worktrees.create"
             | "worktrees.open"
             | "worktrees.remove"
             | "worktrees.set_lock"
             | "sessions.default"
+            | "folders.open"
             | "projects.create"
             | "projects.rename"
             | "panes.create"
@@ -162,12 +160,7 @@ const METHODS: &[&str] = &[
     "notifications.configure",
     "notifications.prune",
     "notifications.delivery",
-    "machines.list",
-    "machines.save",
-    "machines.remove",
-    "machines.test",
-    "machines.agents",
-    "machines.project",
+    "port.ready",
     "worktrees.list",
     "worktrees.create",
     "worktrees.open",
@@ -183,6 +176,10 @@ const METHODS: &[&str] = &[
     "sessions.import",
     "sessions.default",
     "projects.list",
+    "folders.open",
+    "folders.context",
+    "folders.plan",
+    "folders.read_plan",
     "projects.create",
     "projects.rename",
     "panes.list",
@@ -735,52 +732,10 @@ fn dispatch(request: &Request) -> Result<Value> {
             let _: Empty = params(p)?;
             crate::notifications::delivery_status()
         }
-        "machines.agents" => Ok(crate::machines::agent_overview(params(p)?)?),
         "agents.live" => Ok(live_agents(params(p)?)?),
-        "machines.list" => {
+        "port.ready" => {
             let _: Empty = params(p)?;
-            Ok(json!({"machines":crate::machines::list()?}))
-        }
-        "machines.save" => Ok(serde_json::to_value(crate::machines::save(params(p)?)?)?),
-        "machines.test" => {
-            #[derive(Deserialize)]
-            #[serde(deny_unknown_fields)]
-            struct P {
-                machine: String,
-            }
-            let p: P = params(p)?;
-            crate::machines::test(&crate::machines::get(&p.machine)?)
-        }
-        "machines.remove" => {
-            #[derive(Deserialize)]
-            #[serde(deny_unknown_fields)]
-            struct P {
-                machine: String,
-                expected_revision: String,
-            }
-            let p: P = params(p)?;
-            crate::machines::remove(&p.machine, &p.expected_revision)?;
-            Ok(json!({"removed":p.machine,"remote_processes_retained":true}))
-        }
-        "machines.project" => {
-            #[derive(Deserialize)]
-            #[serde(deny_unknown_fields)]
-            struct P {
-                machine: String,
-                project: String,
-                directory: String,
-                session: Option<String>,
-                theme: Option<String>,
-            }
-            let p: P = params(p)?;
-            let config = crate::machines::create_project(
-                &crate::machines::get(&p.machine)?,
-                &p.project,
-                &p.directory,
-                p.session,
-                &p.theme.unwrap_or_else(crate::appearance::default_theme),
-            )?;
-            Ok(project_resource(&config))
+            Ok(json!({"endpoints":crate::port::ready()}))
         }
         "worktrees.list" => {
             let p: Project = params(p)?;
@@ -886,6 +841,44 @@ fn dispatch(request: &Request) -> Result<Value> {
             let _: Empty = params(p)?;
             Ok(json!({"projects":metadata(None)?["projects"]}))
         }
+        "folders.open" => {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Open {
+                project: String,
+                directory: String,
+            }
+            let q: Open = params(p)?;
+            let folder =
+                crate::folders::open(&project(&q.project)?, std::path::Path::new(&q.directory))?;
+            Ok(project_resource(&folder))
+        }
+        "folders.read_plan" => {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct ReadPlan {
+                project: String,
+                id: crate::plan::Id,
+                #[serde(default)]
+                offset: usize,
+                limit: Option<usize>,
+            }
+            let q: ReadPlan = params(p)?;
+            crate::plan::documents::read(
+                &project(&q.project)?,
+                json!({"id":q.id, "offset":q.offset, "limit":q.limit}),
+            )
+        }
+        "folders.plan" => {
+            let q: Project = params(p)?;
+            crate::plan::dispatch::snapshot(&project(&q.project)?)
+        }
+        "folders.context" => {
+            let q: Project = params(p)?;
+            let root =
+                crate::folders::root(&project(&q.project)?).context("Open a folder first")?;
+            crate::folders::discover(&root)
+        }
         "projects.create" => {
             #[derive(Deserialize)]
             #[serde(deny_unknown_fields)]
@@ -896,19 +889,18 @@ fn dispatch(request: &Request) -> Result<Value> {
             }
             let p: P = params(p)?;
             crate::project_state::validate_label(&p.label)?;
-            ensure!(
-                crate::session_catalog::list()?
-                    .iter()
-                    .any(|entry| entry.id == p.session),
-                "Session not found"
-            );
+            let collection = session_catalog::projects()
+                .into_iter()
+                .find(|config| session_catalog::group(config) == p.session)
+                .context("Session not found")?
+                .collection;
             let directory = std::fs::canonicalize(&p.directory)
                 .context("Choose an existing project directory")?;
             ensure!(directory.is_dir(), "Choose a directory");
             let config = Config {
                 workspace: format!("work-{}", &uuid::Uuid::new_v4().simple().to_string()[..16]),
                 label: Some(p.label),
-                collection: Some(p.session),
+                collection,
                 agent_mux: None,
                 adopted: Default::default(),
                 native_terminals: false,
@@ -923,8 +915,8 @@ fn dispatch(request: &Request) -> Result<Value> {
                 project_host: true,
                 desktop_helper: crate::runtime::default_desktop_helper(),
             };
-            crate::project_state::register(&config)?;
-            Ok(json!({"project":config.workspace,"label":config.label,"session":config.collection}))
+            crate::folders::register(&config)?;
+            Ok(json!({"project":config.workspace,"label":config.label,"session":p.session}))
         }
         "projects.rename" => {
             #[derive(Deserialize)]
@@ -1112,8 +1104,9 @@ fn dispatch(request: &Request) -> Result<Value> {
             let p: P = params(p)?;
             let mut config = session_catalog::create(&p.name, &p.directory, &p.theme)?;
             if p.native_terminals {
+                let state = ProjectState::load(&config)?;
                 config.native_terminals = true;
-                ProjectState::default().save(&config)?;
+                state.save(&config)?;
             }
             config.ensure(0, None)?;
             Ok(json!({"session":session_catalog::group(&config),"project":config.workspace}))
@@ -1190,9 +1183,10 @@ fn dispatch(request: &Request) -> Result<Value> {
             }
             let p: P = params(p)?;
             let config = project(&p.project)?;
+            crate::folders::require_owner(&config)?;
             ensure!(
                 !crate::portfolio_agent::locked(&config.workspace),
-                "Project locked by portfolio worker"
+                "Project is still in use by an older worker"
             );
             let _lock = project_sync::transaction(&config)?;
             let mut state = ProjectState::load(&config)?;
@@ -1266,7 +1260,7 @@ fn dispatch(request: &Request) -> Result<Value> {
             let config = project(&t.project)?;
             ensure!(
                 !crate::portfolio_agent::locked(&config.workspace),
-                "Project locked by portfolio worker"
+                "Project is still in use by an older worker"
             );
             let _lock = project_sync::transaction(&config)?;
             let (config, _, id, health) = guarded(&t)?;
@@ -1324,7 +1318,7 @@ fn dispatch(request: &Request) -> Result<Value> {
             let config = project(&t.project)?;
             ensure!(
                 !crate::portfolio_agent::locked(&config.workspace),
-                "Project locked by portfolio worker"
+                "Project is still in use by an older worker"
             );
             let _lock = project_sync::transaction(&config)?;
             let (config, _, id, health) = guarded(&t)?;
@@ -1996,14 +1990,6 @@ pub fn run(request: Option<&str>) -> Result<()> {
 }
 pub fn worker() -> Result<()> {
     transport::worker()
-}
-pub fn remote(
-    host: &str,
-    executable: &str,
-    config: Option<&std::path::Path>,
-    request: Option<&str>,
-) -> Result<()> {
-    transport::remote(host, executable, config, request)
 }
 #[cfg(test)]
 mod tests {

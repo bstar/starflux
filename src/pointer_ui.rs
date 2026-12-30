@@ -3,22 +3,15 @@
 use super::*;
 use starcore::native_surface::{Cursor, Surface};
 
-fn role(action: &str, rect: PixelRect, manual: bool, full: PixelRect) -> Cursor {
+fn role(action: &str, rect: PixelRect, full: PixelRect) -> Cursor {
     match action {
         "git:panel" | "menu:panel" | "menu:dismiss" | "sidebar:sliding" | "" => Cursor::Default,
         "modal:cancel" | "git:close" if rect == full => Cursor::Default,
         "projects:thumb" => Cursor::Grab,
         "modal:search" => Cursor::Text,
         a if a.starts_with("modal:field:") => Cursor::Text,
-        a if a.starts_with("categories:append:") => Cursor::Default,
-        a if manual
-            && rect.x == 0
-            && (a.starts_with("project:") && a != "project:new"
-                || a.strip_prefix("categories:orchestrate:")
-                    .is_some_and(|id| id != crate::categories::UNASSIGNED)) =>
-        {
-            Cursor::Grab
-        }
+        "plan:back" if rect == full => Cursor::Default,
+        "categories:background" | "plan:noop" => Cursor::Default,
         _ => Cursor::Pointer,
     }
 }
@@ -31,10 +24,7 @@ impl Workspace {
         scene.accent = self.appearance.accent.clone();
         if self.popup.is_none() {
             for hit in &self.chrome_hits {
-                layer.cursor(
-                    hit.rect,
-                    role(&hit.action, hit.rect, !self.navigation.recent, full),
-                );
+                layer.cursor(hit.rect, role(&hit.action, hit.rect, full));
             }
             if !self.cells_overlay()
                 && self.sidebar_slide.is_none()
@@ -154,23 +144,22 @@ impl Workspace {
 mod tests {
     use super::*;
     #[test]
-    fn pointer_roles_follow_enabled_actions_and_ordering() {
+    fn pointer_roles_follow_enabled_actions() {
         let full = PixelRect::new(0, 0, 440, 800);
         let row = PixelRect::new(0, 64, 180, 30);
         for (action, expected) in [
             ("menu:panel", Cursor::Default),
-            ("categories:append:x", Cursor::Default),
+            ("categories:background", Cursor::Default),
             ("modal:field:0", Cursor::Text),
-            ("project:x", Cursor::Grab),
-            ("categories:orchestrate:team", Cursor::Grab),
+            ("project:x", Cursor::Pointer),
+            ("categories:open:team", Cursor::Pointer),
             ("categories:details:team", Cursor::Pointer),
             ("sessions:pick:2", Cursor::Pointer),
             ("terminate-terminal:1", Cursor::Pointer),
             ("modal:cancel", Cursor::Pointer),
         ] {
-            assert_eq!(role(action, row, true, full), expected);
+            assert_eq!(role(action, row, full), expected);
         }
-        assert_eq!(role("modal:cancel", full, true, full), Cursor::Default);
-        assert_eq!(role("project:x", row, false, full), Cursor::Pointer);
+        assert_eq!(role("modal:cancel", full, full), Cursor::Default);
     }
 }

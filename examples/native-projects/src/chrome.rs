@@ -340,14 +340,14 @@ pub fn logo() -> &'static RgbaImage {
 
 fn brand(s: &mut Surface, icons: &mut IconLayer, x: u16, y: u16, wordmark: bool) -> u16 {
     let typography = face(680, 20);
-    let wordmark_width = measure("STAR/FLUX", 15, typography) + 6;
+    let wordmark_width = measure("star/FLUX", 15, typography) + 6;
     let width = if wordmark { 38 + wordmark_width } else { 29 };
     icons.logo(x, y + 2);
     if wordmark {
         sans(
             s,
             R::new(x + 38, y, wordmark_width, 32),
-            "STAR/FLUX",
+            "star/FLUX",
             INK,
             15,
             typography,

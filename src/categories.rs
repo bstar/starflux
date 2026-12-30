@@ -1,13 +1,44 @@
-//! Session-scoped organization; category edits never operate on processes.
-use crate::runtime::Config;
-use anyhow::{Context, Result, ensure};
+//! Folder and session rows for both presentations.
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, fs};
+use std::collections::BTreeMap;
 pub const UNASSIGNED: &str = "uncategorized";
 pub const HEADER_PADDING: u16 = 6;
 pub const HEADER_HEIGHT: u16 = 32 + HEADER_PADDING * 2;
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ChatKind {
+    Codex,
+    Claude,
+    Terminal,
+}
+
+impl ChatKind {
+    pub const ALL: [Self; 3] = [Self::Codex, Self::Claude, Self::Terminal];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Codex => "Codex",
+            Self::Claude => "Claude",
+            Self::Terminal => "Terminal",
+        }
+    }
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Codex => "codex",
+            Self::Claude => "claude",
+            Self::Terminal => "terminal",
+        }
+    }
+
+    pub fn step(self, backwards: bool) -> Self {
+        let i = Self::ALL.iter().position(|&k| k == self).unwrap();
+        Self::ALL[(i + if backwards { Self::ALL.len() - 1 } else { 1 }) % Self::ALL.len()]
+    }
+}
+
 pub fn row_action(id: &str) -> String {
-    if id.starts_with("orchestrator:") {
+    if id.starts_with("folder-") && id.contains(':') {
         format!("categories:{id}")
     } else {
         format!("project:{id}")
@@ -17,12 +48,15 @@ pub fn row_height(id: &str) -> u16 {
     if id.starts_with("category-end:") {
         if crate::shelf::soft() { 6 } else { 12 }
     } else if id.starts_with("category:") {
-        // A soft portfolio is one line, a folder in the tree.
+        // Soft themes use a single line per folder.
         if crate::shelf::soft() {
             26
         } else {
             HEADER_HEIGHT
         }
+    } else if id.starts_with("folder-") {
+        // One line for the chat title and its activity icon.
+        if crate::shelf::soft() { 32 } else { 28 }
     } else if crate::shelf::soft() {
         // Soft themes give each project room to breathe.
         44
@@ -30,10 +64,9 @@ pub fn row_height(id: &str) -> u16 {
         34
     }
 }
-/// Where the project list starts in the sidebar. Soft themes set it close
-/// under the "Projects" heading.
+/// The folder heading and sidebar toggle share the first row.
 pub fn list_top() -> u16 {
-    if crate::shelf::soft() { 104 } else { 122 }
+    44
 }
 pub fn sidebar_capacity(height: u16, offset: usize, ids: &[&str]) -> usize {
     let mut used = 0u16;
@@ -56,29 +89,6 @@ pub fn sidebar_max_offset(height: u16, ids: &[&str]) -> usize {
         .find(|&offset| offset + sidebar_capacity(height, offset, ids) >= ids.len())
         .unwrap_or(0)
 }
-/// Category headers and padding own their complete drop area.
-pub fn drop_index_sized(offset: usize, y: u32, rows: &[(bool, u16)]) -> usize {
-    let mut local = y.saturating_sub(u32::from(list_top()));
-    for (i, (header, height)) in rows.iter().enumerate().skip(offset) {
-        if local < u32::from(*height) {
-            return if *header || local < u32::from(*height) / 2 {
-                i
-            } else {
-                i + 1
-            };
-        }
-        local = local.saturating_sub(u32::from(*height));
-    }
-    rows.len()
-}
-#[cfg(test)]
-fn drop_index(offset: usize, y: u32, headers: &[bool]) -> usize {
-    drop_index_sized(
-        offset,
-        y,
-        &headers.iter().map(|b| (*b, 34)).collect::<Vec<_>>(),
-    )
-}
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Catalog {
@@ -92,19 +102,6 @@ pub struct Group {
     pub name: String,
 }
 impl Catalog {
-    pub fn load(config: &Config) -> Result<Self> {
-        let path = crate::session_catalog::order_path(config)?;
-        if !path.exists() {
-            return Ok(Self::default());
-        }
-        let document: serde_json::Value = serde_json::from_slice(&fs::read(path)?)?;
-        Ok(serde_json::from_value(
-            document
-                .get("categories")
-                .cloned()
-                .unwrap_or_else(|| serde_json::json!({})),
-        )?)
-    }
     pub fn category<'a>(&'a self, project: &str) -> &'a str {
         self.assignments
             .get(project)
@@ -112,167 +109,200 @@ impl Catalog {
             .map(String::as_str)
             .unwrap_or(UNASSIGNED)
     }
-    pub fn all(&self) -> Vec<Group> {
-        let mut groups = self.groups.clone();
-        groups.push(Group {
-            id: UNASSIGNED.into(),
-            name: "Unassigned".into(),
-        });
-        groups
-    }
-    pub fn edit(
-        config: &Config,
-        expected: u64,
-        change: impl FnOnce(&mut Self) -> Result<()>,
-    ) -> Result<Self> {
-        Self::update(config, expected, |c, _| change(c))
-    }
-    fn update(
-        config: &Config,
-        expected: u64,
-        change: impl FnOnce(&mut Self, &mut serde_json::Value) -> Result<()>,
-    ) -> Result<Self> {
-        let path = crate::session_catalog::order_path(config)?;
-        let _lock = crate::project_sync::Transaction::acquire(path.with_extension("lock"))?;
-        let mut document: serde_json::Value = if path.exists() {
-            serde_json::from_slice(&fs::read(&path)?)?
-        } else {
-            serde_json::json!({"manual_order":[],"recent":false,"high_first":true})
-        };
-        let mut state: Self = serde_json::from_value(
-            document
-                .get("categories")
-                .cloned()
-                .unwrap_or_else(|| serde_json::json!({})),
-        )?;
-        ensure!(
-            state.revision == expected,
-            "Portfolios changed in another window; reopen the menu"
-        );
-        change(&mut state, &mut document)?;
-        state.revision = state
-            .revision
-            .checked_add(1)
-            .context("Portfolio revision exhausted")?;
-        document["categories"] = serde_json::to_value(&state)?;
-        document["recent"] = false.into();
-        starcore::fs::write_private(&path, &serde_json::to_vec_pretty(&document)?)?;
-        crate::project_state::catalog_changed()?;
-        Ok(state)
-    }
-    pub fn move_project(
-        config: &Config,
-        expected: u64,
-        project: &str,
-        category: &str,
-        before: Option<&str>,
-    ) -> Result<Self> {
-        Self::update(config, expected, |c, document| {
-            c.assign(project, category)?;
-            let mut order: Vec<String> = serde_json::from_value(document["manual_order"].clone())?;
-            // Newly discovered projects may not have participated in an order edit yet.
-            for known in crate::project_state::catalog(config) {
-                if !order.contains(&known.workspace) {
-                    order.push(known.workspace);
-                }
-            }
-            order.retain(|id| id != project);
-            let index = before
-                .and_then(|b| order.iter().position(|id| id == b))
-                .unwrap_or(order.len());
-            order.insert(index, project.into());
-            document["manual_order"] = serde_json::to_value(order)?;
-            Ok(())
-        })
-    }
-    pub fn name(&mut self, id: Option<&str>, name: &str) -> Result<()> {
-        let name = name.trim();
-        ensure!(
-            !name.is_empty() && name.chars().count() <= 80,
-            "Choose a portfolio name of 1–80 characters"
-        );
-        ensure!(
-            !name.eq_ignore_ascii_case("Unassigned")
-                && !self
-                    .groups
-                    .iter()
-                    .any(|g| Some(g.id.as_str()) != id
-                        && g.name.to_lowercase() == name.to_lowercase()),
-            "That portfolio name already exists"
-        );
-        if let Some(id) = id {
-            self.groups
-                .iter_mut()
-                .find(|g| g.id == id)
-                .context("Portfolio disappeared")?
-                .name = name.into();
-        } else {
-            self.groups.push(Group {
-                id: uuid::Uuid::new_v4().simple().to_string(),
-                name: name.into(),
-            });
-        }
-        Ok(())
-    }
-    pub fn assign(&mut self, project: &str, id: &str) -> Result<()> {
-        ensure!(
-            id == UNASSIGNED || self.groups.iter().any(|g| g.id == id),
-            "Portfolio disappeared"
-        );
-        if id == UNASSIGNED {
-            self.assignments.remove(project);
-        } else {
-            self.assignments.insert(project.into(), id.into());
-        }
-        Ok(())
-    }
-    /// Put `project` in the portfolio called `name`, creating it if no
-    /// portfolio has that name yet (ignoring case). "Unassigned" unassigns.
-    pub fn assign_named(&mut self, project: &str, name: &str) -> Result<()> {
-        let name = name.trim();
-        if name.eq_ignore_ascii_case("Unassigned") {
-            return self.assign(project, UNASSIGNED);
-        }
-        let existing = self
-            .groups
-            .iter()
-            .find(|g| g.name.to_lowercase() == name.to_lowercase())
-            .map(|g| g.id.clone());
-        let id = match existing {
-            Some(id) => id,
-            None => {
-                self.name(None, name)?;
-                self.groups.last().context("Missing portfolio")?.id.clone()
-            }
-        };
-        self.assign(project, &id)
-    }
-    pub fn remove(&mut self, id: &str) -> Result<()> {
-        ensure!(
-            id != UNASSIGNED && self.groups.iter().any(|g| g.id == id),
-            "Portfolio cannot be removed"
-        );
-        self.groups.retain(|g| g.id != id);
-        self.assignments.retain(|_, v| v != id);
-        Ok(())
+    pub fn owner<'a>(&'a self, workspace: &'a str) -> &'a str {
+        self.assignments
+            .get(workspace)
+            .map(String::as_str)
+            .unwrap_or(workspace)
     }
 }
+/// A snapshot of a folder's project paths. Browsing never selects a
+/// workspace or uses a terminal slot.
+#[derive(Clone)]
+pub struct Browser {
+    pub folder: String,
+    pub root: std::path::PathBuf,
+    pub paths: Vec<String>,
+    pub selected: usize,
+}
+
+#[derive(Serialize)]
+pub struct ProjectGrid {
+    pub folder: String,
+    pub query: String,
+    pub cursor: usize,
+    pub total: usize,
+    pub matches: usize,
+    pub start: usize,
+    pub selected: usize,
+    pub items: Vec<String>,
+    pub path: String,
+    pub width: u16,
+    pub height: u16,
+    pub top: u16,
+    pub step: u16,
+    pub columns: usize,
+    pub capacity: usize,
+}
+
+impl Browser {
+    fn filtered(&self, query: &str) -> Vec<&String> {
+        let needle = query.trim().to_lowercase();
+        self.paths
+            .iter()
+            .filter(|p| needle.is_empty() || p.to_lowercase().contains(&needle))
+            .collect()
+    }
+
+    pub fn selected_path(&self, query: &str) -> Option<std::path::PathBuf> {
+        self.filtered(query)
+            .get(self.selected)
+            .map(|p| self.root.join(p))
+    }
+
+    pub fn grid(
+        &self,
+        query: &str,
+        cursor: usize,
+        width: u16,
+        height: u16,
+        cells: bool,
+    ) -> ProjectGrid {
+        // The same page geometry drives pointer hits, keyboard navigation,
+        // and drawing. Keep the dialog steady while filtering.
+        let (width, limit, top, step, bottom, column_width) = if cells {
+            let h = height.saturating_sub(2).max(1);
+            let (top, step, bottom) = if h < 16 { (2, 1, 4) } else { (3, 2, 5) };
+            (
+                width.saturating_sub(4).clamp(1, 112),
+                h,
+                top,
+                step,
+                bottom,
+                23,
+            )
+        } else {
+            let h = height.saturating_sub(24).max(1);
+            let (top, step, bottom) = if h < 260 { (74, 28, 52) } else { (100, 36, 72) };
+            (
+                width.saturating_sub(24).clamp(1, 928),
+                h,
+                top,
+                step,
+                bottom,
+                195,
+            )
+        };
+        let columns = usize::from((width / column_width).clamp(1, 4));
+        let rows = (limit.saturating_sub(top + bottom) / step)
+            .clamp(1, 6)
+            .min(self.paths.len().div_ceil(columns).clamp(1, 6) as u16);
+        let height = limit.min(top + step * rows + bottom);
+        let capacity = usize::from(rows) * columns;
+        let filtered = self.filtered(query);
+        let matches = filtered.len();
+        let selected = self.selected.min(matches.saturating_sub(1));
+        let start = selected / capacity * capacity;
+        let path = filtered
+            .get(selected)
+            .map(|p| self.root.join(p).display().to_string())
+            .unwrap_or_default();
+        let items = filtered
+            .into_iter()
+            .skip(start)
+            .take(capacity)
+            .cloned()
+            .collect();
+        ProjectGrid {
+            folder: self.folder.clone(),
+            query: query.into(),
+            cursor,
+            total: self.paths.len(),
+            matches,
+            start,
+            selected,
+            items,
+            path,
+            width,
+            height,
+            top,
+            step,
+            columns,
+            capacity,
+        }
+    }
+}
+
+impl ProjectGrid {
+    pub fn path_hint(&self, width: usize) -> String {
+        let len = self.path.chars().count();
+        if len <= width {
+            return self.path.clone();
+        }
+        let end = self
+            .path
+            .chars()
+            .skip(len - width.saturating_sub(1))
+            .collect::<String>();
+        format!("…{end}")
+    }
+
+    pub fn range(&self) -> String {
+        if self.matches == 0 {
+            return if self.total == 0 {
+                "No projects found"
+            } else {
+                "No matching projects"
+            }
+            .into();
+        }
+        if self.matches > self.capacity {
+            format!(
+                "{}–{} of {}",
+                self.start + 1,
+                self.start + self.items.len(),
+                self.matches
+            )
+        } else if self.matches != self.total {
+            format!("{} of {}", self.matches, self.total)
+        } else {
+            format!(
+                "{} project{}",
+                self.total,
+                if self.total == 1 { "" } else { "s" }
+            )
+        }
+    }
+    pub fn navigate(&self, key: &str) -> Option<usize> {
+        let step = self.columns as isize;
+        let page = self.capacity as isize;
+        let delta = match key {
+            "left" | "backtab" => -1,
+            "right" | "tab" => 1,
+            "up" => -step,
+            "down" => step,
+            "pageup" | "scroll_up" => -page,
+            "pagedown" | "scroll_down" => page,
+            "home" => -isize::MAX,
+            "end" => isize::MAX,
+            _ => {
+                let target = key.strip_prefix("item:")?.parse().ok()?;
+                return (self.start..self.start + self.items.len())
+                    .contains(&target)
+                    .then_some(target);
+            }
+        };
+        Some(
+            self.selected
+                .saturating_add_signed(delta)
+                .min(self.matches.saturating_sub(1)),
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn a_project_joins_a_portfolio_by_name_or_creates_it() {
-        let mut c = Catalog::default();
-        c.assign_named("a", "Games").unwrap();
-        c.assign_named("b", " games ").unwrap();
-        assert_eq!(c.groups.len(), 1);
-        assert_eq!(c.category("a"), c.category("b"));
-        c.assign_named("c", "Tools").unwrap();
-        assert_eq!(c.groups.len(), 2);
-        c.assign_named("a", "unassigned").unwrap();
-        assert_eq!(c.category("a"), UNASSIGNED);
-        assert!(c.assign_named("d", "").is_err());
-    }
     #[test]
     fn the_sidebar_scrolls_until_its_last_row_shows_and_no_further() {
         // Room for 136 pixels of rows: four projects, or two headers and one.
@@ -286,7 +316,7 @@ mod tests {
             "p5",
             "p6",
         ];
-        let height = 198 + 136;
+        let height = list_top() + 76 + 136;
         assert_eq!(sidebar_capacity(height, 0, &ids), 3);
         assert_eq!(sidebar_capacity(height, 4, &ids), 4);
         let max = sidebar_max_offset(height, &ids);
@@ -295,53 +325,75 @@ mod tests {
         assert_eq!(sidebar_max_offset(height, &ids[..3]), 0);
         assert_eq!(sidebar_max_offset(height, &[]), 0);
     }
-    #[test]
-    fn entire_category_header_accepts_a_drop_including_its_bottom_edge() {
-        let rows = [(true, 34), (false, 34), (true, 12), (true, 34)];
-        for y in 190..202 {
-            assert_eq!(drop_index_sized(0, y, &rows), 2);
+    fn browser(count: usize) -> Browser {
+        Browser {
+            folder: "Playtronics".into(),
+            root: "/projects/playtronics".into(),
+            paths: (0..count).map(|n| format!("team/repo-{n:03}")).collect(),
+            selected: 0,
         }
-        assert_eq!(drop_index_sized(0, 202, &rows), 3);
-        assert_eq!(row_height("category-end:group"), 12);
-        assert_eq!(row_height("category:group"), 44);
-        for y in 122..166 {
-            assert_eq!(
-                drop_index_sized(0, y, &[(true, HEADER_HEIGHT), (false, 34)]),
-                0
-            );
-        }
+    }
 
-        for offset in [0, 2] {
-            let headers = [false, false, true, false, true];
-            for dy in 0..34 {
-                assert_eq!(
-                    drop_index(offset, 122 + (2 - offset) as u32 * 34 + dy, &headers),
-                    2
-                );
+    #[test]
+    fn project_grid_fits_a_folder_and_pages_large_collections() {
+        for (w, h, cells) in [(1200, 750, false), (100, 36, true)] {
+            let small = browser(22).grid("", 0, w, h, cells);
+            assert_eq!(
+                (small.columns, small.capacity, small.items.len()),
+                (4, 24, 22)
+            );
+            let mut large = browser(512);
+            let mut names = vec![];
+            loop {
+                let grid = large.grid("", 0, w, h, cells);
+                assert!(grid.items.len() <= 24);
+                assert_eq!(grid.height, small.height);
+                assert_eq!(grid.navigate("item:600"), None);
+                names.extend(grid.items.iter().cloned());
+                if grid.start + grid.items.len() == grid.matches {
+                    break;
+                }
+                large.selected = grid.navigate("pagedown").unwrap();
             }
+            assert_eq!(names, large.paths);
         }
-        assert_eq!(drop_index(0, 122 + 34 + 30, &[false, false, false]), 2);
-        assert_eq!(drop_index(0, 122 + 2 * 34 + 33, &[false, false, true]), 2);
-        assert_eq!(drop_index(0, 600, &[true, false, false]), 3);
+    }
+
+    #[test]
+    fn project_search_and_resize_keep_the_highlight_on_screen() {
+        let mut b = browser(52);
+        b.paths.push("team/Café".into());
+        for (w, h, cells) in [
+            (320, 240, false),
+            (440, 280, false),
+            (32, 10, true),
+            (75, 18, true),
+        ] {
+            b.selected = 52;
+            let grid = b.grid("", 0, w, h, cells);
+            assert!(grid.width <= w && grid.height <= h);
+            assert!(grid.capacity <= grid.columns * 6);
+            assert_eq!(grid.items[grid.selected - grid.start], "team/Café");
+            assert_eq!(grid.navigate("home"), Some(0));
+            assert_eq!(grid.navigate("end"), Some(52));
+            assert_eq!(grid.path_hint(5), "…Café");
+            b.selected = 0;
+            let matched = b.grid("CAFÉ", 5, w, h, cells);
+            assert_eq!(matched.items, ["team/Café"]);
+            assert_eq!(matched.height, grid.height);
+            assert_eq!(b.selected_path("CAFÉ"), Some(b.root.join("team/Café")));
+            let empty = b.grid("absent", 6, w, h, cells);
+            assert!(empty.items.is_empty() && empty.path.is_empty());
+            assert_eq!(empty.navigate("item:0"), None);
+            assert_eq!(empty.navigate("down"), Some(0));
+        }
     }
     #[test]
-    fn assignment_and_delete_preserve_projects() {
-        let mut c = Catalog::default();
-        c.name(None, "Work").unwrap();
-        let id = c.groups[0].id.clone();
-        c.assign("project", &id).unwrap();
-        assert_eq!(c.category("project"), id);
-        c.remove(&id).unwrap();
-        assert_eq!(c.category("project"), UNASSIGNED);
-        assert!(c.remove(UNASSIGNED).is_err());
-    }
-    #[test]
-    fn names_are_unique_and_migration_defaults_are_safe() {
-        let mut c: Catalog = serde_json::from_str("{}").unwrap();
-        assert_eq!(c.category("legacy"), UNASSIGNED);
-        c.name(None, "Work").unwrap();
-        assert!(c.name(None, " work ").is_err());
-        assert!(c.name(None, "").is_err());
-        assert!(c.name(None, "Unassigned").is_err());
+    fn folder_sessions_and_legacy_ids_are_distinct() {
+        assert_eq!(
+            row_action("folder-list:dir_123"),
+            "categories:folder-list:dir_123"
+        );
+        assert_eq!(row_action("folder-tools"), "project:folder-tools");
     }
 }

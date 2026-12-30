@@ -8,16 +8,18 @@ mod cells;
 mod compact_ui;
 #[path = "focus_ui.rs"]
 mod focus_ui;
+#[path = "folder_picker_ui.rs"]
+mod folder_picker_ui;
 #[path = "font_ui.rs"]
 mod font_ui;
 #[path = "frontend_ui.rs"]
 mod frontend_ui;
 #[path = "keyboard_ui.rs"]
 mod keyboard_ui;
-#[path = "machine_ui.rs"]
-mod machine_ui;
 #[path = "pane_ui.rs"]
 mod pane_ui;
+#[path = "plan_ui.rs"]
+mod plan_ui;
 #[path = "plugin_popup_ui.rs"]
 mod plugin_popup_ui;
 #[path = "plugin_ui.rs"]
@@ -64,27 +66,8 @@ use std::{
 };
 #[derive(Debug)]
 enum Event {
-    MachineSwitch(
-        Instant,
-        String,
-        crate::refresh::MachineSwitch,
-        std::result::Result<(), String>,
-    ),
     AgentMuxIdentity(Instant, String, std::result::Result<Value, String>),
     Plugins(Instant, String, std::result::Result<Value, String>),
-    MachineChecked(
-        crate::machines::Machine,
-        Instant,
-        std::result::Result<Value, String>,
-    ),
-    MachineAgents(
-        Instant,
-        usize,
-        usize,
-        bool,
-        Option<machine_ui::AgentScope>,
-        std::result::Result<Value, String>,
-    ),
     Worktrees(
         Box<Config>,
         Instant,
@@ -120,7 +103,7 @@ enum Event {
         usize,
         Option<String>,
         u64,
-        std::result::Result<crate::cold_start::Screen, String>,
+        std::result::Result<Box<crate::cold_start::Screen>, String>,
     ),
     Applications(
         String,
@@ -139,7 +122,6 @@ enum Event {
     AttentionUpdated(std::result::Result<Value, String>),
     Selected(u64, String),
     Health(String, usize, Value, Arc<AtomicBool>),
-    Portfolio(String, crate::portfolio_activity::Views),
     Preview(String),
     Status(String),
     Delivered(String, usize, String),
@@ -166,10 +148,7 @@ struct AppHost {
 }
 #[derive(Clone)]
 enum Prompt {
-    WorkerNetwork(Box<crate::portfolio_agent::WorkerNetwork>),
-    WorkerNix(Box<crate::portfolio_agent::NixReview>),
-    Preview(Option<Box<crate::portfolio_activity::Request>>),
-    Category(Option<String>, u64, Option<String>),
+    Preview,
     LinkPlugin(String),
     PluginLink,
     InstallPlugin(String),
@@ -177,11 +156,15 @@ enum Prompt {
     UninstallPlugin(String, String),
     AttentionSearch,
     NotificationRetention(crate::notifications::Settings),
-    Machine(Option<crate::machines::Machine>),
-    MachineProject(crate::machines::Machine),
     CreateWorktree(Config),
     RemoveWorktree(Config, Value),
     Sessions(bool),
+    Projects(crate::categories::Browser),
+    Plan(Box<crate::plan::view::Board>),
+    NewChat {
+        folder: String,
+        provider: crate::categories::ChatKind,
+    },
     NewSession,
     RenameSession(String, String),
     DeleteSession(String),
@@ -191,7 +174,7 @@ enum Prompt {
     RunCommand,
     RenameProject(String),
     ProjectLocation(Box<Config>),
-    RenameTab(usize),
+    RenameTab(category_ui::TabTitle),
     RenameAgent(usize),
     RecoverTerminal(String, usize, Option<String>),
     TerminateTerminal(String, usize, Option<String>, (u32, u64, uuid::Uuid)),
@@ -220,18 +203,19 @@ impl Catalog {
 }
 struct Modal {
     kind: Prompt,
+    folder_selector: Option<folder_picker_ui::FolderSelector>,
     catalog: Option<Catalog>,
     fields: Vec<(String, TextInput)>,
     selected: usize,
     error: String,
     sessions: Option<session_ui::Picker>,
 }
-struct ProjectDrag {
-    id: String,
-    start: [u32; 2],
-    gap: Option<usize>,
-    moved: bool,
-    scrolled_at: Instant,
+impl Modal {
+    fn reset_project_selection(&mut self) {
+        if let Prompt::Projects(browser) = &mut self.kind {
+            browser.selected = 0;
+        }
+    }
 }
 /// Linear travel is kept separately from easing so reversing a slide
 /// retraces the same path, even on a slow frontend.
@@ -269,11 +253,12 @@ pub struct Workspace {
     notification_started_ms: u64,
     notification_error: Option<String>,
     notification_settings: Option<crate::notifications::Settings>,
-    category_menu_revision: u64,
     category_cursor: usize,
     category_catalog: crate::categories::Catalog,
     category_projects: Vec<Config>,
-    orchestrators: BTreeMap<String, Config>,
+    folder_counts: BTreeMap<String, usize>,
+    plan_selection: BTreeMap<String, crate::plan::Id>,
+    plan_renderer: crate::plan::web::Renderer,
     popup: Option<plugin_popup_ui::Popup>,
     plugin_token: Option<Instant>,
     plugin_data: Value,
@@ -284,14 +269,6 @@ pub struct Workspace {
     link_pointer_capture: bool,
     /// Ctrl is held: terminal links are underlined to show what Ctrl+click opens.
     link_hint: bool,
-    machine_profile: Option<crate::machines::Machine>,
-    machine_checks: BTreeMap<String, Value>,
-    machine_agents_token: Option<Instant>,
-    machine_switch_token: Option<Instant>,
-    local_return_available: bool,
-    /// Machines saved on the presenting computer, announced by a remote view.
-    local_machines: Vec<machine_ui::LocalMachine>,
-    machine_pending: BTreeMap<String, Instant>,
     worktree_token: Option<Instant>,
     worktree_catalog: Option<(Config, crate::worktrees::Catalog)>,
     attention_seen: BTreeSet<String>,
@@ -313,12 +290,12 @@ pub struct Workspace {
     project_scroll_drag: Option<(PixelRect, u16, u16)>,
     native_pointers: bool,
     project_page_size: usize,
+    animated_chat_visible: bool,
     /// The list height and row count the sidebar was last laid out for.
-    project_view: (u16, usize),
+    project_view: (u16, usize, Option<usize>),
     sort_hover: bool,
     sort_mode_hover: bool,
     project_hover: Option<String>,
-    project_drag: Option<ProjectDrag>,
     navigation: crate::navigation::Navigation,
     navigation_scope: String,
     navigation_saved_at: Instant,
@@ -411,8 +388,6 @@ pub struct Workspace {
     selection_target: Option<(String, usize)>,
     selection_serial: u64,
     activity: BTreeMap<String, crate::activity::Activity>,
-    portfolios: crate::portfolio_activity::Views,
-    portfolio_at: Option<Instant>,
     activity_pending: bool,
     activity_at: Instant,
     wave_at: Instant,
@@ -490,6 +465,7 @@ impl Workspace {
                     .find(|c| c.workspace == id)
             })
             .unwrap_or(config);
+        let config = crate::folders::for_view(config);
         let (appearance, scroll_speeds) = crate::settings::Settings::interface()?;
         crate::shelf::set_soft(appearance.soft);
         let state = ProjectState::load_view(&config, &controller_id)?;
@@ -498,14 +474,14 @@ impl Workspace {
         let navigation_scope = format!(
             "{}-{}",
             controller_id,
-            crate::session_catalog::group(&config)
+            crate::session_catalog::view_group(&config)
         );
         let mut navigation = crate::navigation::Navigation::load_view(
             &config,
             &navigation_scope,
             &[&controller_id, &workspace_id],
         )?;
-        navigation.open_project(&config.workspace);
+        navigation.reveal_session(&config);
         navigation.filter_open(&mut projects);
         navigation.sort(&mut projects);
         let (controller_tx, rx) = bounded(128);
@@ -535,11 +511,12 @@ impl Workspace {
             notification_started_ms: crate::notifications::now_ms(),
             notification_error: None,
             notification_settings: None,
-            category_menu_revision: 0,
             category_cursor: 0,
             category_catalog: crate::categories::Catalog::default(),
             category_projects: Vec::new(),
-            orchestrators: BTreeMap::new(),
+            folder_counts: Default::default(),
+            plan_selection: Default::default(),
+            plan_renderer: Default::default(),
             popup: None,
             plugin_token: None,
             plugin_data: json!({}),
@@ -549,13 +526,6 @@ impl Workspace {
             terminal_link_choices: Vec::new(),
             link_pointer_capture: false,
             link_hint: false,
-            machine_profile: None,
-            machine_checks: BTreeMap::new(),
-            machine_agents_token: None,
-            machine_switch_token: None,
-            local_return_available: false,
-            local_machines: Vec::new(),
-            machine_pending: BTreeMap::new(),
             worktree_token: None,
             worktree_catalog: None,
             attention_seen: BTreeSet::new(),
@@ -584,11 +554,11 @@ impl Workspace {
             project_scroll_drag: None,
             native_pointers: std::env::var_os("STARFLUX_NATIVE_POINTERS").is_some(),
             project_page_size: 0,
-            project_view: (0, 0),
+            animated_chat_visible: false,
+            project_view: (0, 0, None),
             sort_hover: false,
             sort_mode_hover: false,
             project_hover: None,
-            project_drag: None,
             navigation,
             navigation_scope,
             navigation_saved_at: Instant::now(),
@@ -646,7 +616,7 @@ impl Workspace {
             app_pointer_modifiers: Default::default(),
             pointer_hiding: false,
             cursor_policy_sent: None,
-            status: "Connecting project sessions…".into(),
+            status: "Connecting sessions…".into(),
             history: vec![],
             effects: vec![],
             browser: Default::default(),
@@ -677,8 +647,6 @@ impl Workspace {
             selection_target: None,
             selection_serial: 0,
             activity: BTreeMap::new(),
-            portfolios: Default::default(),
-            portfolio_at: Some(Instant::now() - Duration::from_secs(1)),
             activity_pending: false,
             activity_at: Instant::now() - Duration::from_secs(3),
             wave_at: Instant::now(),
@@ -735,7 +703,7 @@ impl Workspace {
     }
     fn save(&mut self) {
         self.publish_notification_focus();
-        if let Err(error) = crate::session_catalog::remember(&self.config) {
+        if let Err(error) = crate::session_catalog::remember(self.session_folder()) {
             self.note(format!("Save session: {error:#}"));
         }
         if let Ok(root) = project_state::data_root() {
@@ -877,10 +845,28 @@ impl Workspace {
                 ))
                 .is_some_and(|health| health["native_pending_recovery_available"] == true)
     }
-    /// Other projects on this project's host, which can receive a native terminal.
-    fn move_destinations(&self) -> Vec<(String, String)> {
+    fn open_folders(&self) -> impl Iterator<Item = &Config> {
         self.projects
             .iter()
+            .filter(|p| self.category_catalog.owner(&p.workspace) == p.workspace)
+    }
+    fn cycle_folder(&mut self, forward: bool) -> Result<()> {
+        let folders: Vec<_> = self.open_folders().collect();
+        let current = &self.session_folder().workspace;
+        if let Some(index) = folders.iter().position(|p| p.workspace == *current) {
+            let next = if forward {
+                (index + 1) % folders.len()
+            } else {
+                (index + folders.len() - 1) % folders.len()
+            };
+            if index != next {
+                self.switch_project(&folders[next].workspace.clone())?;
+            }
+        }
+        Ok(())
+    }
+    fn move_destinations(&self) -> Vec<(String, String)> {
+        self.open_folders()
             .filter(|project| {
                 project.workspace != self.config.workspace
                     && project.host == self.config.host
@@ -923,30 +909,11 @@ impl Workspace {
                 .is_some_and(|health| health["native_retirement_available"] == true)
     }
     fn refresh_activity(&mut self) {
-        if self
-            .portfolio_at
-            .is_some_and(|t| t.elapsed() >= Duration::from_millis(500))
-        {
-            self.portfolio_at = None;
-            let (tx, config, catalog) = (
-                self.tx.clone(),
-                self.config.clone(),
-                self.category_catalog.clone(),
-            );
-            std::thread::spawn(move || {
-                let views = crate::portfolio_activity::scan(&config, &catalog);
-                let _ = tx.send(Event::Portfolio(
-                    crate::session_catalog::group(&config),
-                    views,
-                ));
-            });
-        }
         if !self.activity_pending && self.activity_at.elapsed() >= Duration::from_secs(2) {
             self.activity_pending = true;
             let started_ms = self.notification_started_ms;
             self.publish_notification_focus();
-            let mut projects = self.category_projects.clone();
-            projects.extend(self.orchestrators.values().cloned());
+            let projects = self.category_projects.clone();
             let tx = self.tx.clone();
             std::thread::spawn(move || {
                 let activity = crate::activity::inspect(&projects);
@@ -961,139 +928,6 @@ impl Workspace {
             self.wave_phase = (self.wave_phase + 1) % crate::shelf::ACTIVITY_TICKS;
             self.wave_at = Instant::now();
         }
-    }
-    fn project_order_input(&mut self, input: &Input) -> bool {
-        let category_rows = self.category_rows();
-        if matches!(input, Input::CancelPointer)
-            || matches!(input, Input::Key { code, .. } if code == "escape")
-        {
-            return self.project_drag.take().is_some();
-        }
-        if self.modal.is_some() || self.context_menu.is_some() || self.git_open {
-            self.project_drag = None;
-            return false;
-        }
-        let Input::Pointer {
-            action,
-            button,
-            pixel,
-            x,
-            y,
-            ..
-        } = input
-        else {
-            if self.project_drag.is_some() && matches!(input, Input::Embedded { .. }) {
-                // Leaving the sidebar cancels rather than routing the drag into a terminal.
-                self.project_drag = None;
-                return true;
-            }
-            return false;
-        };
-        let point = pixel.unwrap_or([
-            u32::from(*x) * self.viewport.width / u32::from(self.viewport.columns.max(1)),
-            u32::from(*y) * self.viewport.height / u32::from(self.viewport.rows.max(1)),
-        ]);
-        if self.project_drag.is_none() {
-            if !self.navigation.recent
-                && action == "down"
-                && *button == 0
-                && let Some(id) = self
-                    .chrome_hits
-                    .iter()
-                    .rev()
-                    .find(|h| h.rect.contains(point[0] as u16, point[1] as u16))
-                    .and_then(|h| {
-                        // Only real project rows drag; "project:new" is the add button.
-                        if h.rect.x != 0 {
-                            return None;
-                        }
-                        h.action
-                            .strip_prefix("project:")
-                            .filter(|id| category_rows.iter().any(|r| r.id == *id))
-                            .map(str::to_owned)
-                            .or_else(|| {
-                                h.action
-                                    .strip_prefix("categories:orchestrate:")
-                                    .filter(|id| *id != crate::categories::UNASSIGNED)
-                                    .map(|id| format!("category:{id}"))
-                            })
-                    })
-            {
-                self.release();
-                self.project_drag = Some(ProjectDrag {
-                    id,
-                    start: point,
-                    gap: None,
-                    moved: false,
-                    scrolled_at: Instant::now(),
-                });
-                return true;
-            }
-            return false;
-        }
-        if *button != 0 && action == "down" {
-            self.project_drag = None;
-            return true;
-        }
-        let width = self.shelf_layout().sidebar.width;
-        let drag = self.project_drag.as_mut().unwrap();
-        drag.moved |= point[0].abs_diff(drag.start[0]) > 6 || point[1].abs_diff(drag.start[1]) > 6;
-
-        let rows = self.project_page_size.max(1);
-        let bottom = u32::from(crate::categories::list_top())
-            + category_rows
-                .iter()
-                .skip(self.project_offset)
-                .take(rows)
-                .map(|r| u32::from(crate::categories::row_height(&r.id)))
-                .sum::<u32>();
-        if drag.moved
-            && point[0] < u32::from(width)
-            && drag.scrolled_at.elapsed() >= Duration::from_millis(120)
-            && matches!(
-                action.as_str(),
-                "drag" | "move" | "scroll_up" | "scroll_down"
-            )
-        {
-            if point[1] < 136 || action == "scroll_up" {
-                self.project_offset = self.project_offset.saturating_sub(1);
-            } else if point[1] >= bottom.saturating_sub(14) || action == "scroll_down" {
-                self.project_offset =
-                    (self.project_offset + 1).min(category_rows.len().saturating_sub(rows));
-            }
-            drag.scrolled_at = Instant::now();
-        }
-        drag.gap = (point[0] < u32::from(width)
-            && point[1] >= 110
-            && point[1] < self.viewport.height.saturating_sub(66))
-        .then(|| {
-            crate::categories::drop_index_sized(
-                self.project_offset,
-                point[1],
-                &category_rows
-                    .iter()
-                    .map(|r| (r.project.is_none(), crate::categories::row_height(&r.id)))
-                    .collect::<Vec<_>>(),
-            )
-        });
-        if action == "up" {
-            let drag = self.project_drag.take().unwrap();
-            if drag.moved {
-                if let Some(gap) = drag.gap
-                    && let Err(error) = self.category_drop(&drag.id, gap)
-                {
-                    self.note(format!("Move project/portfolio: {error:#}"));
-                }
-            } else if let Err(error) = if let Some(id) = drag.id.strip_prefix("category:") {
-                self.category_action(&format!("categories:orchestrate:{id}"))
-                    .map(|_| ())
-            } else {
-                self.switch_project(&drag.id)
-            } {
-                self.note(format!("{error:#}"));
-            }
-        }
-        true
     }
     /// The furthest the project list scrolls in the graphical sidebar.
     fn project_max_offset(&self) -> usize {
@@ -1112,9 +946,6 @@ impl Workspace {
         self.reload_categories();
         self.navigation.recent = false;
         self.navigation.filter_open(&mut self.projects);
-        if self.project_drag.is_some() {
-            return;
-        }
         self.navigation.sort(&mut self.projects);
         let rows = self.category_rows();
         let page = self.project_page_size.max(1);
@@ -1126,23 +957,15 @@ impl Workspace {
         self.project_offset = self.project_offset.min(rows.len().saturating_sub(page));
         self.category_cursor = self.category_cursor.min(rows.len().saturating_sub(1));
     }
-    /// Whether the sidebar is animating a working project.
+    /// Whether a visible chat has an animated activity indicator.
+    fn sidebar_animation(&self) -> bool {
+        self.working_animation() || (!self.cells && self.sidebar_visible() && !self.reduced_motion)
+    }
     fn working_animation(&self) -> bool {
         self.sidebar_visible()
             && !self.reduced_motion
             && self.state.space != Space::Apps
-            && (self
-                .portfolios
-                .values()
-                .any(|v| v.jobs.iter().any(|j| j.active()))
-                || self
-                    .projects
-                    .iter()
-                    .chain(self.orchestrators.values())
-                    .any(|p| {
-                        let a = self.project_activity(p);
-                        a.working > 0 || a.background > 0
-                    }))
+            && self.animated_chat_visible
     }
     fn project_activity(&self, project: &Config) -> crate::activity::Activity {
         let mut result = if self.activity_at.elapsed() < Duration::from_secs(8) {
@@ -1170,15 +993,7 @@ impl Workspace {
             }) {
                 if let Some(health) = self.health.get(&(project.workspace.clone(), pane)) {
                     any = true;
-                    native.available = true;
-                    if (health["alive"] == true && health["agent"].as_str().is_some())
-                        || matches!(
-                            health["state"].as_str(),
-                            Some("failed" | "backend_unavailable")
-                        )
-                    {
-                        native.observe(health["state"].as_str().unwrap_or("unknown"));
-                    }
+                    native.observe_terminal(health);
                 }
             }
             if any && project.agent_mux.is_none() {
@@ -1881,32 +1696,33 @@ impl Workspace {
     fn reopen_project(&mut self, config: Config) -> Result<()> {
         self.navigation.load_session_order(&self.config)?;
         ensure!(
-            config.collection == self.config.collection,
+            crate::folders::collection(&config) == crate::folders::collection(&self.config),
             "Project belongs to a different collection"
         );
         let id = config.workspace.clone();
-        self.navigation.open_project(&id);
+        self.navigation.reveal_session(&config);
         if !self.projects.iter().any(|p| p.workspace == id) {
             self.projects.push(config);
         }
         self.switch_project(&id)?;
         self.sort_projects(false);
         self.navigation.save(&self.navigation_scope)?;
-        self.note("Project opened / existing sessions retained".into());
+        self.note("Folder opened · existing sessions retained".into());
         Ok(())
     }
-    fn close_project(&mut self, id: &str) -> Result<()> {
+    fn close_project(&mut self, workspace: &str) -> Result<()> {
+        let owner = self.category_catalog.owner(workspace).to_owned();
+        let id = owner.as_str();
         ensure!(
             self.projects.iter().any(|p| p.workspace == id),
             "Project is not open in this window"
         );
-        if self.config.workspace == id {
-            if let Some(next) = self
-                .projects
-                .iter()
+        if self.session_folder().workspace == id {
+            let next = self
+                .open_folders()
                 .find(|p| p.workspace != id)
-                .map(|p| p.workspace.clone())
-            {
+                .map(|p| p.workspace.clone());
+            if let Some(next) = next {
                 self.switch_project(&next)?;
             } else {
                 self.navigation.close_project(id);
@@ -1916,25 +1732,31 @@ impl Workspace {
             }
         }
         self.navigation.close_project(id);
-        self.projects.retain(|p| p.workspace != id);
-        self.terminals.retain(|(project, _), _| project != id);
+        let owner = |key: &str| self.category_catalog.owner(key) == id;
+        self.projects.retain(|p| !owner(&p.workspace));
+        self.terminals.retain(|(project, _), _| !owner(project));
         self.session_monitors.retain(|(project, _), stopped| {
-            if project == id {
+            if owner(project) {
                 stopped.store(true, Ordering::Release);
                 false
             } else {
                 true
             }
         });
-        self.registered.retain(|(project, _)| project != id);
-        self.launched.retain(|(project, _), _| project != id);
-        self.session_epochs.retain(|(project, _), _| project != id);
-        self.health.retain(|(project, _), _| project != id);
+        self.registered.retain(|(project, _)| !owner(project));
+        self.launched.retain(|(project, _), _| !owner(project));
+        self.session_epochs
+            .retain(|(project, _), _| !owner(project));
+        self.health.retain(|(project, _), _| !owner(project));
         self.sort_projects(false);
         self.navigation.save(&self.navigation_scope)?;
         self.save();
-        self.note("Project closed in this window / terminals and agents keep running".into());
+        self.note("Folder hidden in this window · sessions keep running".into());
         Ok(())
+    }
+    fn switch_folder(&mut self, id: &str) -> Result<()> {
+        let owner = self.category_catalog.owner(id).to_owned();
+        self.switch_project(&owner)
     }
     fn switch_project(&mut self, id: &str) -> Result<()> {
         if id == self.config.workspace {
@@ -1949,6 +1771,7 @@ impl Workspace {
         self.switch_space(config)
     }
     fn switch_space(&mut self, config: Config) -> Result<()> {
+        let config = crate::folders::for_view(config);
         if config.workspace == self.config.workspace {
             return Ok(());
         }
@@ -1972,11 +1795,7 @@ impl Workspace {
         if !self.app_view_available && self.state.space == Space::Apps {
             self.state.space = Space::Terminals;
         }
-        if let Some(index) = self
-            .category_rows()
-            .iter()
-            .position(|r| r.id == self.config.workspace)
-        {
+        if let Some(index) = self.category_rows().iter().position(|r| r.active) {
             let size = self.project_page_size.max(1);
             if index < self.project_offset || index >= self.project_offset + size {
                 self.project_offset = if index < self.project_offset {
@@ -2332,7 +2151,7 @@ impl Workspace {
             .map(|(_, c, _)| c.clone())
             .unwrap_or(frozen_config);
         if pane != 32 && crate::portfolio_agent::locked(&config.workspace) {
-            self.note("Project locked while the portfolio worker runs".into());
+            self.note("Project is still in use by an older worker".into());
             return;
         }
         let dest_pane = if pane == 32 { 1 } else { pane };
@@ -2460,7 +2279,7 @@ impl Workspace {
     fn portfolio_blocks_input(&mut self) -> bool {
         if self.state.space != Space::Apps && crate::portfolio_agent::locked(&self.config.workspace)
         {
-            self.note("Project locked while the portfolio worker runs".into());
+            self.note("Project is still in use by an older worker".into());
             return true;
         }
         false
@@ -2915,70 +2734,13 @@ impl Workspace {
                 .to_string()
         });
         let fields = match &kind {
-            Prompt::WorkerNetwork(r) => vec![
-                field(
-                    "Trusted local Codex project · new workers only",
-                    r.directory.clone(),
-                ),
-                field(
-                    "All networks and local sockets, beyond Nix · type trust or revoke",
-                    String::new(),
-                ),
-            ],
-            Prompt::WorkerNix(r) if r.package.is_some() => {
-                let ([_, source, status, nix, args], _) = r.package.as_ref().unwrap();
-                vec![
-                    field(
-                        &format!("{} · .#starflux · {status}", r.id),
-                        r.directory.clone(),
-                    ),
-                    field("Pinned executable", nix.clone()),
-                    field("Fixed arguments", args.clone()),
-                    field(
-                        "Source SHA-256 · review expires in 5 minutes",
-                        source.clone(),
-                    ),
-                    field("Type build to approve this package once", String::new()),
-                ]
-            }
-            Prompt::WorkerNix(r) => vec![
-                field(
-                    &format!(
-                        "{} · Trust this directory for local Codex workers only",
-                        r.id
-                    ),
-                    r.directory.clone(),
-                ),
-                field(
-                    &format!(
-                        "flake.nix {} · lock {} · Type prepare, disable or review",
-                        &r.pins[0][..10],
-                        &r.pins[1][..10]
-                    ),
-                    String::new(),
-                ),
-            ],
-            Prompt::Preview(request) => vec![
-                field(
-                    "Workspace (1–99)",
-                    request
-                        .as_ref()
-                        .and_then(|r| r.workspace())
-                        .unwrap_or(2)
-                        .to_string(),
-                ),
+            Prompt::Preview => vec![
+                field("Workspace (1–99)", "2".into()),
                 field(
                     "Main display (blank only for one display)",
                     std::env::var("STARFLUX_PREVIEW_MAIN").unwrap_or_default(),
                 ),
             ],
-            Prompt::Category(id, _, _) => vec![field(
-                "Portfolio name",
-                id.as_ref()
-                    .and_then(|id| self.category_catalog.groups.iter().find(|g| g.id == *id))
-                    .map(|g| g.name.clone())
-                    .unwrap_or_default(),
-            )],
             Prompt::InstallPlugin(_) => vec![
                 field("GitHub owner/repository or Git URL", String::new()),
                 field(
@@ -3015,50 +2777,6 @@ impl Workspace {
                     s.max_items_per_project.to_string(),
                 ),
             ],
-            Prompt::Machine(machine) => vec![
-                field(
-                    "Machine label",
-                    machine
-                        .as_ref()
-                        .map(|m| m.label.clone())
-                        .unwrap_or_default(),
-                ),
-                field(
-                    "SSH target / alias",
-                    machine
-                        .as_ref()
-                        .map(|m| m.target.clone())
-                        .or_else(|| self.config.host.clone())
-                        .unwrap_or_default(),
-                ),
-                field(
-                    "OpenSSH config file (blank: default)",
-                    machine
-                        .as_ref()
-                        .map(|m| m.ssh_config.clone())
-                        .unwrap_or_else(|| self.config.ssh_config.clone())
-                        .map(|p| p.display().to_string())
-                        .unwrap_or_default(),
-                ),
-                field(
-                    "Remote STAR/FLUX executable",
-                    machine
-                        .as_ref()
-                        .map(|m| m.remote_executable.clone())
-                        .unwrap_or_else(crate::runtime::default_desktop_helper),
-                ),
-                field(
-                    "Remote workspace (blank: remote default)",
-                    machine
-                        .as_ref()
-                        .and_then(|m| m.workspace.clone())
-                        .unwrap_or_default(),
-                ),
-            ],
-            Prompt::MachineProject(_) => vec![
-                field("New project identity", String::new()),
-                field("Directory on SSH host", "~".into()),
-            ],
             Prompt::CreateWorktree(_) => vec![
                 field("New branch", String::new()),
                 field(
@@ -3075,9 +2793,29 @@ impl Workspace {
                 String::new(),
             )],
             Prompt::Sessions(_) => vec![field("Search sessions", String::new())],
+            Prompt::Projects(_) => vec![field("Filter projects", String::new())],
+            Prompt::Plan(_) => vec![field("Search tasks", String::new())],
+            Prompt::NewChat { folder, .. } => {
+                let name = self
+                    .category_catalog
+                    .groups
+                    .iter()
+                    .find(|group| group.id == *folder)
+                    .map_or("Folder", |g| g.name.as_str());
+                let count = self.folder_counts.get(folder).copied().unwrap_or_default();
+                let context = match count {
+                    0 => String::new(),
+                    1 => " · 1 project".into(),
+                    n => format!(" · all {n} projects"),
+                };
+                vec![field(
+                    &format!("Chat name · {name}{context}"),
+                    String::new(),
+                )]
+            }
             Prompt::NewSession => vec![
                 field("Session name", String::new()),
-                field("First project directory", directory.clone()),
+                field("Folder directory", directory.clone()),
             ],
             Prompt::RenameSession(_, name) => vec![field("Session name", name.clone())],
             Prompt::DeleteSession(_) => vec![field(
@@ -3116,33 +2854,24 @@ impl Workspace {
                     .unwrap_or(id)
                     .to_owned(),
             )],
-            Prompt::RenameTab(id) => vec![field("Terminal tab name", self.terminal_label(*id))],
+            Prompt::RenameTab(tab) => vec![field(
+                if tab.chat {
+                    "Chat name"
+                } else {
+                    "Terminal tab name"
+                },
+                tab.original.clone(),
+            )],
             Prompt::RenameAgent(id) => vec![field("Agent name", self.agent_label(*id))],
             Prompt::Launch => vec![
                 field("Application command and arguments", String::new()),
                 field("Working directory on the app host", directory),
-                field(
-                    "App host / local or an SSH alias",
-                    self.config.host.clone().unwrap_or("local".into()),
-                ),
-                field(
-                    "S T A R / F L U X helper on SSH host",
-                    self.config.desktop_helper.clone(),
-                ),
             ],
             Prompt::RunCommand => vec![
                 field("Project app command", self.state.app_command.clone()),
-                field("Project directory", directory),
+                field("Application working directory", directory),
             ],
-            Prompt::Project => vec![
-                field("Project name (new or saved)", String::new()),
-                field("Project host / local or an SSH alias", "local".into()),
-                field("Project directory on that host", directory),
-                field(
-                    "Portfolio / an existing or new name; empty leaves it Unassigned",
-                    String::new(),
-                ),
-            ],
+            Prompt::Project => vec![field("Local folder path", String::new())],
         };
         let catalog = matches!(kind, Prompt::Launch).then(|| Catalog {
             source: String::new(),
@@ -3161,8 +2890,13 @@ impl Workspace {
         } else {
             None
         };
+        let folder_selector = matches!(kind, Prompt::Project)
+            .then(|| self.desktop_picker(&self.config))
+            .flatten()
+            .map(folder_picker_ui::FolderSelector::new);
         self.modal = Some(Modal {
-            selected: usize::from(matches!(kind, Prompt::WorkerNetwork(_))),
+            folder_selector,
+            selected: 0,
             kind,
             catalog,
             fields,
@@ -3180,9 +2914,7 @@ impl Workspace {
         let Some(catalog) = modal.catalog.as_mut() else {
             return;
         };
-        let host = modal.fields[2].1.text().trim().to_owned();
-        let helper = modal.fields[3].1.text().trim().to_owned();
-        let source = format!("{host}\n{helper}");
+        let source = self.config.workspace.clone();
         if source != catalog.source {
             if catalog
                 .apps
@@ -3197,20 +2929,14 @@ impl Workspace {
             catalog.apps.clear();
             catalog.selected = 0;
             catalog.offset = 0;
-            catalog.status = format!("Loading apps / {host}…");
+            catalog.status = "Loading apps…".into();
         }
         if catalog.requested || catalog.changed.elapsed() < Duration::from_millis(350) {
             return;
         }
         catalog.requested = true;
         let token = catalog.changed;
-        let mut config = self.config.clone();
-        config.host = if host.is_empty() || host == "local" {
-            None
-        } else {
-            Some(host)
-        };
-        config.desktop_helper = helper;
+        let config = self.config.clone();
         let tx = self.tx.clone();
         std::thread::spawn(move || {
             let result = config
@@ -3281,6 +3007,9 @@ impl Workspace {
         Ok(())
     }
     fn accept_prompt(&mut self) -> Result<()> {
+        if self.plan_open() {
+            return self.plan_action("accept");
+        }
         self.submit_prompt(false)
     }
     fn submit_prompt(&mut self, end_terminal: bool) -> Result<()> {
@@ -3302,49 +3031,10 @@ impl Workspace {
             .iter()
             .map(|(_, f)| f.text().trim().to_owned())
             .collect();
-        let mut created = None;
         let result = (|| -> Result<()> {
             match &modal.kind {
-                Prompt::WorkerNetwork(review) => {
-                    ensure!(values[0] == review.directory, "Project path changed");
-                    review.set_network(&crate::project_state::data_root()?, &values[1])?;
-                    self.note(format!("{} · worker network choice saved", review.id));
-                }
-                Prompt::WorkerNix(review) => {
-                    ensure!(values[0] == review.directory, "Project path changed");
-                    if review.package.is_none() && values[1] == "review" {
-                        self.open_prompt(Prompt::WorkerNix(Box::new(review.package_review()?)));
-                        return Ok(());
-                    }
-                    let build = review.package.is_some();
-                    if let Some(([_, source, _, nix, args], _)) = &review.package {
-                        ensure!(
-                            &values[1] == nix && &values[2] == args && &values[3] == source,
-                            "Review changed. Reopen Nix workers"
-                        );
-                    }
-                    let mut cmd = review.command(values.last().unwrap())?;
-                    let id = review.id.clone();
-                    let disable = values[1] == "disable";
-                    let tx = self.tx.clone();
-                    std::thread::Builder::new().spawn(move || {
-                        let result = match cmd.status() {
-                            Ok(status) if status.success() && build => ".#starflux succeeded",
-                            _ if build => ".#starflux failed or review changed",
-                            Ok(status) if status.success() && disable => "disabled",
-                            Ok(status) if status.success() => "ready for new delegations",
-                            _ => "failed · check project lock, pins, desktop Nix daemon and build logs",
-                        };
-                        let _ = tx.send(Event::Status(format!("{id} · Nix workers {result}")));
-                    })?;
-                    self.note("Updating Nix workers…".into());
-                }
-                Prompt::Preview(request) => {
-                    ensure!(
-                        request.is_some()
-                            || crate::portfolio_agent::is_space(&self.config.workspace),
-                        "Open a portfolio first"
-                    );
+                Prompt::Plan(_) => return Ok(()),
+                Prompt::Preview => {
                     ensure!(
                         !self.preview.starts_with("Pending"),
                         "Preview already pending"
@@ -3365,28 +3055,11 @@ impl Workspace {
                         })?;
                         Ok(())
                     };
-                    if let Some(r) = request {
-                        r.decide(&self.config, Some(dispatch))?;
-                    } else {
-                        dispatch()?;
-                    }
+                    dispatch()?;
                     self.preview = format!(
                         "Pending · checking viewer placement · workspace {}",
                         values[0]
                     );
-                }
-                Prompt::Category(id, revision, project) => {
-                    let name = values[0].clone();
-                    self.category_catalog =
-                        crate::categories::Catalog::edit(&self.config, *revision, |c| {
-                            c.name(id.as_deref(), &name)?;
-                            if let Some(project) = project {
-                                let id = c.groups.last().context("Missing portfolio")?.id.clone();
-                                c.assign(project, &id)?;
-                            }
-                            Ok(())
-                        })?;
-                    self.reload_categories();
                 }
                 Prompt::InstallPlugin(revision) => {
                     let repository = values[0].clone();
@@ -3463,30 +3136,6 @@ impl Workspace {
                     crate::notifications::save(s, &settings.revision)?;
                     self.attention_action("attention:settings")?;
                 }
-                Prompt::Machine(old) => {
-                    let machine = crate::machines::save(crate::machines::Save {
-                        id: old.as_ref().map(|m| m.id.clone()),
-                        expected_revision: old.as_ref().map(|m| m.revision.clone()),
-                        label: values[0].clone(),
-                        target: values[1].clone(),
-                        ssh_config: (!values[2].is_empty()).then(|| PathBuf::from(&values[2])),
-                        remote_executable: values[3].clone(),
-                        workspace: (!values[4].is_empty()).then(|| values[4].clone()),
-                        enabled: old.as_ref().is_none_or(|m| m.enabled),
-                    })?;
-                    self.machine_details(machine);
-                    self.note("Machine saved / choose Test connection to verify SSH setup".into());
-                }
-                Prompt::MachineProject(machine) => {
-                    let config = crate::machines::create_project(
-                        machine,
-                        &values[0],
-                        &values[1],
-                        self.config.collection.clone(),
-                        &self.config.theme,
-                    )?;
-                    self.reopen_project(config)?;
-                }
                 Prompt::CreateWorktree(config) => self.create_worktree(
                     config.clone(),
                     values[0].clone(),
@@ -3501,6 +3150,14 @@ impl Workspace {
                     self.remove_worktree(config.clone(), target.clone());
                 }
                 Prompt::Sessions(_) => anyhow::bail!("Choose a session from the list"),
+                Prompt::Projects(browser) => {
+                    if let Some(path) = browser.selected_path(&values[0]) {
+                        self.note(format!("{} · Included in folder context", path.display()));
+                    }
+                }
+                Prompt::NewChat { folder, provider } => {
+                    self.new_chat(folder, *provider, &values[0])?
+                }
                 Prompt::NewSession => {
                     let config =
                         crate::session_catalog::create(&values[0], &values[1], &self.config.theme)?;
@@ -3636,25 +3293,13 @@ impl Workspace {
                     state.save(&self.config)?;
                     self.state = state;
                 }
-                Prompt::RenameTab(id) => {
-                    project_state::validate_label(&values[0])?;
-                    ensure!(
-                        self.state.terminal_ids().contains(id),
-                        "Terminal no longer exists"
-                    );
-                    let mut state = self.state.clone();
-                    state.terminal_labels.insert(*id, values[0].clone());
-                    state.save(&self.config)?;
-                    self.state = state;
-                    self.note("Tab renamed / session retained".into());
-                }
+                Prompt::RenameTab(tab) => self.rename_tab(tab, &values[0])?,
                 Prompt::RunCommand => {
                     ensure!(
                         !values[0].is_empty() && !values[1].is_empty(),
                         "Command and directory are required"
                     );
                     self.state.app_command = values[0].clone();
-                    self.config.directory = Some(values[1].clone());
                     self.save();
                     self.launch_app(self.config.clone(), values[0].clone(), values[1].clone())?
                 }
@@ -3663,113 +3308,36 @@ impl Workspace {
                         !values[1].is_empty(),
                         "Enter the working directory on the app host"
                     );
-                    let mut config = self.config.clone();
-                    config.host = if values[2] == "local" || values[2].is_empty() {
-                        None
-                    } else {
-                        Some(values[2].clone())
-                    };
-                    config.desktop_helper = values[3].clone();
-                    config.project_host = true;
-                    config.validate()?;
-                    ensure!(
-                        !config.desktop_helper.is_empty(),
-                        "Enter the remote helper executable"
-                    );
+                    let config = self.config.clone();
                     self.launch_app(config, values[0].clone(), values[1].clone())?
                 }
                 Prompt::Project => {
-                    let config_path = crate::runtime::config_path(&values[0])?;
-                    if config_path.exists()
-                        || project_state::data_root()?
-                            .join(format!("{}.json", values[0]))
-                            .exists()
-                    {
-                        self.assign_portfolio(&values[0], &values[3])?;
-                        return self.reopen_project(crate::saved(&values[0])?);
-                    }
-                    let local = values[1] == "local" || values[1].is_empty();
                     ensure!(
-                        !self.projects.iter().any(|c| c.workspace == values[0]),
-                        "A project with that name already exists"
+                        !values[0].is_empty(),
+                        "Enter the path to an existing folder"
                     );
-                    // A missing local directory is created, with its parents,
-                    // so the project's terminal can start in it.
-                    let directory = if local {
-                        let requested = home_path(&values[2]);
-                        if !requested.exists() {
-                            ensure!(
-                                requested.is_absolute(),
-                                "Directory {} does not exist; enter its full path to create it",
-                                values[2]
-                            );
-                            std::fs::create_dir_all(&requested).with_context(|| {
-                                format!("Could not create {}", requested.display())
-                            })?;
-                            created = Some(requested.clone());
-                        }
-                        let path = std::fs::canonicalize(&requested)?;
-                        ensure!(path.is_dir(), "{} is not a directory", values[2]);
-                        path.to_string_lossy().into_owned()
-                    } else {
-                        values[2].clone()
-                    };
-                    let config = Config {
-                        ssh_config: self.config.ssh_config.clone(),
-                        workspace: values[0].clone(),
-                        label: None,
-                        collection: self.config.collection.clone(),
-                        agent_mux: None,
-                        adopted: Default::default(),
-                        native_terminals: false,
-                        theme: self.config.theme.clone(),
-                        host: if local { None } else { Some(values[1].clone()) },
-                        directory: Some(directory),
-                        agent: None,
-                        executable: crate::plugin_panes::launcher()?.display().to_string(),
-                        project_host: true,
-                        desktop_helper: "starflux".into(),
-                    };
-                    project_state::register(&config)?;
-                    let id = config.workspace.clone();
-                    self.assign_portfolio(&id, &values[3])?;
-                    self.navigation.open_project(&id);
-                    self.navigation.touch(&id, crate::navigation::now());
-                    self.projects.push(config);
-                    self.switch_project(&id)?;
+                    self.open_project_folder(&home_path(&values[0]))?;
                 }
             }
             Ok(())
         })();
-        if result.is_ok() && matches!(modal.kind, Prompt::Project) {
+        if result.is_ok() && matches!(modal.kind, Prompt::NewChat { .. }) {
+            self.panel_focus = None;
+            self.cell_ui.terminal_focus = true;
+        }
+        if result.is_ok() && matches!(modal.kind, Prompt::Project | Prompt::NewChat { .. }) {
             self.focus_terminals();
         }
         if let Err(e) = result {
             let mut modal = modal;
             modal.error = format!("{e:#}");
             self.modal = Some(modal);
-        } else if let Some(path) = created {
-            self.note(format!("Created {}", path.display()));
         }
         Ok(())
     }
-    fn preview_request(&self) -> Option<&crate::portfolio_activity::Request> {
-        self.portfolios
-            .iter()
-            .find(|(group, _)| {
-                crate::portfolio_agent::space_id(&self.config, group) == self.config.workspace
-            })
-            .and_then(|(_, view)| view.request.as_ref())
-            .filter(|r| r.fresh())
-    }
-
-    // Only direct input may decide a Preview. In particular, notices and
-    // controller actions also use action(), so never grant consent there.
     fn preview_pointer(&mut self, action: &str, button: u8) -> Result<bool> {
-        if !matches!(
-            self.modal.as_ref().map(|m| &m.kind),
-            Some(Prompt::Preview(_))
-        ) || !matches!(action, "preview:launch" | "modal:cancel")
+        if !matches!(self.modal.as_ref().map(|m| &m.kind), Some(Prompt::Preview))
+            || !matches!(action, "preview:launch" | "modal:cancel")
         {
             return Ok(false);
         }
@@ -3783,15 +3351,24 @@ impl Workspace {
         Ok(true)
     }
     fn cancel_preview(&mut self) {
-        if let Some(Prompt::Preview(Some(r))) = self.modal.take().map(|m| m.kind)
-            && let Err(e) = r.decide(&self.config, None::<fn() -> Result<()>>)
-        {
-            self.note(e.to_string());
-        }
+        self.modal = None;
     }
     fn modal_key(&mut self, code: String, modifiers: u8) -> Result<()> {
-        if let Some(Prompt::Preview(request)) = self.modal.as_ref().map(|m| &m.kind) {
-            match preview_key(&code, modifiers, request.is_some()) {
+        if code == "char:b"
+            && modifiers == 2
+            && self
+                .modal
+                .as_ref()
+                .is_some_and(|m| m.folder_selector.is_some())
+        {
+            self.browse_project_folder();
+            return Ok(());
+        }
+        if self.plan_key(&code, modifiers)? {
+            return Ok(());
+        }
+        if let Some(Prompt::Preview) = self.modal.as_ref().map(|m| &m.kind) {
+            match preview_key(&code, modifiers, false) {
                 Some("modal:cancel") => {
                     self.cancel_preview();
                     return Ok(());
@@ -3814,6 +3391,15 @@ impl Workspace {
         }
         if code == "escape" {
             self.modal = None;
+            return Ok(());
+        }
+        if matches!(code.as_str(), "tab" | "backtab")
+            && let Some(Prompt::NewChat { provider, .. }) = self.modal.as_mut().map(|m| &mut m.kind)
+        {
+            *provider = provider.step(code == "backtab" || modifiers & 1 != 0);
+            return Ok(());
+        }
+        if self.navigate_projects(&code) {
             return Ok(());
         }
         if self.modal.as_ref().is_some_and(|m| m.sessions.is_some()) {
@@ -3975,6 +3561,7 @@ impl Workspace {
             catalog.query.handle(KeyEvent::new(key, mods));
             self.choose_application(0);
         } else {
+            modal.reset_project_selection();
             modal.fields[modal.selected]
                 .1
                 .handle(KeyEvent::new(key, mods));
@@ -4084,8 +3671,15 @@ impl Workspace {
             })
     }
     fn open_context_menu(&mut self, target: Option<&str>, point: [u16; 2]) {
-        if target
-            .is_some_and(|t| t == "categories:background" || t.starts_with("categories:append:"))
+        if let Some(tab) = target.and_then(|t| t.strip_prefix("categories:folder-tab:")) {
+            let _ = self.category_action(&format!("categories:folder-menu:{tab}"));
+            if let Some(menu) = &mut self.context_menu {
+                menu.position = point;
+            }
+            return;
+        }
+
+        if target == Some("categories:background")
             || (target.is_none() && !self.cells && point[0] < self.shelf_layout().sidebar.width)
         {
             let _ = self.category_action("categories:global");
@@ -4096,9 +3690,13 @@ impl Workspace {
         }
 
         if let Some(id) = target.and_then(|t| {
-            t.strip_prefix("categories:orchestrate:")
+            t.strip_prefix("project:")
+                .map(|id| self.category_catalog.owner(id))
+                .filter(|id| self.category_catalog.category(id) == *id)
+                .or_else(|| t.strip_prefix("categories:open:"))
                 .or_else(|| t.strip_prefix("categories:toggle:"))
                 .or_else(|| t.strip_prefix("categories:details:"))
+                .or_else(|| t.strip_prefix("categories:folder-new:"))
         }) {
             let _ = self.category_action(&format!("categories:details:{id}"));
             if let Some(menu) = &mut self.context_menu {
@@ -4129,30 +3727,15 @@ impl Workspace {
                         "",
                         format!("project-location:{id}"),
                     ),
-                    item("Machines…", "", "machines:list".into()),
+                    item("STAR/PORT…", "", "machines:list".into()),
                     item("Plugins…", "", "plugins:list".into()),
                     item("Git worktrees…", "", format!("worktrees:project:{id}")),
-                    item(
-                        "Worker network…",
-                        if project.host.is_some() {
-                            "Local only"
-                        } else if crate::project_state::data_path()
-                            .join(format!("{id}.worker-network"))
-                            .exists()
-                        {
-                            "Trust saved"
-                        } else {
-                            "Off"
-                        },
-                        format!("worker-network:{id}"),
-                    ),
-                    item("Nix workers…", "Local Codex", format!("worker-nix:{id}")),
                     item(
                         "Open terminals",
                         "",
                         format!("project-space:terminals:{id}"),
                     ),
-                    item("Add project…", "+", "project:new".into()),
+                    item("Open folder…", "+", "project:new".into()),
                     item("Close project", "", format!("close-project:{id}")),
                 ],
             )
@@ -4296,7 +3879,7 @@ impl Workspace {
                 .chain(
                     (self.state.native_sources.contains_key(&id)
                         && !self.move_destinations().is_empty())
-                    .then(|| item("Move to project…", "", format!("pane-project:{id}:menu"))),
+                    .then(|| item("Move to folder…", "", format!("pane-project:{id}:menu"))),
                 )
                 .chain(
                     (self
@@ -4351,18 +3934,13 @@ impl Workspace {
         }
         if self.cells {
             let project = target.and_then(|t| t.strip_prefix("project:"));
-            if let Some(id) = project {
-                items.push(item(
-                    "Move project to portfolio…",
-                    "",
-                    format!("categories:move:{id}"),
-                ));
-                if self.app_view_available {
-                    items.insert(
-                        2,
-                        item("Open App Space", "", format!("project-space:apps:{id}")),
-                    );
-                }
+            if let Some(id) = project
+                && self.app_view_available
+            {
+                items.insert(
+                    2,
+                    item("Open App Space", "", format!("project-space:apps:{id}")),
+                );
             }
             let (items, more) = cells::short_menu(items, &self.keyboard.help());
             self.cell_ui.more = more.map(|more| ContextMenu {
@@ -4381,17 +3959,7 @@ impl Workspace {
             });
             return;
         }
-        items.push(item(
-            "Move project to portfolio…",
-            "",
-            format!(
-                "categories:move:{}",
-                target
-                    .and_then(|t| t.strip_prefix("project:"))
-                    .unwrap_or(&self.config.workspace)
-            ),
-        ));
-        items.push(item("Portfolios…", "", "categories:manage".into()));
+        items.push(item("Project folders…", "", "categories:manage".into()));
         let help_hint = self
             .keyboard
             .help()
@@ -4527,6 +4095,16 @@ impl Workspace {
         if self.terminal_link_action(action)? {
             return Ok(());
         }
+        if matches!(
+            action,
+            "terminal:new" | "agent:new" | "folder:codex" | "folder:claude"
+        ) {
+            self.select_session_folder()?;
+        } else if matches!(action, "terminal:split-down" | "terminal:split-right")
+            || action == "terminal:split" && !self.state.split
+        {
+            crate::folders::require_owner(&self.config)?;
+        }
         let _transaction = if matches!(action, "terminal:new" | "terminal:split" | "agent:new") {
             Some(crate::project_sync::transaction(&self.config)?)
         } else {
@@ -4570,6 +4148,12 @@ impl Workspace {
         Ok(())
     }
     fn action_inner(&mut self, action: &str) -> Result<()> {
+        if let Some(command) = action.strip_prefix("plan:") {
+            return self.plan_action(command);
+        }
+        if action == "modal:cancel" && self.plan_open() {
+            return self.plan_action("back");
+        }
         if matches!(action, "screen-saving:off" | "screen-saving:on") {
             let enabled = action.ends_with(":on");
             let _lock = crate::project_sync::transaction(&self.config)?;
@@ -4619,7 +4203,37 @@ impl Workspace {
         if self.plugin_action(action)? {
             return Ok(());
         }
-        if self.machine_action(action)? {
+        if action == "machines:list" || action == "machines" {
+            let mut items = vec![crate::shelf::MenuItem {
+                label: "Refresh approved connections".into(),
+                action: "machines:list".into(),
+                hint: String::new(),
+            }];
+            for id in crate::port::ready() {
+                items.push(crate::shelf::MenuItem {
+                    label: format!("Attach · {}…{}", &id[..12], &id[56..]),
+                    hint: "STAR/PORT".into(),
+                    action: format!("port:attach:{id}"),
+                })
+            }
+            self.context_menu = Some(crate::shelf::ContextMenu {
+                position: [16, 16],
+                title: "STAR/PORT".into(),
+                subtitle: "One-use workspace connections".into(),
+                items,
+                selected: Some(0),
+            });
+            return Ok(());
+        }
+        if let Some(id) = action.strip_prefix("port:attach:") {
+            crate::port::socket(id)?;
+            std::process::Command::new("starport")
+                .arg("--")
+                .arg(crate::plugin_panes::launcher()?)
+                .args(["--peer", id])
+                .spawn()
+                .context("Open STAR/PORT viewer")?;
+            self.context_menu = None;
             return Ok(());
         }
         if self.font_action(action)? {
@@ -4785,12 +4399,15 @@ impl Workspace {
         if let Some(target) = action.strip_prefix("agent-resume:") {
             ensure!(
                 !crate::portfolio_agent::locked(&self.config.workspace),
-                "Project locked by portfolio worker"
+                "Project is still in use by an older worker"
             );
             let (pane, run) = target.split_once(':').context("Invalid resume target")?;
             let pane = pane.parse::<usize>()?;
-            let _lock = crate::project_sync::transaction(&self.config)?;
-            let (argv, cwd) = crate::agent_state::resume_argv(&self.config, pane, run)?;
+            let (argv, cwd) = {
+                let _lock = crate::project_sync::transaction(&self.config)?;
+                crate::agent_state::resume_argv(&self.config, pane, run)?
+            };
+            let source_remote = self.config.remote(pane);
             // A program that ran somewhere that is gone is not brought back
             // somewhere else.
             if let Some(cwd) = &cwd {
@@ -4800,11 +4417,13 @@ impl Workspace {
                     cwd.escape_debug()
                 );
             }
+            self.select_session_folder()?;
+            let _lock = crate::project_sync::transaction(&self.config)?;
             self.sync_project()?;
             let mut state = self.state.clone();
             let id = state.add_terminal()?;
             ensure!(
-                self.config.remote(pane) == self.config.remote(id),
+                source_remote == self.config.remote(id),
                 "This legacy pane uses a different host; resume its conversation on the original host"
             );
             state.terminal_commands.insert(id, shell_words::join(argv));
@@ -4910,15 +4529,30 @@ impl Workspace {
             return Ok(());
         }
         if matches!(action, "modal:cancel" | "modal:accept" | "preview:launch")
-            && matches!(
-                self.modal.as_ref().map(|m| &m.kind),
-                Some(Prompt::Preview(_))
-            )
+            && matches!(self.modal.as_ref().map(|m| &m.kind), Some(Prompt::Preview))
         {
             return Ok(());
         }
         if action == "modal:cancel" {
             self.modal = None;
+            return Ok(());
+        }
+        if let Some(id) = action.strip_prefix("modal:provider:") {
+            if let Some(Prompt::NewChat { provider, .. }) = self.modal.as_mut().map(|m| &mut m.kind)
+                && let Some(kind) = crate::categories::ChatKind::ALL
+                    .into_iter()
+                    .find(|k| k.id() == id)
+            {
+                *provider = kind;
+            }
+            return Ok(());
+        }
+        if let Some(key) = action.strip_prefix("modal:project:") {
+            self.navigate_projects(key);
+            return Ok(());
+        }
+        if action == "modal:folder-browse" {
+            self.browse_project_folder();
             return Ok(());
         }
         if action == "modal:catalog" {
@@ -4968,12 +4602,6 @@ impl Workspace {
             return self.submit_prompt(true);
         }
         if action == "modal:accept" {
-            if matches!(
-                self.modal.as_ref().map(|m| &m.kind),
-                Some(Prompt::WorkerNix(_) | Prompt::WorkerNetwork(_))
-            ) {
-                return Ok(());
-            }
             return self.accept_prompt();
         }
         if let Some(index) = action.strip_prefix("modal:field:") {
@@ -4990,27 +4618,6 @@ impl Workspace {
         }
         if let Some(id) = action.strip_prefix("close-project:") {
             return self.close_project(id);
-        }
-        if let Some(id) = action.strip_prefix("worker-network:") {
-            let project = self
-                .projects
-                .iter()
-                .find(|p| p.workspace == id)
-                .context("Unknown project")?;
-            self.open_prompt(Prompt::WorkerNetwork(Box::new(
-                crate::portfolio_agent::WorkerNetwork::new(project)?,
-            )));
-            return Ok(());
-        }
-        if let Some(id) = action.strip_prefix("worker-nix:") {
-            let project = self
-                .projects
-                .iter()
-                .find(|p| p.workspace == id)
-                .context("Unknown project")?;
-            let review = crate::portfolio_agent::NixReview::new(project)?;
-            self.open_prompt(Prompt::WorkerNix(Box::new(review)));
-            return Ok(());
         }
         if let Some(id) = action.strip_prefix("project-location:") {
             let project = self
@@ -5031,14 +4638,13 @@ impl Workspace {
             return Ok(());
         }
         if let Some(id) = action.strip_prefix("rename-tab:") {
-            self.open_prompt(Prompt::RenameTab(id.parse()?));
-            return Ok(());
+            return self.prompt_tab_title(&self.config.workspace.clone(), id.parse()?);
         }
         if let Some((space, id)) = action
             .strip_prefix("project-space:")
             .and_then(|s| s.split_once(':'))
         {
-            self.switch_project(id)?;
+            self.switch_folder(id)?;
             self.set_space(match space {
                 "terminals" => Space::Terminals,
                 "apps" => Space::Apps,
@@ -5125,7 +4731,7 @@ impl Workspace {
         match action {
             "audio:toggle" | "audio:mute" | "audio:unmute" => {
                 if !self.audio_capable && action != "audio:mute" {
-                    self.note("Audio needs a local player. Install the STAR/CORE Kitty bridge on the listening machine, or launch starflux --ssh HOST --workspace NAME locally. Restarting only the server frontend cannot enable local audio.".into());
+                    self.note("Audio needs a local player. Install the STAR/CORE Kitty bridge on the listening machine, or launch starflux --peer ENDPOINT locally. Restarting only the server frontend cannot enable local audio.".into());
                     return Ok(());
                 }
                 self.navigation.audio_muted = if action == "audio:toggle" {
@@ -5137,7 +4743,7 @@ impl Workspace {
                 self.sync_audio();
                 self.navigation.save(&self.navigation_scope)?;
                 if !self.audio_capable && !self.navigation.audio_muted {
-                    self.note("Local audio requires an audio-enabled STAR/CORE frontend. From your listening machine run starflux --ssh HOST --workspace NAME, or use the Kitty STAR/CORE bridge".into());
+                    self.note("Local audio requires an audio-enabled STAR/CORE frontend. From your listening machine run starflux --peer ENDPOINT, or use the Kitty STAR/CORE bridge".into());
                 }
             }
             "sidebar:sliding" => {}
@@ -5168,12 +4774,11 @@ impl Workspace {
             | "projects:sort:activity" => {
                 self.category_action("categories:manage")?;
             }
-            "preview:open" if crate::portfolio_agent::is_space(&self.config.workspace) => {
+            "preview:open" if self.config.host.is_none() => {
                 if self.preview.starts_with("Pending") {
                     self.note(self.preview.clone());
                 } else {
-                    let request = self.preview_request().cloned().map(Box::new);
-                    self.open_prompt(Prompt::Preview(request));
+                    self.open_prompt(Prompt::Preview);
                 }
             }
             "git:details" => {
@@ -5239,7 +4844,7 @@ impl Workspace {
                 self.project_offset = (self.project_offset + self.project_page_size.max(1))
                     .min(self.project_max_offset());
             }
-            "project:new" => self.open_prompt(Prompt::Project),
+            "project:new" => self.open_folder_dialog(),
             "project:close" => self.close_project(&self.config.workspace.clone())?,
             "file:deliver" => self.open_prompt(Prompt::Deliver),
             "terminal:font:increase" | "terminal:font:decrease" | "terminal:font:reset" => {
@@ -5280,7 +4885,7 @@ impl Workspace {
             "agent:new" => {
                 ensure!(
                     !crate::portfolio_agent::locked(&self.config.workspace),
-                    "Project locked by portfolio worker"
+                    "Project is still in use by an older worker"
                 );
                 self.release();
                 let mut state = self.state.clone();
@@ -5289,7 +4894,7 @@ impl Workspace {
                 self.state = state;
                 self.ensure_sessions();
                 self.layout();
-                self.note("New agent / fresh session in the project directory".into());
+                self.note("New agent session in the folder".into());
             }
             "agent:previous" | "agent:next" | "terminal:previous" | "terminal:next" => {
                 let ids = self.state.terminal_ids();
@@ -5308,10 +4913,17 @@ impl Workspace {
                 self.state.select_terminal(ids[next]);
                 self.set_space(Space::Agent);
             }
+            "folder:codex" | "folder:claude" => {
+                let kind = action.strip_prefix("folder:").unwrap();
+                self.category_action(&format!(
+                    "categories:folder-{kind}:{}",
+                    self.config.workspace
+                ))?;
+            }
             "terminal:new" => {
                 ensure!(
                     !crate::portfolio_agent::locked(&self.config.workspace),
-                    "Project locked by portfolio worker"
+                    "Project is still in use by an older worker"
                 );
                 self.release();
                 self.state.add_terminal()?;
@@ -5322,7 +4934,7 @@ impl Workspace {
             "terminal:split" => {
                 ensure!(
                     !crate::portfolio_agent::locked(&self.config.workspace),
-                    "Project locked by portfolio worker"
+                    "Project is still in use by an older worker"
                 );
                 self.release();
                 self.state.toggle_split()?;
@@ -5432,7 +5044,7 @@ impl Workspace {
                         .navigation
                         .collapsed_categories
                         .remove(&self.sidebar_group(id));
-                    self.switch_project(id)?
+                    self.switch_folder(id)?
                 } else if let Some(id) = action.strip_prefix("agent:") {
                     let id = id.parse::<usize>()?;
                     ensure!(
@@ -5518,24 +5130,6 @@ impl Workspace {
         };
         (agent_name, agent_state)
     }
-    /// Sidebar rows as both presentations draw them.
-    fn project_tabs<'a>(
-        &self,
-        category_rows: &'a [category_ui::CategoryRow],
-    ) -> Vec<crate::shelf::ProjectTab<'a>> {
-        category_rows
-            .iter()
-            .map(|r| {
-                let a = r
-                    .project
-                    .as_ref()
-                    .filter(|_| r.worker.is_none())
-                    .map(|c| self.project_activity(c))
-                    .unwrap_or_default();
-                r.tab(a)
-            })
-            .collect()
-    }
     /// Each tab's label and the agent status that marks it.
     fn tab_entries(
         &self,
@@ -5590,9 +5184,28 @@ impl Workspace {
     }
     fn draw(&mut self, v: Viewport) -> Scene {
         if self.cells {
+            self.plan_renderer = Default::default();
             return self.draw_cells(v);
         }
         self.viewport = v;
+        if self.dashboard_open()
+            // Older standalone viewers consume surface hits but ignore PNG assets.
+            && (!self.native_pointers || std::env::var_os("STARFLUX_NATIVE_IMAGES").is_some())
+            && v.width >= 820
+            && v.height >= 540
+            && u64::from(v.width) * u64::from(v.height) <= 8_000_000
+        {
+            if let Some(view) = self.plan_view()
+                && let Some(scene) =
+                    self.plan_renderer
+                        .scene(&view, v, &self.appearance, &mut self.chrome_hits)
+            {
+                self.view = None;
+                return scene;
+            }
+        } else {
+            self.plan_renderer = Default::default();
+        }
         let slide = self
             .sidebar_slide
             .filter(|_| {
@@ -5681,13 +5294,13 @@ impl Workspace {
         self.project_offset = self
             .project_offset
             .min(crate::categories::sidebar_max_offset(v.height as u16, &ids));
-        // Rows differ in height, so the page size changes as the list
-        // scrolls. Bring the open project into view only when the list or
-        // its room changed, or scrolling would keep jumping back to it.
-        let view = (v.height as u16, ids.len());
+        // Keep the active session visible on selection or resize. Scrolling
+        // by itself can change page size when rows differ in height.
+        let selected = rows.iter().position(|r| r.active);
+        let view = (v.height as u16, ids.len(), selected);
         if view != self.project_view {
             self.project_view = view;
-            if let Some(index) = ids.iter().position(|id| *id == self.config.workspace) {
+            if let Some(index) = selected {
                 self.project_offset = self.project_offset.min(index);
                 while index >= self.project_offset + capacity(self.project_offset)
                     && self.project_offset < index
@@ -5696,11 +5309,9 @@ impl Workspace {
                 }
             }
         }
-        self.project_page_size = capacity(self.project_offset);
-        drop(ids);
-        drop(rows);
-        let category_rows = self.category_rows();
-        let projects = self.project_tabs(&category_rows);
+        self.set_sidebar_page(&rows, capacity(self.project_offset));
+        let category_rows = rows;
+        let projects = category_rows.iter().map(|r| r.tab()).collect();
         let (agent_name, agent_state) = self.agent_summary();
         let (terminals, terminal_status) = self.tab_entries();
         let active_app = &self.active_app;
@@ -5718,8 +5329,10 @@ impl Workspace {
             .collect();
         let modal = self.modal.as_ref().map(|m| crate::shelf::Modal {
             preview_hint: m.kind.preview_hint(),
+            chat_provider: m.kind.chat_provider(),
             end_terminal: matches!(m.kind, Prompt::TerminateTerminal(..)),
             catalog_available: m.catalog.is_some(),
+            folder_browse: m.folder_selector.is_some(),
             applications: m.catalog.as_ref().filter(|c| c.visible).map(|c| {
                 crate::shelf::ApplicationPicker {
                     query: c.query.text(),
@@ -5751,12 +5364,7 @@ impl Workspace {
                 }
             }),
             title: match &m.kind {
-                Prompt::WorkerNetwork(_) => "Allow network + local sockets beyond Nix?",
-                Prompt::WorkerNix(r) if r.package.is_some() => "Approve local .#starflux package",
-                Prompt::WorkerNix(_) => "Nix workers · prepare .#default or review .#starflux",
-                Prompt::Preview(Some(_)) => "Requested · eve-convex · godvii",
-                Prompt::Preview(None) => "eve-convex · godvii",
-                Prompt::Category(_, _, _) => "Portfolio",
+                Prompt::Preview => "eve-convex · godvii",
                 Prompt::PluginLink => "Open link with plugin",
                 Prompt::LinkPlugin(_) => "Link plugin / initially disabled",
                 Prompt::InstallPlugin(_) => "Install plugin / initially disabled",
@@ -5764,8 +5372,6 @@ impl Workspace {
                 Prompt::UninstallPlugin(_, _) => "Uninstall managed plugin",
                 Prompt::AttentionSearch => "Search attention inbox",
                 Prompt::NotificationRetention(_) => "Notification retention",
-                Prompt::Machine(_) => "Saved SSH machine",
-                Prompt::MachineProject(_) => "Add project on SSH machine",
                 Prompt::CreateWorktree(_) => "Create & open Git worktree",
                 Prompt::RemoveWorktree(_, _) => "Remove Git worktree / retain branch",
                 Prompt::Sessions(external) => {
@@ -5775,17 +5381,20 @@ impl Workspace {
                         "Sessions"
                     }
                 }
+                Prompt::Projects(_) => "Projects",
+                Prompt::Plan(board) => board.mode.title(),
+                Prompt::NewChat { .. } => "New chat",
                 Prompt::NewSession => "Create session",
                 Prompt::RenameSession(_, _) => "Rename session",
                 Prompt::DeleteSession(_) => "Delete session and stop owned programs",
                 Prompt::Deliver => "Deliver a file",
                 Prompt::ProjectLocation(_) => "Edit project location",
                 Prompt::RenameProject(_) => "Rename project",
-                Prompt::RenameTab(_) => "Rename terminal tab",
+                Prompt::RenameTab(tab) => tab.title(),
                 Prompt::RenameAgent(_) => "Rename agent",
                 Prompt::RecoverTerminal(_, _, _) => "Recover terminal to a shell",
                 Prompt::TerminateTerminal(_, _, _, _) => "End terminal?",
-                Prompt::Project => "Add / reopen project",
+                Prompt::Project => "Open project folder",
                 Prompt::Launch => "Launch app in this project",
                 Prompt::RunCommand => "Set the project app command",
             },
@@ -5801,6 +5410,8 @@ impl Workspace {
             selected: m.selected,
             error: &m.error,
             sessions: self.session_model(),
+            projects: self.project_grid(),
+            plan: self.plan_view(),
         });
         let connected = self
             .active_app
@@ -5812,31 +5423,14 @@ impl Workspace {
             .pending_hint()
             .or_else(|| self.panel_hint())
             .or_else(|| self.terminal_review_hint());
-        let preview = self
-            .portfolios
-            .iter()
-            .find_map(|(group, view)| {
-                let launch = view.launch.as_ref()?;
-                (crate::portfolio_agent::space_id(&self.config, group) == self.config.workspace)
-                    .then_some(launch)
-            })
-            .map(|launch| {
-                if self.preview.starts_with("Pending") {
-                    format!("GUI pending · {launch}")
-                } else {
-                    launch.clone()
-                }
-            });
+        let folder = self.session_folder();
         let model = crate::shelf::Model {
             app_view: self.app_view_available,
             project: &self.config.workspace,
-            project_label: self
-                .config
-                .label
-                .as_deref()
-                .unwrap_or(&self.config.workspace),
+            project_label: folder.label.as_deref().unwrap_or(&folder.workspace),
             project_offset: self.project_offset,
-            project_total: self.projects.len(),
+            project_total: self.category_catalog.groups.len(),
+            chat_hint: self.chat_hint(),
             sort_hover: self.sort_hover,
             sort_mode_hover: self.sort_mode_hover,
             project_hover: self
@@ -5853,12 +5447,8 @@ impl Workspace {
                 })
                 .filter(|_| self.modal.is_none() && self.context_menu.is_none() && !self.git_open),
             project_manual: !self.navigation.recent,
-            project_drag: self
-                .project_drag
-                .as_ref()
-                .filter(|d| d.moved)
-                .map(|d| (d.id.as_str(), d.gap)),
             project_sort_high: self.navigation.high_first,
+            logo_ms: (self.started.elapsed().as_millis() % 4200) as u16,
             wave_phase: self.wave_phase,
             // Streaming apps should not compete with decorative sidebar frames
             // for frontend rasterization/presentation on the same connection.
@@ -5890,10 +5480,6 @@ impl Workspace {
             plugin_overlay: self.state.plugin_overlay.is_some(),
             agent_name,
             agent_state,
-            preview_review: self.preview_request().is_some(),
-            preview: preview
-                .as_deref()
-                .unwrap_or("eve-convex · Launch or focus existing"),
             status: keyboard_status.as_deref().unwrap_or(&self.status),
             apps,
             app_desktop: self
@@ -6264,14 +5850,6 @@ impl Workspace {
                     return;
                 }
             }
-            if message == "local-return-available" {
-                self.local_return_available = true;
-                return;
-            }
-            if let Some(machines) = message.strip_prefix("local-machines:") {
-                self.local_machines = machine_ui::LocalMachine::parse(machines);
-                return;
-            }
             if message == "require-graphical" {
                 self.require_graphical();
                 return;
@@ -6318,11 +5896,19 @@ impl Workspace {
                     .iter()
                     .find(|h| {
                         h.rect.x == 0
-                            && h.action.starts_with("project:")
                             && h.rect.contains(point[0] as u16, point[1] as u16)
+                            && (h.action.starts_with("categories:folder-")
+                                || h.action.starts_with("categories:open:")
+                                || h.action.starts_with("project:"))
                     })
-                    .and_then(|h| h.action.strip_prefix("project:"))
-                    .map(str::to_owned);
+                    .and_then(|h| {
+                        let action = h.action.as_str();
+                        if let Some(id) = action.strip_prefix("categories:open:") {
+                            Some(format!("category:{id}"))
+                        } else {
+                            action.split_once(':').map(|(_, id)| id.to_owned())
+                        }
+                    });
             }
             Input::CancelPointer | Input::Embedded { .. } => {
                 self.sort_hover = false;
@@ -6337,7 +5923,7 @@ impl Workspace {
             }
             return;
         }
-        if self.project_scroll_input(&input) || self.project_order_input(&input) {
+        if self.project_scroll_input(&input) {
             return;
         }
         let result = (|| -> Result<()> {
@@ -6502,6 +6088,9 @@ impl Workspace {
                 match input {
                     Input::Key { code, modifiers } => self.modal_key(code, modifiers)?,
                     Input::Paste { text } => {
+                        if self.plan_paste(&text)? {
+                            return Ok(());
+                        }
                         let modal = self.modal.as_mut().unwrap();
                         if let Some(catalog) =
                             modal.catalog.as_mut().filter(|c| c.visible && c.focused)
@@ -6509,6 +6098,7 @@ impl Workspace {
                             catalog.query.paste(&text);
                             self.choose_application(0);
                         } else {
+                            modal.reset_project_selection();
                             modal.fields[modal.selected].1.paste(&text)
                         }
                     }
@@ -6519,7 +6109,7 @@ impl Workspace {
                         x,
                         y,
                         ..
-                    } if action == "down" => {
+                    } if action == "down" && (button == 0 || !self.plan_open()) => {
                         let point = pixel.unwrap_or([
                             u32::from(x) * self.viewport.width
                                 / u32::from(self.viewport.columns.max(1)),
@@ -6532,23 +6122,25 @@ impl Workspace {
                             .rev()
                             .find(|h| h.rect.contains(point[0] as u16, point[1] as u16))
                             .map(|h| h.action.clone());
-                        if button == 0
-                            && action.as_deref() == Some("modal:accept")
-                            && matches!(
-                                self.modal.as_ref().map(|m| &m.kind),
-                                Some(Prompt::WorkerNix(_) | Prompt::WorkerNetwork(_))
-                            )
-                        {
-                            self.accept_prompt()?;
-                        } else if let Some(action) = action
+                        if let Some(action) = action
                             && !self.preview_pointer(&action, button)?
                         {
                             self.action(&action)?
                         }
                     }
-                    Input::Pointer { action, .. }
-                        if action == "scroll_up" || action == "scroll_down" =>
-                    {
+                    Input::Pointer {
+                        action, x, pixel, ..
+                    } if action == "scroll_up" || action == "scroll_down" => {
+                        let px = pixel.map_or_else(
+                            || {
+                                u32::from(x) * self.viewport.width
+                                    / u32::from(self.viewport.columns.max(1))
+                            },
+                            |p| p[0],
+                        );
+                        if self.plan_scroll(&action, px)? || self.navigate_projects(&action) {
+                            return Ok(());
+                        }
                         if self.modal.as_ref().is_some_and(|m| m.sessions.is_some()) {
                             self.choose_session_row(if action == "scroll_up" { -1 } else { 1 });
                         } else {
@@ -6574,22 +6166,8 @@ impl Workspace {
                     "char:1" => self.set_space(Space::Agent),
                     "char:2" => self.set_space(Space::Terminals),
                     "char:n" => self.action("terminal:new")?,
-                    "char:p" => self.open_prompt(Prompt::Project),
-                    "char:[" | "char:]" => {
-                        if let Some(index) = self
-                            .projects
-                            .iter()
-                            .position(|c| c.workspace == self.config.workspace)
-                        {
-                            let next = if code == "char:[" {
-                                (index + self.projects.len() - 1) % self.projects.len()
-                            } else {
-                                (index + 1) % self.projects.len()
-                            };
-                            let id = self.projects[next].workspace.clone();
-                            self.switch_project(&id)?;
-                        }
-                    }
+                    "char:p" => self.open_folder_dialog(),
+                    "char:[" | "char:]" => self.cycle_folder(code == "char:]")?,
                     "escape" => self.action("cancel-transfer")?,
                     _ => {}
                 },
@@ -6677,7 +6255,6 @@ impl Workspace {
             && !self.git_open
             && self.panel_focus.is_none()
             && self.popup.is_none()
-            && self.project_drag.is_none()
         {
             self.effects.push(ServerMessage::FocusCanvas {
                 canvas: "terminals".into(),
@@ -6799,6 +6376,8 @@ impl Controller for Workspace {
         }
 
         self.popup_tick();
+        self.poll_project_folder();
+        self.poll_plan_picker();
         if self.sessions_retry_at.elapsed() >= Duration::from_secs(3) {
             self.sessions_retry_at = Instant::now();
             self.ensure_sessions();
@@ -6831,6 +6410,7 @@ impl Controller for Workspace {
             if let Err(e) = self.sync_project() {
                 self.note(format!("Shared project: {e:#}"));
             }
+            self.refresh_plan();
             self.shared_synced_at = Instant::now();
         }
         self.sync_audio();
@@ -6883,88 +6463,6 @@ impl Controller for Workspace {
                 Event::Plugins(token, target, result) => self.plugin_result(token, &target, result),
                 Event::PluginPaneOpened(generation, result) => {
                     self.plugin_pane_opened(generation, *result)
-                }
-                Event::MachineAgents(token, machines, panes, more, machine, result) => {
-                    self.machine_agents_result(token, machines, panes, more, machine, result);
-                }
-                Event::MachineSwitch(token, project, destination, result) => {
-                    if self.machine_switch_token != Some(token) {
-                        continue;
-                    }
-                    self.machine_switch_token = None;
-                    if self.config.workspace != project
-                        || self.modal.is_some()
-                        || !self
-                            .context_menu
-                            .as_ref()
-                            .is_some_and(|menu| menu.title == machine_ui::SWITCH_MENU)
-                        || self.transfer.is_some()
-                        || self.receiving.is_some()
-                        || self.popup.is_some()
-                    {
-                        self.note("Machine switch canceled because this view changed".into());
-                        continue;
-                    }
-                    self.context_menu = None;
-                    let result = result.and_then(|()| {
-                        self.release();
-                        self.save();
-                        crate::refresh::request_switch(&self.controller_id, destination)
-                            .map_err(|error| format!("{error:#}"))
-                    });
-                    if let Err(error) = result {
-                        self.note(format!("Machine switch: {error}"));
-                    } else {
-                        self.effects.push(ServerMessage::Error {
-                            message: crate::refresh::SWITCH_SIGNAL.into(),
-                        });
-                        self.quit = true;
-                    }
-                }
-                Event::MachineChecked(machine, token, result) => {
-                    if self.machine_pending.get(&machine.id) != Some(&token) {
-                        continue;
-                    }
-                    self.machine_pending.remove(&machine.id);
-                    if crate::machines::get(&machine.id)
-                        .is_ok_and(|m| m.revision == machine.revision)
-                    {
-                        let result = match result {
-                            Ok(r) => {
-                                self.note(format!(
-                                    "{}: SSH connected / project terminals {} / workspace API {}",
-                                    machine.label,
-                                    if r["project_terminals_ready"] == true {
-                                        "ready"
-                                    } else {
-                                        "unavailable"
-                                    },
-                                    if r["workspace_api_ready"] == true {
-                                        "ready"
-                                    } else {
-                                        "unavailable"
-                                    }
-                                ));
-                                r
-                            }
-                            Err(error) => {
-                                self.note(format!("{}: {error}", machine.label));
-                                json!({"machine":machine.id,"revision":machine.revision,"error":error})
-                            }
-                        };
-                        self.machine_checks.insert(machine.id.clone(), result);
-                        if self
-                            .context_menu
-                            .as_ref()
-                            .is_some_and(|m| m.title == "SSH machine")
-                            && self
-                                .machine_profile
-                                .as_ref()
-                                .is_some_and(|m| m.id == machine.id)
-                        {
-                            self.machine_details(machine);
-                        }
-                    }
                 }
                 Event::Worktrees(config, token, result, lock_error, previous_target) => {
                     if self.worktree_token == Some(token)
@@ -7072,20 +6570,6 @@ impl Controller for Workspace {
                         self.effects.push(ServerMessage::Clipboard { text });
                     }
                 }
-                Event::Portfolio(session, views) => {
-                    self.portfolio_at = Some(Instant::now());
-                    if session == crate::session_catalog::group(&self.config) {
-                        crate::portfolio_activity::refresh(&mut self.portfolios, views);
-                        if let Some(modal) = &mut self.modal
-                            && let Prompt::Preview(Some(r)) = &modal.kind
-                            && !r.current(&self.portfolios)
-                        {
-                            modal.error =
-                                "Request expired, changed or handled elsewhere. Close to refresh."
-                                    .into();
-                        }
-                    }
-                }
                 Event::Activity(activity, scan) => {
                     let count_changed = self.attention_unread != scan.unread.len();
                     self.attention_unread = scan.unread.len();
@@ -7169,11 +6653,6 @@ impl Controller for Workspace {
                     if let Some(modal) = self.modal.as_mut()
                         && let Some(catalog) = modal.catalog.as_mut()
                         && catalog.source == source
-                        && format!(
-                            "{}\n{}",
-                            modal.fields[2].1.text().trim(),
-                            modal.fields[3].1.text().trim()
-                        ) == source
                         && catalog.changed == token
                     {
                         match result {
@@ -7230,7 +6709,7 @@ impl Controller for Workspace {
                         if restored {
                             "Terminal shell restored after reboot / saved conversations retained"
                         } else {
-                            "Project session connected / process retained"
+                            "Session connected / process retained"
                         }
                         .into(),
                     )
@@ -7812,18 +7291,22 @@ impl Controller for Workspace {
                     .collect::<Vec<_>>();
                 let apps=self.app_hosts.iter().filter(|(_,h)|h.config.workspace==self.config.workspace).map(|(key,h)|json!({"key":key,"host":h.config.host,"connected":h.client.connected.load(Ordering::Acquire),"transport_pid":h.client.transport_pid(),"worker_pid":*h.client.pid.lock().unwrap(),"windows":h.windows,"layout":h.layout,"selected":h.selected,"focus_known":h.focus_known})).collect::<Vec<_>>();
                 let sessions=self.state.terminal_ids().into_iter().map(|i| { let health=self.health.get(&(self.config.workspace.clone(),self.config.canonical_pane(i))); json!({"pane":i,"agent":health.is_some_and(|h| h["agent"].as_str().is_some() && h["alive"]==true),"health":health}) }).collect::<Vec<_>>();
-                let mut snapshot = json!({"workspace":self.workspace_id,"active_project":self.config.workspace,"project_label":self.config.label,"project_activity":self.projects.iter().map(|p|(&p.workspace,self.project_activity(p))).collect::<BTreeMap<_,_>>(),"wave_phase":self.wave_phase,"reduced_motion":self.reduced_motion,"collection":self.config.collection,"project_order":self.projects.iter().map(|p|&p.workspace).collect::<Vec<_>>(),"project_page":self.project_offset,"project_navigation":{"kind":"sidebar","sort":if self.navigation.recent{"recent"}else{"manual"},"high_first":self.navigation.high_first,"hover":self.sort_hover,"mode_hover":self.sort_mode_hover,"manual_order":self.navigation.manual_order,"dragging":self.project_drag.as_ref().filter(|d|d.moved).map(|d|&d.id),"last_activity":self.projects.iter().map(|p|(&p.workspace,self.navigation.last_activity(&p.workspace))).collect::<BTreeMap<_,_>>(),"scroll":self.project_offset,"visible":self.projects.iter().skip(self.project_offset).take(self.project_page_size).map(|p|&p.workspace).collect::<Vec<_>>(),"sidebar_width":self.shelf_layout().sidebar.width},"agent_mux_read_only":false,"agent_mux_live_attachment":self.config.agent_mux.is_some(),"controller_pid":std::process::id(),"panes":panes,"active":self.state.selected(),"status":self.status,"terminal_presentation":{"fps":self.settings.fps,"transport":self.terminal_transport,"app_video":if self.video_capable && !self.video_failed{"h264-60fps"}else{"frames"},"app_video_packets":self.video.counters().0,"app_video_credits":self.video.counters().1,"app_shared_frames":self.active_app.as_ref().and_then(|k|self.app_hosts.get(k)).is_some_and(|h|h.client.shared_frames.load(Ordering::Acquire)),"burst_fps":if self.settings.fps>=60{125}else{30},"canvas":[self.shelf_layout().canvas.width,self.shelf_layout().canvas.height],"frame":self.desktop.as_ref().and_then(|d|d.latest.lock().unwrap().as_ref().map(|f|[f.width,f.height])),"kitty_configuration":"user"},"audio":{"capable":self.audio_capable,"muted":self.navigation.audio_muted,"active":self.audio_route.as_ref().map(|r|&r.key),"epoch":self.audio_epoch,"blocks_sent":self.audio_route.as_ref().map(|r|r.sent),"credits":self.audio_route.as_ref().map(|r|r.credits),"failed":self.audio_failed},"terminal_typography":self.typography,"terminal_renderer":if self.desktop.is_none(){"native-kitty"}else{"kitty-pixels-legacy"},"direct_terminals":self.terminals.iter().filter(|((p,_),_)|p==&self.config.workspace).map(|((_,pane),t)|json!({"pane":pane,"attachment_pid":t.pid,"exited":t.exited,"reviewing":t.review_status().is_some(),"text":t.text(),"terminal_metadata":t.metadata_diagnostics()})).collect::<Vec<_>>(),"desktop":{"width":self.settings.width,"height":self.settings.height,"windows":self.windows.len(),"project_windows":self.windows.iter().filter(|w|w.app_id.starts_with(&format!("starflux-{}-p",self.config.workspace))).collect::<Vec<_>>()},"sessions":sessions,"project_state":self.state,"apps":apps,"drop_enabled":self.drop_enabled,"history":self.history,"git":self.git_status(),"git_open":self.git_open,"git_scroll":self.git_scroll,"context_menu":self.context_menu.as_ref().map(|m|json!({"title":m.title,"bounds":m.bounds(self.viewport.width as u16,self.viewport.height as u16),"selected":m.selected,"items":m.items.iter().map(|i|json!({"label":i.label,"action":i.action})).collect::<Vec<_>>()})),"modal_open":self.modal.is_some(),"modal_field":self.modal.as_ref().map(|m|m.selected),"application_picker":self.modal.as_ref().and_then(|m|m.catalog.as_ref()).map(|c|json!({"source":c.source,"status":c.status,"query":c.query.text(),"count":c.apps.len(),"selected":c.selected,"matches":c.matches().into_iter().map(|i|&c.apps[i]).collect::<Vec<_>>()})),"appearance":{"treatment":"app-shelf","borders":"single","theme":self.config.theme,"tokens":self.appearance},"viewport":self.viewport});
-                for (group, view) in &self.portfolios {
-                    for j in &view.jobs {
-                        if let Some(project) = snapshot["project_activity"].get_mut(&j.project) {
-                            project["worker"] = json!({"portfolio":group,"summary":j.detail(crate::portfolio_activity::now())});
-                        }
-                    }
-                }
+                let sidebar = self.category_rows();
+                let mut snapshot = json!({"workspace":self.workspace_id,"active_project":self.config.workspace,"project_label":self.config.label,"project_activity":self.projects.iter().map(|p|(&p.workspace,self.project_activity(p))).collect::<BTreeMap<_,_>>(),"wave_phase":self.wave_phase,"reduced_motion":self.reduced_motion,"collection":self.config.collection,"project_order":self.projects.iter().map(|p|&p.workspace).collect::<Vec<_>>(),"project_page":self.project_offset,"project_navigation":{"kind":"sidebar","sort":if self.navigation.recent{"recent"}else{"manual"},"high_first":self.navigation.high_first,"hover":self.sort_hover,"mode_hover":self.sort_mode_hover,"manual_order":self.navigation.manual_order,"dragging":Value::Null,"last_activity":self.projects.iter().map(|p|(&p.workspace,self.navigation.last_activity(&p.workspace))).collect::<BTreeMap<_,_>>(),"scroll":self.project_offset,"visible":sidebar.iter().skip(self.project_offset).take(self.project_page_size).filter(|r| !r.id.starts_with("category-end:")).map(|r| &r.id).collect::<Vec<_>>(),"sidebar_width":self.shelf_layout().sidebar.width},"agent_mux_read_only":false,"agent_mux_live_attachment":self.config.agent_mux.is_some(),"controller_pid":std::process::id(),"panes":panes,"active":self.state.selected(),"status":self.status,"terminal_presentation":{"fps":self.settings.fps,"transport":self.terminal_transport,"app_video":if self.video_capable && !self.video_failed{"h264-60fps"}else{"frames"},"app_video_packets":self.video.counters().0,"app_video_credits":self.video.counters().1,"app_shared_frames":self.active_app.as_ref().and_then(|k|self.app_hosts.get(k)).is_some_and(|h|h.client.shared_frames.load(Ordering::Acquire)),"burst_fps":if self.settings.fps>=60{125}else{30},"canvas":[self.shelf_layout().canvas.width,self.shelf_layout().canvas.height],"frame":self.desktop.as_ref().and_then(|d|d.latest.lock().unwrap().as_ref().map(|f|[f.width,f.height])),"kitty_configuration":"user"},"audio":{"capable":self.audio_capable,"muted":self.navigation.audio_muted,"active":self.audio_route.as_ref().map(|r|&r.key),"epoch":self.audio_epoch,"blocks_sent":self.audio_route.as_ref().map(|r|r.sent),"credits":self.audio_route.as_ref().map(|r|r.credits),"failed":self.audio_failed},"terminal_typography":self.typography,"terminal_renderer":if self.desktop.is_none(){"native-kitty"}else{"kitty-pixels-legacy"},"direct_terminals":self.terminals.iter().filter(|((p,_),_)|p==&self.config.workspace).map(|((_,pane),t)|json!({"pane":pane,"attachment_pid":t.pid,"exited":t.exited,"reviewing":t.review_status().is_some(),"text":t.text(),"terminal_metadata":t.metadata_diagnostics()})).collect::<Vec<_>>(),"desktop":{"width":self.settings.width,"height":self.settings.height,"windows":self.windows.len(),"project_windows":self.windows.iter().filter(|w|w.app_id.starts_with(&format!("starflux-{}-p",self.config.workspace))).collect::<Vec<_>>()},"sessions":sessions,"project_state":self.state,"apps":apps,"drop_enabled":self.drop_enabled,"history":self.history,"git":self.git_status(),"git_open":self.git_open,"git_scroll":self.git_scroll,"context_menu":self.context_menu.as_ref().map(|m|json!({"title":m.title,"bounds":m.bounds(self.viewport.width as u16,self.viewport.height as u16),"selected":m.selected,"items":m.items.iter().map(|i|json!({"label":i.label,"action":i.action})).collect::<Vec<_>>()})),"modal_open":self.modal.is_some(),"modal_field":self.modal.as_ref().map(|m|m.selected),"application_picker":self.modal.as_ref().and_then(|m|m.catalog.as_ref()).map(|c|json!({"source":c.source,"status":c.status,"query":c.query.text(),"count":c.apps.len(),"selected":c.selected,"matches":c.matches().into_iter().map(|i|&c.apps[i]).collect::<Vec<_>>()})),"appearance":{"treatment":"app-shelf","borders":"single","theme":self.config.theme,"tokens":self.appearance},"viewport":self.viewport});
                 snapshot["appearance"] = json!(self.appearance);
                 snapshot["terminal_font"] = json!({"family":self.fonts.family,"millipoints":self.native_font_points,"controls_available":self.fonts.available});
                 snapshot["modal_error"] = json!(self.modal.as_ref().map(|m| &m.error));
-                snapshot["categories"] = json!({"catalog":self.category_catalog,"collapsed":self.navigation.collapsed_categories,"rows":self.category_rows().iter().map(|r|json!({"id":r.id,"name":r.name,"summary":r.worker.as_ref().unwrap_or(&r.detail)})).collect::<Vec<_>>()});
+                snapshot["active_folder"] = json!(self.session_folder().workspace);
+                snapshot["project_browser"] = json!(self.project_grid());
+                snapshot["project_plan"] = json!(self.plan_view());
+                snapshot["plan_renderer"] = json!(self.plan_renderer.status());
+                snapshot["chat_provider"] = json!(
+                    self.modal
+                        .as_ref()
+                        .and_then(|m| m.kind.chat_provider())
+                        .map(|p| p.id())
+                );
+                snapshot["categories"] = json!({"catalog":self.category_catalog,"collapsed":self.navigation.collapsed_categories,"rows":sidebar.iter().map(|r|json!({"id":r.id,"name":r.name,"summary":&r.detail,"active":r.active})).collect::<Vec<_>>()});
                 snapshot["graphical_render"] = self.graphical_cache.statistics();
                 snapshot["terminal_presentation"]["queued_cell_frames"] = json!(
                     self.effects
@@ -7840,7 +7323,8 @@ impl Controller for Workspace {
                 });
                 snapshot["presentation"] = json!(if self.cells { "cells" } else { "graphical" });
                 snapshot["session_manager"] = json!(self.session_model());
-                snapshot["session_id"] = json!(crate::session_catalog::group(&self.config));
+                snapshot["session_id"] =
+                    json!(crate::session_catalog::group(self.session_folder()));
                 snapshot["app_view_available"] = json!(self.app_view_available);
                 snapshot["cell_terminal_focus"] = json!(self.cell_ui.terminal_focus);
                 snapshot["panel_focus"] = json!(self.panel_focus);
@@ -7875,8 +7359,6 @@ impl Controller for Workspace {
                 snapshot["notification_error"] = json!(self.notification_error);
                 snapshot["notification_focused"] = json!(self.notification_focused);
                 snapshot["attention_unread"] = json!(self.attention_unread);
-                snapshot["machine_profile"] = json!(self.machine_profile);
-                snapshot["machine_checks"] = json!(self.machine_checks);
                 snapshot["worktree_catalog"] = self.worktree_catalog.as_ref().map(|(c,list)|json!({"project":c.workspace,"repository":list.repository,"worktrees":list.worktrees})).unwrap_or(Value::Null);
                 snapshot["worktree_project"] = match crate::worktrees::link(&self.config) {
                     Ok(link) => json!(link),
@@ -7959,6 +7441,9 @@ impl Controller for Workspace {
     fn scene(&mut self, v: Viewport) -> Scene {
         crate::latency_trace::mark("11 ui-scene");
         let mut scene = self.draw(v);
+        if let Some(key) = self.plan_interaction() {
+            scene.interaction = key;
+        }
         self.popup_scene(&mut scene);
         self.terminal_link_regions(&mut scene);
         if self.native_pointers && !self.cells {
@@ -7985,7 +7470,7 @@ impl Controller for Workspace {
             Duration::from_millis(33)
         } else if self.recently_active(Duration::from_secs(2)) {
             Duration::from_millis(8)
-        } else if self.working_animation() {
+        } else if self.sidebar_animation() {
             // Keep the sidebar's working animation smooth.
             Duration::from_millis(40)
         } else {
@@ -8000,7 +7485,7 @@ impl Controller for Workspace {
         // Live terminal/app frames have their own 60 Hz transport. Periodic
         // chrome follows SCREEN's cadence; input still requests an immediate scene.
         // The sidebar's working animation needs 25 fps while it is visible.
-        if self.working_animation() {
+        if self.sidebar_animation() {
             Duration::from_millis(40)
         } else {
             Duration::from_millis(100)
@@ -8229,39 +7714,6 @@ fn word_edit(code: &str, modifiers: u8) -> (String, u8) {
 mod tests {
     use super::*;
     #[test]
-    fn portfolio_worker_network_selection_is_explicit_and_local() -> Result<()> {
-        let tmp = tempfile::tempdir()?;
-        let projects = tmp.path().join("state");
-        let directory = tmp.path().join("checkout");
-        std::fs::create_dir(&projects)?;
-        std::fs::create_dir(&directory)?;
-        let mut config: Config = serde_json::from_value(serde_json::json!({
-            "workspace":"demo", "directory":directory, "executable":"starflux"
-        }))?;
-        let save =
-            |c: &Config| std::fs::write(projects.join("demo.json"), serde_json::to_vec(c).unwrap());
-        save(&config)?;
-        let review = crate::portfolio_agent::WorkerNetwork::new(&config)?;
-        let path = review.network_path(&projects);
-        for choice in ["", "prepare", "true", "trust extra"] {
-            assert!(review.set_network(&projects, choice).is_err());
-            assert!(!path.exists());
-        }
-        review.set_network(&projects, "trust")?;
-        assert_eq!(
-            serde_json::from_slice::<serde_json::Value>(&std::fs::read(&path)?)?,
-            serde_json::json!(["demo", directory])
-        );
-        review.set_network(&projects, "revoke")?;
-        assert!(!path.exists());
-        config.host = Some("remote".into());
-        save(&config)?;
-        assert!(review.set_network(&projects, "trust").is_err());
-        assert!(!path.exists());
-        Ok(())
-    }
-
-    #[test]
     fn sidebar_slide_reverses_without_jumping_and_finishes_in_180ms() {
         let started = Instant::now();
         let closing = SidebarSlide { started, from: 1. };
@@ -8488,10 +7940,16 @@ fn android_session(home: &std::path::Path, workspace: &str, directory: &str) -> 
 }
 
 impl Prompt {
+    fn chat_provider(&self) -> Option<crate::categories::ChatKind> {
+        if let Self::NewChat { provider, .. } = self {
+            Some(*provider)
+        } else {
+            None
+        }
+    }
     fn preview_hint(&self) -> Option<&'static str> {
         match self {
-            Self::Preview(Some(_)) => Some("Click required to launch"),
-            Self::Preview(None) => Some("Launch or focus existing"),
+            Self::Preview => Some("Launch or focus existing"),
             _ => None,
         }
     }
@@ -8552,7 +8010,7 @@ fn preview_command(workspace: u8, monitor: &str) -> Result<std::process::Command
             ),
         "Open STAR/FLUX on the outer godvii STAR/WM or Hyprland desktop"
     );
-    crate::portfolio_activity::pins(std::path::Path::new(crate::portfolio_activity::ROOT))?;
+    crate::preview_pins::pins(std::path::Path::new(crate::preview_pins::ROOT))?;
     let nix =
         option_env!("STARFLUX_PREVIEW_NIX").context("Use the Nix-packaged STAR/FLUX host app")?;
     Ok(preview_dispatch(nix, workspace, monitor))
@@ -8560,7 +8018,7 @@ fn preview_command(workspace: u8, monitor: &str) -> Result<std::process::Command
 
 fn preview_dispatch(nix: &str, workspace: u8, monitor: &str) -> std::process::Command {
     let mut cmd = std::process::Command::new(nix);
-    use crate::portfolio_activity::ROOT;
+    use crate::preview_pins::ROOT;
     cmd.current_dir(ROOT)
         .env("PWD", ROOT)
         .args([

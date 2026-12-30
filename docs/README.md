@@ -15,11 +15,12 @@ The basics:
 
 Organizing work:
 
-- [Portfolios](categories.md): grouping projects, progress summaries and portfolio agents
-- [Portfolio planning](project-management.md) delegates work to project agents
+- [Project folders](categories.md) and [migration](project-management.md)
+- [Import and analyze plans, review gaps and assign tasks](project-plan.md)
+- [Review work, monitor chats and send prompts in a browser](plans-browser.md)
 - [Attention inbox and notifications](attention.md): everything waiting on you, in one place
 - [Git worktrees](worktrees.md): creating, opening and removing worktrees
-- [Saved machines](machines.md): SSH connection profiles
+- [STAR/PORT connections](machines.md) for remote workspaces
 
 Agents and apps:
 
@@ -28,7 +29,6 @@ Agents and apps:
 - [Agent identity, health and recovery](agent-lifecycle.md): agent status, hooks and resuming conversations
 - [App Shelf and App Space](app-shelf.md): graphical apps, audio, file delivery and multiple windows
 - [Plugins](plugins.md): local and Git plugins, popups, link handlers and hooks
-- [Omarchy bar widget](omarchy.md): running agents in the Omarchy bar
 
 Keeping work safe:
 
