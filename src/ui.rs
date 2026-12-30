@@ -267,6 +267,7 @@ pub struct Workspace {
     terminal_link: Option<terminal_link_ui::Target>,
     terminal_link_choices: Vec<terminal_link_ui::Target>,
     link_pointer_capture: bool,
+    web_link_press: Option<terminal_link_ui::Target>,
     /// Ctrl is held: terminal links are underlined to show what Ctrl+click opens.
     link_hint: bool,
     worktree_token: Option<Instant>,
@@ -525,6 +526,7 @@ impl Workspace {
             terminal_link: None,
             terminal_link_choices: Vec::new(),
             link_pointer_capture: false,
+            web_link_press: None,
             link_hint: false,
             worktree_token: None,
             worktree_catalog: None,
@@ -810,6 +812,7 @@ impl Workspace {
         self.keyboard.cancel();
         self.app_pointer_modifiers.reset();
         self.text_gesture.cancel();
+        self.web_link_press = None;
         self.selection_target = None;
         for terminal in self.terminals.values_mut() {
             terminal.release();

@@ -1,4 +1,5 @@
 //! Native viewer. Only an explicit fixture run may create disposable PTYs.
+mod browser;
 mod catalog;
 mod frame;
 mod hover;

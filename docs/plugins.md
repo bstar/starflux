@@ -287,14 +287,18 @@ into argv or a shell command. Project-directory handlers require a project on
 the controller. Approval and matching are checked again when a handler is chosen;
 queued jobs cannot bypass subsequent disablement or a package change.
 
-For URL text visible in a native terminal, **Ctrl+click** opens the handler
-chooser; while Ctrl is held, the links in view are underlined. **Right-click** offers handler review, copy URL and terminal options. For HTTP
-and HTTPS links, supported presenters also offer **Open in browser**.
-**Ctrl+B, L** opens a keyboard picker for URLs in the focused terminal; it is
-also available in the Plugins menu. Normal left-click/drag retains terminal
-selection and application input. Pointer feedback uses local host regions and
-does not query plugins or wait for SSH on hover. Choosing a URL never executes a
-handler until it is explicitly selected in the review view.
+In a local native window, **click** an HTTP or HTTPS link in Codex or a shell
+to open it in the desktop’s default browser. This works for link labels and
+visible URLs. The link opens on release if the destination is unchanged.
+Drag to select text, including text within a link. Other terminal applications
+that capture the mouse keep their normal click behavior.
+
+**Right-click** a link to copy the URL, review plugins or access terminal
+options. Supported presenters also offer **Open in browser** for web links.
+Hold **Ctrl** to underline links and **Ctrl+click** to review their handlers.
+**Ctrl+B, L** opens the keyboard picker for the focused terminal. It is also
+available in the Plugins menu. Hover feedback is local. A plugin runs only
+after you select it in the review view.
 
 Detection reads the displayed grid, including ordinary wrapped URL text,
 wide/combining characters, scrollback and frozen history. It is bounded to 512
@@ -327,8 +331,9 @@ replacing a valid archive.
 **Open in browser** is also available from the handler chooser. It uses the
 default browser on the presenting computer, including when that presenter was
 started with `starflux --ssh`. Older and headless presenters keep copy and
-plugin actions available. Opening requires an explicit selection. The status
-reports dispatch to the opener or a launch error.
+plugin actions available. A native window connected to a peer controller
+disables browser requests. The status reports dispatch to the opener or a
+launch error.
 
 ## Action context
 

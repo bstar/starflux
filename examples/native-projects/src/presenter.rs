@@ -6,6 +6,7 @@ use anyhow::{Context, Result, anyhow, ensure};
 use starcore::terminal_graphics::{
     Component, Scene, assets,
     capabilities::{Capabilities, TerminalTypography},
+    frontend_actions::ToHost,
     protocol::{
         ClientMessage as SendMsg, Input, ServerMessage as Msg, VERSION, Viewport, read_message,
         write_message,
@@ -51,7 +52,7 @@ fn grid(size: PhysicalSize<u32>, cell: [u16; 2], generation: u64) -> Result<View
     }
     .validate()?)
 }
-fn capabilities(typography: TerminalTypography) -> Result<Capabilities> {
+fn capabilities(typography: TerminalTypography, open_urls: bool) -> Result<Capabilities> {
     let mut caps: Capabilities = serde_json::from_value(serde_json::json!({
         "image_transport":"none","pixel_geometry":"measured","pointer_precision":"cells",
         "pixel_mouse":true,"keyboard":true,"paste":true,"presentation_ack":true,
@@ -60,9 +61,11 @@ fn capabilities(typography: TerminalTypography) -> Result<Capabilities> {
         "canvas_focus_v1":true,"native_font_millipoints":BASE
     }))?;
     caps.terminal_typography = Some(typography);
+    caps.open_urls_v1 = open_urls;
     Ok(caps)
 }
 pub(super) enum Wake {
+    Browser(ToHost),
     Relay,
     Header(bool),
 }
@@ -203,6 +206,8 @@ impl PreviewImages {
 }
 
 struct Presenter {
+    browser: crate::browser::Browser,
+    proxy: EventLoopProxy<Wake>,
     images: PreviewImages,
     window: Option<Arc<Window>>,
     buffer: Option<softbuffer::Surface<Arc<Window>, Arc<Window>>>,
@@ -232,6 +237,8 @@ pub fn run(
 ) -> Result<()> {
     let events = EventLoop::<Wake>::with_user_event().build()?;
     let mut app = Presenter {
+        browser: crate::browser::Browser::new(peer.is_none()),
+        proxy: events.create_proxy(),
         images: PreviewImages::default(),
         window: None,
         buffer: None,
@@ -309,11 +316,14 @@ impl Presenter {
                 version: VERSION,
                 viewport,
                 client: self.relay.view.clone(),
-                capabilities: Some(capabilities(TerminalTypography {
-                    millipixels,
-                    cell,
-                    sizes,
-                })?),
+                capabilities: Some(capabilities(
+                    TerminalTypography {
+                        millipixels,
+                        cell,
+                        sizes,
+                    },
+                    self.browser.available(),
+                )?),
             })?;
         }
         self.sidebar = Default::default();
@@ -416,6 +426,14 @@ impl Presenter {
                 Msg::FocusCanvas { canvas } => {
                     for input in self.controls.focus(&canvas) {
                         self.relay.input(self.presented, input)?;
+                    }
+                }
+                Msg::FrontendAction { message } if self.relay.ready => {
+                    let proxy = self.proxy.clone();
+                    if let Some(message) = self.browser.receive(message, move |result| {
+                        let _ = proxy.send_event(Wake::Browser(result));
+                    }) {
+                        self.relay.send(SendMsg::FrontendAction { message })?;
                     }
                 }
                 Msg::Clipboard { text } => {
@@ -580,6 +598,7 @@ impl ApplicationHandler<Wake> for Presenter {
     fn user_event(&mut self, events: &ActiveEventLoop, event: Wake) {
         let r = match event {
             Wake::Relay => self.receive(events),
+            Wake::Browser(message) => self.relay.send(SendMsg::FrontendAction { message }),
             Wake::Header(header) => {
                 self.pending_header = Some(header);
                 self.update_header()
@@ -668,12 +687,16 @@ mod tests {
         assert_eq!((v.width, v.height), (1343, 2084));
         assert_eq!(u32::from(v.columns), v.width / u32::from(cell[0]));
         assert_eq!(u32::from(v.rows), v.height / u32::from(cell[1]));
-        let c = capabilities(TerminalTypography {
-            millipixels: BASE * 4 / 3,
-            cell,
-            sizes,
-        })
+        let c = capabilities(
+            TerminalTypography {
+                millipixels: BASE * 4 / 3,
+                cell,
+                sizes,
+            },
+            true,
+        )
         .unwrap();
+        assert!(c.open_urls_v1);
         assert_eq!(c.terminal_typography.unwrap().millipixels, 14000);
         assert!(
             c.native_terminal_cells && c.native_surfaces && c.pixel_mouse && c.presentation_ack

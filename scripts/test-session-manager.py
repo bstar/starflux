@@ -277,6 +277,7 @@ os.execv(REAL_PYTHON,[REAL_PYTHON,*sys.argv[1:]])
     class Client:
         def __init__(self,identity,executable=None):
             self.executable=executable;self.identity=identity;self.scene=None;self.messages=queue.Queue();self.serial=0;self.frames={};self.images=[];self.clipboards=[];self.all_frames=[]
+            self.browser_urls=[]
             command=[str(executable or app),'--graphical-relay',name+'@'+identity]
             client_env=env
             if args.native_images:
@@ -300,7 +301,7 @@ os.execv(REAL_PYTHON,[REAL_PYTHON,*sys.argv[1:]])
                     try:self.messages.put(json.loads(line))
                     except ValueError:self.messages.put(dict(type='invalid',line=repr(line)))
             threading.Thread(target=read,daemon=True).start()
-            self.send(dict(type='hello',version=1,client=identity,viewport=dict(columns=100,rows=35,width=1000,height=700,generation=1),capabilities=dict(image_transport="kitty",pixel_geometry="measured",pointer_precision="cells",native_terminal_cells=True,cell_presentation=args.cells,native_surfaces=True,streamed_frames=args.native_images and not args.cells,pixel_layout=not args.cells,physical_text=True,keyboard=True,paste=True,presentation_ack=True)))
+            self.send(dict(type='hello',version=1,client=identity,viewport=dict(columns=100,rows=35,width=1000,height=700,generation=1),capabilities=dict(image_transport="kitty",pixel_geometry="measured",pointer_precision="cells",native_terminal_cells=True,open_urls_v1=args.plugin_ui and not args.cells,cell_presentation=args.cells,native_surfaces=True,streamed_frames=args.native_images and not args.cells,pixel_layout=not args.cells,physical_text=True,keyboard=True,paste=True,presentation_ack=True)))
         def send(self,message):
             self.process.stdin.write(json.dumps(message).encode()+b'\n');self.process.stdin.flush()
         def pump(self):
@@ -316,6 +317,11 @@ os.execv(REAL_PYTHON,[REAL_PYTHON,*sys.argv[1:]])
                 if message['type']=='osc72' and message.get('meta')=='starflux-image-planes-v1':
                     self.images.append(json.loads(message['payload']));self.send(dict(type='effect_ack',id=message.get('id',0)))
                 if message['type']=='clipboard':self.clipboards.append(message['text'])
+                if message['type']=='frontend_action':
+                    request=message['message']
+                    assert args.plugin_ui and not args.cells and request['kind']=='open_url'
+                    self.browser_urls.append(request['url'])
+                    self.send(dict(type='frontend_action',message=dict(kind='result',id=request['id'],error=None)))
         def snapshot(self):
             try:return json.loads((state/(self.identity+'.state.json')).read_text())
             except (OSError,ValueError):return {}

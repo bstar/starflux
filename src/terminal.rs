@@ -1008,7 +1008,11 @@ impl Terminal {
     pub fn visible_links(&self) -> Vec<crate::terminal_links::Link> {
         crate::terminal_links::scan(self.display_screen())
     }
-    pub fn link_at(&self, point: [f64; 2]) -> Option<String> {
+    pub fn link_at(
+        &self,
+        point: [f64; 2],
+        links: &[crate::terminal_links::Link],
+    ) -> Option<String> {
         if point.iter().any(|v| !v.is_finite())
             || point[0] < f64::from(self.padding[0])
             || point[1] < f64::from(self.padding[1])
@@ -1018,10 +1022,10 @@ impl Terminal {
         let cell = self.cell_size();
         let x = ((point[0] - f64::from(self.padding[0])) / f64::from(cell[0])) as u16;
         let y = ((point[1] - f64::from(self.padding[1])) / f64::from(cell[1])) as u16;
-        crate::terminal_links::scan(self.display_screen())
-            .into_iter()
+        links
+            .iter()
             .find(|link| link.regions.iter().any(|r| r.contains(x, y)))
-            .map(|l| l.url)
+            .map(|l| l.url.clone())
     }
     pub fn snapshot_due(&self) -> bool {
         self.snapshot_dirty && !self.exited && self.snapshot_at.elapsed() >= Duration::from_secs(5)
@@ -2687,7 +2691,14 @@ mod osc8_cache_tests {
             }
             assert_eq!(terminal.links()[0].url, uri);
         }
+        // A label can lose its destination between a button press and release.
+        let point = [5., 10.];
+        assert_eq!(
+            terminal.link_at(point, terminal.links()).as_deref(),
+            Some("sf-issue:second")
+        );
         terminal.parser.process(b"\x1b[Hlabel");
+        assert_eq!(terminal.link_at(point, &terminal.visible_links()), None);
         terminal.native_dirty = true;
         assert!(
             terminal

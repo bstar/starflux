@@ -69,7 +69,7 @@ context=json.load(sys.stdin)
 assert context['project']['id']==PROJECT
 with Path(CALLS).open('a') as f:f.write(json.dumps(context)+'\\n')
 if sys.argv[1]=='slow':
- child=subprocess.Popen(['/bin/sleep','60'])
+ child=subprocess.Popen([sys.executable,'-c','import time; time.sleep(60)'])
  Path(PIDS).write_text(json.dumps([os.getpid(),child.pid]))
  print('SLOW_RUNNING',flush=True);time.sleep(60)
 else:
@@ -141,16 +141,26 @@ def terminal_url_point():
                 return frame['rect']['x']+column+3,frame['rect']['y']+row['index']
 point=wait(terminal_url_point,'visible terminal URL was not rendered')
 wait(lambda:any(r['x']<=point[0]<r['x']+r['width'] and r['y']<=point[1]<r['y']+r['height'] for r in a.scene.get('pointer_regions',[])),'visible URL did not publish hand-pointer region')
-def link_pointer(action,button,modifiers=0):
+def link_pointer(action,button,modifiers=0,dx=0):
     if args.cells:a.input(dict(kind='pointer',action=action,button=button,modifiers=modifiers,x=point[0],y=point[1]))
     elif button==1:a.input(dict(kind='pointer',action=action,button=button,modifiers=modifiers,x=point[0],y=point[1],pixel=[point[0]*10+5,point[1]*20+10]))
     else:
         canvas=a.snapshot()['pane_layout']['canvas']
-        a.input(dict(kind='embedded',canvas='terminals',event=dict(timestamp_ns=time.monotonic_ns(),sequence=a.serial+1,kind=dict(kind='pointer',action=action,button=button,modifiers=modifiers,position=[point[0]*10+5-canvas['x'],point[1]*20+10-canvas['y']]))))
+        a.input(dict(kind='embedded',canvas='terminals',event=dict(timestamp_ns=time.monotonic_ns(),sequence=a.serial+1,kind=dict(kind='pointer',action=action,button=button,modifiers=modifiers,position=[point[0]*10+5+dx-canvas['x'],point[1]*20+10-canvas['y']]))))
+if not args.cells:
+    # A press is deferred until release. A drag on a URL must still select text.
+    copies=len(a.clipboards)
+    link_pointer('down',0);link_pointer('drag',0,dx=60);link_pointer('up',0,dx=60)
+    wait(lambda:len(a.clipboards)>copies,'link drag did not copy the selection')
+    assert not a.browser_urls and not b.browser_urls,'drag dispatched a URL'
+    link_pointer('down',0);link_pointer('up',0)
+    wait(lambda:a.browser_urls==[terminal_url],'plain click did not dispatch the web URL')
+    assert not a.snapshot().get('context_menu') and not b.browser_urls
 link_pointer('down',1);link_pointer('up',1)
 wait(lambda:(a.snapshot().get('context_menu')or{}).get('title')=='Terminal link','terminal URL context menu missing')
+assert any(i['action']=='terminal-link:browser' for i in a.snapshot()['context_menu']['items']) == (not args.cells)
 assert not (b.snapshot().get('context_menu')or{}).get('title')=='Terminal link'
-a.key('down');a.key('enter')
+choose('terminal-link:copy',keyboard=True)
 wait(lambda:terminal_url in a.clipboards,'Copy URL did not preserve the visible URL')
 a.shortcut('char:l')
 wait(lambda:(a.snapshot().get('context_menu')or{}).get('title')=='Terminal links','keyboard URL picker missing')
@@ -160,7 +170,7 @@ a.key('home')
 for _ in range(selected):a.key('down')
 a.key('enter')
 wait(lambda:(a.snapshot().get('context_menu')or{}).get('title')=='Terminal link','keyboard URL did not open link options')
-a.key('enter')
+choose('terminal-link:open',keyboard=True)
 wait(lambda:any(i['action']=='plugins:open-link:ui-fixture:issue' for i in menu()['items']),'keyboard URL did not review handlers')
 a.key('escape');wait(lambda:not a.snapshot().get('context_menu'),'keyboard handler review did not close')
 link_pointer('down',0,2);link_pointer('up',0,2)
@@ -183,7 +193,12 @@ point=wait(hidden_point,'OSC 8 label did not survive reattachment')
 wait(lambda:any(r['x']<=point[0]<r['x']+r['width'] and r['y']<=point[1]<r['y']+r['height'] for r in a.scene.get('pointer_regions',[])),'hidden destination did not publish a pointer region')
 link_pointer('down',1);link_pointer('up',1)
 wait(lambda:(a.snapshot().get('context_menu')or{}).get('title')=='Terminal link','OSC 8 context menu missing')
-a.key('down');a.key('enter');wait(lambda:hidden in a.clipboards,'OSC 8 copy lost or substituted its destination')
+choose('terminal-link:copy',keyboard=True)
+wait(lambda:hidden in a.clipboards and not a.snapshot().get('context_menu'),'OSC 8 copy lost or substituted its destination')
+if not args.cells:
+    link_pointer('down',0);link_pointer('up',0)
+    wait(lambda:a.browser_urls==[terminal_url,hidden],'a click on the OSC 8 label lost the destination')
+    assert not b.browser_urls and not a.snapshot().get('context_menu'),(b.browser_urls, a.snapshot().get('context_menu'))
 assert a.snapshot()['panes'][0]['pid']==original_pid and alive(original_pid),'OSC 8 reattachment restarted the backend'
 screen_path=tmp/'data/starflux/screens'/name/'p0.screen.json'
 def saved_hidden():

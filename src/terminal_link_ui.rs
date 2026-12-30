@@ -1,5 +1,5 @@
 use super::*;
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub(super) struct Target {
     project: crate::plugins::Project,
     pane: usize,
@@ -187,6 +187,7 @@ impl Workspace {
             _ => None,
         };
         let Some((action, button, point, modifiers, cells)) = pointer else {
+            self.web_link_press = None;
             return false;
         };
         self.set_link_hint(modifiers & 2 != 0);
@@ -194,11 +195,31 @@ impl Workspace {
             self.link_pointer_capture = false;
             return true;
         }
+        if matches!(action, "move" | "drag") {
+            return false;
+        }
+        let pressed = self.web_link_press.take();
         if action == "down" {
             self.link_pointer_capture = false;
         }
-        if action != "down"
-            || !(button == 1 || (button == 0 && modifiers == 2))
+        // Embedded terminal presses go through the same deferred gesture as
+        // text selection. Keep the press there until we know it was a click.
+        let plain = match (action, button, modifiers) {
+            ("down", 1, _) | ("down", 0, 2) => false,
+            ("down" | "up", 0, 0)
+                if matches!(input, Input::Embedded { .. })
+                    && self.native_terminal_cells
+                    && !self.cells
+                    && self.browser.available() =>
+            {
+                true
+            }
+            _ => return false,
+        };
+        if action == "up" && (pressed.is_none() || !self.text_gesture.click_at(point)) {
+            return false;
+        }
+        if self.popup.is_some()
             || self.modal.is_some()
             || self.context_menu.is_some()
             || self.git_open
@@ -235,10 +256,24 @@ impl Workspace {
         } else {
             [point[0] - f64::from(area.x), point[1] - f64::from(area.y)]
         };
-        let url = self
-            .terminals
-            .get(&(self.config.workspace.clone(), pane))
-            .and_then(|t| t.link_at(relative));
+        let key = (self.config.workspace.clone(), pane);
+        let Some(terminal) = self.terminals.get(&key) else {
+            return false;
+        };
+        // Mouse-driven terminal applications own their unmodified clicks.
+        if plain
+            && terminal.application_mouse()
+            && self.health.get(&key).and_then(|h| h["agent"].as_str()) != Some("codex")
+        {
+            return false;
+        }
+        // Hit-test a press against the rendered grid without rescanning on
+        // every ordinary click. Recheck the live destination on release.
+        let url = if plain && action == "down" {
+            terminal.link_at(relative, terminal.links())
+        } else {
+            terminal.link_at(relative, &terminal.visible_links())
+        };
         let Some(url) = url else {
             return false;
         };
@@ -247,6 +282,25 @@ impl Workspace {
             pane,
             url,
         };
+        if plain {
+            if !self.can_open_browser(&target.url) {
+                return false;
+            }
+            if action == "down" {
+                self.web_link_press = Some(target);
+                return false;
+            }
+            // The PTY may have repainted or switched panes during the press.
+            if pressed.as_ref() != Some(&target) {
+                return false;
+            }
+            self.text_gesture.cancel();
+            self.selection_target = None;
+            if let Err(error) = self.open_browser(&target.url) {
+                self.note(error.to_string());
+            }
+            return true;
+        }
         self.link_pointer_capture = true;
         if button == 0 {
             self.resolve_terminal_link(target);

@@ -15,6 +15,13 @@ impl Gesture {
     pub fn active(&self) -> bool {
         self.origin.is_some()
     }
+    /// Only a plain press that never became a selection can activate a link.
+    pub fn click_at(&self, position: [f64; 2]) -> bool {
+        !self.selecting
+            && self.origin.as_ref().is_some_and(|origin| {
+                (position[0] - origin.position[0]).hypot(position[1] - origin.position[1]) < 4.
+            })
+    }
     pub fn cancel(&mut self) {
         self.origin = None;
         self.selecting = false;
@@ -29,10 +36,7 @@ impl Gesture {
             return (vec![event], false);
         };
         if matches!(event.action.as_str(), "move" | "drag") {
-            let moved = (event.position[0] - origin.position[0])
-                .hypot(event.position[1] - origin.position[1])
-                >= 4.;
-            if !self.selecting && !moved {
+            if self.click_at(event.position) {
                 return (vec![], false);
             }
             let mut events = vec![];
@@ -48,11 +52,9 @@ impl Gesture {
             return (events, false);
         }
         if event.action == "up" && event.button == 0 {
+            let click = self.click_at(event.position);
             self.origin = None;
-            let moved = (event.position[0] - origin.position[0])
-                .hypot(event.position[1] - origin.position[1])
-                >= 4.;
-            if self.selecting || moved {
+            if !click {
                 let mut events = vec![];
                 if !self.selecting {
                     let mut start = origin;
@@ -120,6 +122,20 @@ mod tests {
         assert_eq!(events[0], pointer("down", 10., 1));
         assert_eq!(events.last().unwrap().modifiers, 0);
     }
+    #[test]
+    fn clicking_a_link_requires_a_live_press_and_never_a_drag_back() {
+        let mut gesture = Gesture::default();
+        assert!(!gesture.click_at([10., 20.]));
+        gesture.route(pointer("down", 10., 0));
+        assert!(gesture.click_at([12., 20.]));
+        assert!(!gesture.click_at([10., 24.]));
+        gesture.route(pointer("drag", 40., 0));
+        gesture.route(pointer("drag", 10., 0));
+        assert!(!gesture.click_at([10., 20.]));
+        gesture.cancel();
+        assert!(!gesture.click_at([10., 20.]));
+    }
+
     #[test]
     fn modified_gestures_pass_through_and_cancel_never_copies() {
         let mut g = Gesture::default();

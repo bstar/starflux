@@ -63,6 +63,11 @@ and **Ctrl+Esc** to release terminal input. Typing in a terminal goes to its
 actual process. Closing the viewer detaches its private frontend. The
 workspace controller can start or resize terminals as in graphical FLUX.
 
+In a local window, click a web link in Codex or a shell to open the desktop
+browser through `xdg-open`. Drag to select text or right-click for
+[copy and plugin options](../../docs/plugins.md). A peer controller cannot
+request a browser launch.
+
 The native window advertises terminal cells and graphical surfaces.
 Embedded App Space, its audio transport and terminal image planes are
 unavailable in this viewer. The controller hides controls that require those
